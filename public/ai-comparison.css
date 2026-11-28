@@ -122,6 +122,14 @@ main:has(>.ai-page){margin-top:0}
 .ai-page .ai-method p{margin:0;color:var(--text-secondary);line-height:1.6}
 .ai-page .ovm-unknown{color:var(--text-muted)}
 .ai-page .ovk-table td .ai-cell{display:block;min-width:0}
+/* 11-28 (a tablet sweep of every site): above a phone the tables are tables, and a cell breaks only between words. With
+   overflow-wrap:anywhere the board squeezed Price to 64 px at 820 px ("$0.0 / 8 out", one syllable a line) while the
+   headers' nowrap held empty columns wide; now the words set each column, a header may wrap, and a board wider than
+   its box scrolls sideways in it. */
+@media (min-width:601px){
+  .ai-page .ovk-table td,.ai-page .ovk-table td .ai-cell{overflow-wrap:normal}
+  .ai-page .ovk-table thead th{white-space:normal;vertical-align:bottom}
+}
 @media (max-width:600px){
   .ai-page .ovk-table--stack td .ai-cell{text-align:right}
   .ai-page .ovk-table--stack td .ai-cell small{text-align:right}
