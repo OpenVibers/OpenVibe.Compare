@@ -30,7 +30,13 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  app.use(express.static(path.join(__dirname,'../public')));
  app.use('/shared',require('openvibe-shared/serve').handler());
  app.get('/api/health',(_q,r)=>r.json({status:'ok',service:'compare'}));
- app.get('/api/ready',(_q,r)=>r.json({status:'ok',service:'compare'}));
+ // Readiness in openvibe-shared/ready's shape (12-05: the status page counted the ad-hoc {status:'ok'} as degraded, since
+ // no check could be verified): the comparison data loads, and sign-in is configured.
+ const ready=require('openvibe-shared/ready').createReadiness({service:'compare',checks:[
+   {name:'data',required:true,cacheMs:30000,check:async()=>{const d=await getData();return !!d||'no comparison data';}},
+   {name:'sso',required:false,check:()=>process.env.NODE_ENV==='test'||!!process.env.OV_OAUTH_CLIENT_SECRET||'sign-in secret not set'},
+ ]});
+ app.get('/api/ready',ready.handler);
  // /auth/login, /callback, /fedcm, /logout, /me, /refresh; req.user on every later route.
  const auth=sso||defaultSso();
  app.use('/auth',auth.router(express));
