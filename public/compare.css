@@ -150,3 +150,6 @@ main a,main summary{overflow-wrap:anywhere}
 .ovk-heading-icon{width:44px;height:44px}.ovk-heading-icon svg{width:26px;height:26px}
 .ovk-heading-icon > svg.ovk-i{width:26px;height:26px}
 .compute-best-ic svg{width:30px;height:30px}
+/* On a phone the sort choices all fit: "Sort" on its own line, the three sharing the row below, their words wrapping
+   (12-09, UI note #302: Per month was cut at the strip's right edge with no sign of more). */
+@media (max-width:520px){.compute-sort{flex-wrap:wrap;border-radius:18px}.compute-sort-l{flex:1 0 100%;box-sizing:border-box;padding:4px 8px 2px}.compute-sort a{flex:1 1 0;min-width:0;padding:4px 8px;white-space:normal;text-align:center;line-height:1.15}}
