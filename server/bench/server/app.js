@@ -212,7 +212,7 @@ async function createApp(opts = {}) {
                 connectSrc: ["'self'", 'https://openvibe.network', 'https://openvibe.chat', 'https://cloudflareinsights.com', 'https://openvibe.events', 'https://openvibe.media'],
                 // A live.clip battle plays its two clips from OpenVibe.Media (signed links; HLS through blob: sources).
                 mediaSrc: ["'self'", 'https://openvibe.media', 'blob:'],
-                frameSrc: ["'self'", 'https://openvibe.network', require('./bench/render').RENDER_ORIGIN],
+                frameSrc: ["'self'", 'https://openvibe.network', 'https://openvibe.chat', require('./bench/render').RENDER_ORIGIN],
                 frameAncestors: ["'none'"],
                 objectSrc: ["'none'"],
                 baseUri: ["'self'"],
