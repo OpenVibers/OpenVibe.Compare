@@ -30,7 +30,7 @@ function uploadPage({ signedIn = false, loginUrl = '/auth/login', error = null, 
     const rows = imports.map((i) => html`<li class="br-import-row"><a href="/imports/${encodeURIComponent(i.id)}">${i.filename || 'results'}</a><span class="br-fine">${i.tool} ${i.tool_version} · ${fmtDate(i.created_at)} · ${i.status === 'imported' ? 'imported' : 'waiting for you'}</span></li>`);
     return html`<div class="bm-wrap br bm-narrow" id="br-import">${head}
 ${error ? html`<div class="br-note is-bad" role="alert">${error}</div>` : ''}
-<form method="post" action="/imports" enctype="multipart/form-data" class="bm-form">
+<form method="post" action="/imports" enctype="multipart/form-data" class="bm-form" data-ov-upload>
     <p class="bm-field"><label for="br-file">The results file</label>
     <input id="br-file" name="file" type="file" accept=".json,.eval,application/json,application/zip" required></p>
     <p class="bm-field"><label for="br-tool">Which tool wrote it</label>
