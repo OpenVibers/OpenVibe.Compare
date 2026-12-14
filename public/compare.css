@@ -4,13 +4,13 @@ main label{display:inline-block;padding:.5rem;max-width:100%}
 main input,main select,main button,main summary{min-height:44px;max-width:100%}
 main button,main summary{cursor:pointer}
 .weight{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
-main .ovk-card{padding:1rem;margin:1rem 0;border:1px solid currentColor;border-radius:.5rem}
+main .ovk-card{padding:1rem;margin:1rem 0;border:1px solid var(--border,color-mix(in srgb,currentColor 22%,transparent));border-radius:.5rem}
 main dl>div{padding:.5rem 0}main dd{margin:.25rem 0}
 .desktop-table{display:none}
 .measured-note{margin:1rem 0;max-width:75ch}
 .ovm-unknown{color:var(--text-muted,#8b96ad)}
 main table{border-collapse:separate;border-spacing:0;width:100%}
-main th,main td{padding:.75rem;text-align:left;border-bottom:1px solid currentColor;vertical-align:top}
+main th,main td{padding:.75rem;text-align:left;border-bottom:1px solid var(--border,color-mix(in srgb,currentColor 22%,transparent));vertical-align:top}
 main pre{white-space:pre-wrap;overflow-wrap:anywhere}.evidence a{overflow-wrap:anywhere}
 main svg{max-width:100%;height:auto}.chart-row{padding:.5rem 0}main meter{width:8rem}
 main a,main summary{overflow-wrap:anywhere}
@@ -23,7 +23,7 @@ main a,main summary{overflow-wrap:anywhere}
 @media(max-width:799px){#navbar-mount .openvibe-navbar .openvibe-navbar-login::after{right:-6px}}
 /* Compute prices: cards on a phone, a table from 900 px, and a side-by-side that scrolls inside its box. */
 .compute-source{margin:1rem 0;overflow-wrap:anywhere}
-.compute-filters fieldset{border:1px solid currentColor;border-radius:.5rem;padding:0 1rem 1rem}
+.compute-filters fieldset{border:1px solid var(--border,color-mix(in srgb,currentColor 22%,transparent));border-radius:.5rem;padding:0 1rem 1rem}
 .compute-filters .ovk-set-row{border-top:0;padding:.35rem 0;flex-wrap:wrap;gap:.5rem}
 .compute-filters select{max-width:100%}
 .compute-filters .compute-submit{margin:.75rem 0 0}
@@ -48,7 +48,7 @@ main a,main summary{overflow-wrap:anywhere}
 .compute-use-links{display:inline;overflow-wrap:anywhere}
 .compute-table{display:none;max-width:100%;overflow:auto}
 .compute-table table,.compute-side table{width:100%;border-collapse:collapse}
-.compute-table th,.compute-table td,.compute-side th,.compute-side td{padding:.5rem;border-bottom:1px solid currentColor;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.compute-table th,.compute-table td,.compute-side th,.compute-side td{padding:.5rem;border-bottom:1px solid var(--border,color-mix(in srgb,currentColor 22%,transparent));text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .compute-table caption,.compute-side caption{text-align:left;padding:.5rem 0}
 .compute-side{margin-top:2rem;max-width:100%}
 .compute-side-scroll{max-width:100%;overflow-x:auto}
