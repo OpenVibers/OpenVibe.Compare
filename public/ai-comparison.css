@@ -21,7 +21,7 @@ main:has(>.ai-page){margin-top:0}
 .ai-fine,.ai-data{margin:10px 0 0;color:var(--text-muted);font-size:.86rem}
 .ai-data a{color:var(--text-secondary)}
 .ai-quiet{color:var(--text-muted);font-size:.9em}
-.ai-bad{color:var(--danger)}
+.ai-bad{color:var(--danger-text,var(--danger))}
 
 /* A model: mark, name, maker and tags */
 .ai-model{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;color:inherit;text-decoration:none;min-width:0}
@@ -111,12 +111,12 @@ main:has(>.ai-page){margin-top:0}
 /* Numbers in a header wrap into a grid instead of scrolling off a phone. */
 .ai-head .ovk-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));overflow:visible}
 @media (max-width:700px){.ai-try{position:static;width:auto;border-radius:16px;box-shadow:none}}
-.ai-warn{color:var(--warning,#f59e0b)}
+.ai-warn{color:var(--warning-text,var(--warning,#f59e0b))}
 
 /* Compare additions: the same page inside Compare's shell, the measured columns and the Bench board pages. */
 .ai-page{width:100%}
 .ai-page .ai-fine{color:var(--text-muted);font-size:.86rem}
-.ai-page .ai-flag{font-size:.8rem;color:var(--warning,#f59e0b)}
+.ai-page .ai-flag{font-size:.8rem;color:var(--warning-text,var(--warning,#f59e0b))}
 .ai-page .ai-method{display:grid;gap:10px;max-width:75ch}
 .ai-page .ai-method h2{margin:16px 0 0;font-size:1.12rem}
 .ai-page .ai-method p{margin:0;color:var(--text-secondary);line-height:1.6}
