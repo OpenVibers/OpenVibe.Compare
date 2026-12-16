@@ -91,7 +91,7 @@ main a,main summary{overflow-wrap:anywhere}
    a segmented sort with icons, the cheapest GPU and computer as cards, each offer with its mark and two real buttons. */
 .compute-source{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 16px}
 .compute-from,.compute-meta{color:var(--ovk-muted,#8b97ad);font-size:.88rem}
-.compute-json{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 12px;border:1px solid var(--ovk-line,rgba(148,163,184,.2));border-radius:999px;color:var(--ovk-text,#e6edf7);text-decoration:none;font-weight:600;font-size:.9rem}
+.compute-json{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border:1px solid var(--ovk-line,rgba(148,163,184,.2));border-radius:999px;color:var(--ovk-text,#e6edf7);text-decoration:none;font-weight:600;font-size:.9rem}
 .compute-json svg{width:18px;height:18px}
 .compute-filters{display:grid;gap:10px;margin:0 0 14px;padding:12px;border:1px solid var(--ovk-line,rgba(148,163,184,.2));border-radius:16px;background:var(--ovk-panel,#131c2e)}
 .compute-chips{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
@@ -107,7 +107,7 @@ main a,main summary{overflow-wrap:anywhere}
 .compute-pick select{width:100%;min-height:44px;padding:0 34px 0 12px;border:1px solid var(--ovk-line,rgba(148,163,184,.2));border-radius:12px;background:var(--ovk-panel-2,#1a2436) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b97ad' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E") right 10px center/18px no-repeat;color:var(--ovk-text,#e6edf7);font:inherit;font-size:.95rem;appearance:none;-webkit-appearance:none}
 .compute-submit{display:flex;align-items:center;gap:10px;margin:2px 0 0}
 .compute-filters.is-live .compute-submit .ovk-btn{display:none}
-.compute-reset{display:inline-flex;align-items:center;gap:6px;min-height:40px;color:var(--ovk-muted,#8b97ad);text-decoration:none;font-weight:600}
+.compute-reset{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--ovk-muted,#8b97ad);text-decoration:none;font-weight:600}
 .compute-reset svg{width:18px;height:18px}
 .compute-bests{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:10px;margin:0 0 14px}
 .compute-best{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:12px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ovk-ok,#22c55e) 35%,var(--ovk-line,rgba(148,163,184,.2)));border-radius:16px;background:linear-gradient(150deg,color-mix(in srgb,var(--ovk-ok,#22c55e) 10%,var(--ovk-panel,#131c2e)),var(--ovk-panel,#131c2e) 70%);color:var(--ovk-text,#e6edf7);text-decoration:none;transition:transform .2s,border-color .2s}
@@ -153,3 +153,5 @@ main a,main summary{overflow-wrap:anywhere}
 /* On a phone the sort choices all fit: "Sort" on its own line, the three sharing the row below, their words wrapping
    (12-09, UI note #302: Per month was cut at the strip's right edge with no sign of more). */
 @media (max-width:520px){.compute-sort{flex-wrap:wrap;border-radius:18px}.compute-sort-l{flex:1 0 100%;box-sizing:border-box;padding:4px 8px 2px}.compute-sort a{flex:1 1 0;min-width:0;padding:4px 8px;white-space:normal;text-align:center;line-height:1.15}}
+
+.ovk-find button,.ovk-find [type="submit"]{min-width:44px;min-height:44px}
