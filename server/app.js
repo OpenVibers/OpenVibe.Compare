@@ -136,7 +136,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
    }
    const t=cs[0].things.find(t=>t.id===req.params.id);res.vary('Accept');
    if(req.accepts(['html','text/markdown'])==='text/markdown')return res.type('text/markdown').send(cs.map(c=>v.markdown({...c,things:[t]})).join('\n'));
-   res.send(v.page(t.name,`<h1>${v.esc(t.name)}</h1><p>${v.esc(t.maker)}</p><a href="${v.esc(t.url)}">Original listing</a>${cs.map(c=>`<h2><a href="/comparisons/${c.slug}">${v.esc(c.title)}</a></h2><dl>${c.criteria.map(k=>`<dt>${v.esc(k.label)} (${v.esc(k.unit)})</dt><dd>${v.number(c.results.find(r=>r.thing===t.id && r.criterion===k.id),k)}</dd>`).join('')}</dl><p>${v.esc(c.method)}</p>`).join('')}`,req.path));
+   res.send(v.page(t.name,`<h1>${v.esc(t.name)}</h1><p>${v.esc(t.maker)}</p><a href="${v.esc(t.url)}">Original listing</a>${cs.map(c=>`<h2><a href="/comparisons/${c.slug}">${v.esc(c.title)}</a></h2><dl>${c.criteria.map(k=>`<dt>${v.esc(k.label)} (${v.esc(k.unit)})</dt><dd>${v.number(c.results.find(r=>r.thing===t.id && r.criterion===k.id),k)}</dd>`).join('')}</dl>${c.results.some(r=>r.thing===t.id)?'':`<p class="muted">No score yet: ${v.esc(t.name)} has no verified run in this comparison.</p>`}<details class="method-fold"><summary>How the score is worked out</summary><p>${v.esc(c.method)}</p></details>`).join('')}`,req.path));
  }));
  if(bench) app.use(bench);
  app.use((req,r)=>(req.accepts(['html','json'])==='json'?r.status(404).json({error:'not_found'}):notHere(r)));

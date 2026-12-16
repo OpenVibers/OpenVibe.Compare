@@ -45,6 +45,9 @@ test('API, phone/table markup, URL weights, Markdown, Dataset, discovery and COR
   const none=await (await fetch(base+'/?q=zz-nothing-zz')).text();assert.match(none,/Nothing on Compare matches/);
   const alpha=await (await fetch(base+'/?q=alpha')).text();assert.match(alpha,/href="\/ai\/models\/[^"]*alpha"/,'a model search links the model');
   const thing=await (await fetch(base+'/things/codex')).text();assert.match(thing,/Codex/);assert.match(thing,/openvibe.codes/);
+  // The method folds under a labelled summary, never a screen of text after each value (UI note #1386).
+  assert.match(thing,/<details class="method-fold"><summary>How the score is worked out<\/summary><p>Weights use min/);
+  assert.doesNotMatch(thing,/<\/dl><p>Weights use min/);
   assert.equal((await fetch(base+'/api/v1/comparisons/nope')).status,404);
  }finally{await new Promise(r=>server.close(r));}
 });
