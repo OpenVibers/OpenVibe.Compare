@@ -159,3 +159,6 @@ main a,main summary{overflow-wrap:anywhere}
 /* Task 72 (12-16): the compare search and the numbers strip's links had no visible keyboard focus (#1221, #2025, #2121, #2122). */
 #ovk-find-q:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
 .cmp-home .ovk-stats a:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+
+/* Task 99 (12-16): compute mode and price links reach 44 px (#2166). */
+.compute-sort a, .compute-chip { min-height: 44px; }
