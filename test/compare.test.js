@@ -36,6 +36,7 @@ test('API, phone/table markup, URL weights, Markdown, Dataset, discovery and COR
   // The home (the 11-14 redesign): one card per comparison with its real number, the AI card from /ai's own data, a
   // picker that opens the leaderboard filtered, no picks ranked from the empty ai-models comparison, no blank icon.
   const home=await (await fetch(base+'/')).text();
+  { const ld=[...home.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(m=>JSON.parse(m[1])); const types=ld.flatMap(x=>[].concat(x['@type'])); assert(types.includes('WebSite'),'home WebSite JSON-LD'); assert(types.includes('Organization'),'home Organization JSON-LD'); assert(types.includes('ItemList'),'home ItemList JSON-LD'); }
   assert.match(home,/<a class="cmp-card" href="\/ai">/);assert.match(home,/<b>AI models<\/b>/);
   assert.match(home,/<small>\d+ models? from \d+ makers?/,'the AI card counts /ai\'s own models');
   for(const href of ['/compute','/comparisons/coding-agents','/comparisons/openvibe-plans','/arena','/ai/detect'])assert.ok(home.includes(`<a class="cmp-card" href="${href}">`),href);

@@ -1,5 +1,6 @@
 'use strict';
 const express=require('express');
+const seo=require('openvibe-shared/seo');
 const path=require('node:path');
 const {createData}=require('./data');
 const {createCompute,api:computeApi}=require('./compute');
@@ -83,7 +84,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
    // The AI card and the stat read /ai's own data; the home still answers when it is unreachable.
    const [all,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison().catch(()=>null)]);res.vary('Accept');
    if(req.accepts(['html','text/markdown'])==='text/markdown')return res.type('text/markdown').send('# Compare anything\n\n- [Compute prices](/compute): GPUs and computers from OpenVibe.Exchange, per hour, per GPU GB-hour and per month.\n- [AI model leaderboard](/ai): ratings from blind votes, provider prices and measured speed.\n'+all.map(c=>`- [${c.title}](${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}): ${c.summary}`).join('\n'));
-   res.send(v.page('Compare anything',v.home(all,compute,aiData,String(req.query.q||'').slice(0,120)),'/',[],{head:'<link rel="stylesheet" href="/ai-comparison.css"><link rel="stylesheet" href="/shared/kit-data.css">',description:'Compare AI models, GPUs, coding agents and OpenVibe plans side by side: every price, speed and score with its source and the day it was read.'}));
+   const homeDesc='Compare AI models, GPUs, coding agents and OpenVibe plans side by side: every price, speed and score with its source and the day it was read.';const homeLd=[seo.jsonLd.website({name:'OpenVibe.Compare',url:'https://openvibe.compare/',description:homeDesc,searchUrl:'https://openvibe.compare/?q={q}'}),{'@context':'https://schema.org','@type':'ItemList',itemListElement:all.map((c,i)=>({'@type':'ListItem',position:i+1,url:`https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}`,name:c.title}))}];res.send(v.page('Compare anything',v.home(all,compute,aiData,String(req.query.q||'').slice(0,120)),'/',homeLd,{head:'<link rel="stylesheet" href="/ai-comparison.css"><link rel="stylesheet" href="/shared/kit-data.css">',description:homeDesc}));
  }));
  app.get('/compute',wrap(async(req,res)=>{const compute=await getCompute();res.vary('Accept');if(req.accepts(['html','text/markdown'])==='text/markdown')return res.type('text/markdown').send(computeViews.markdown(compute,req.query));res.send(v.page('Compute prices',computeViews.body(compute,req.query),'/compute',[computeViews.jsonLd(compute)]));}));
  app.get('/ai',wrap(async(_q,r)=>r.send(aiViews.hub(await ai.comparison()))));
