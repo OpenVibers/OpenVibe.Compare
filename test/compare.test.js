@@ -4,7 +4,15 @@ const {build,createData,ENDPOINTS}=require('../server/data');
 const {createAi}=require('../server/ai-data');
 const {rank}=require('../public/rank');
 const at='2026-11-10T00:00:00.000Z';
-const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_model:`m${n}`,name:`Model ${n}`,kind:'chat',price:{in:n,out:n*2,currency:'USD',per:'1M tokens'},price_source:'https://example.com/prices',price_checked_at:at}))},harnesses:{harnesses:[{id:'codex',name:'Codex',provider:'openai'}]},runs:{runs:[]},plans:{plans:[]},quality:{board:{rows:[]}}};
+const agentCheck=(present,url)=>({present,checked_at:at,url});
+const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_model:`m${n}`,name:`Model ${n}`,kind:'chat',price:{in:n,out:n*2,currency:'USD',per:'1M tokens'},price_source:'https://example.com/prices',price_checked_at:at}))},harnesses:{harnesses:[{id:'codex',name:'Codex',provider:'openai'}]},runs:{runs:[]},plans:{plans:[]},quality:{board:{rows:[]}},
+ directorySites:{count:2,entries:[
+  {kind:'sites',slug:'good',name:'Good site',website:'https://good.example/',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(false,'https://good.example/')}},
+  {kind:'sites',slug:'unknown',name:'Unknown site',website:'https://unknown.example/',agent:{mcp:agentCheck(null,'https://unknown.example/.well-known/mcp.json'),llms:agentCheck(null,'https://unknown.example/llms.txt'),twin:agentCheck(null,'https://unknown.example/')}},
+  {kind:'sites',slug:'partial',name:'Partial evidence',website:'https://partial.example/',agent:{mcp:agentCheck(true,'https://partial.example/.well-known/mcp.json'),llms:agentCheck(true,'https://partial.example/llms.txt'),twin:agentCheck(null,'https://partial.example/')}},
+  {kind:'sites',slug:'unsafe',name:'<script>alert(1)</script> [click](https://evil.test) **bold**',website:'https://unsafe.example/',agent:{mcp:agentCheck(true,'https://unsafe.example/.well-known/mcp.json'),llms:agentCheck(true,'https://unsafe.example/llms.txt'),twin:agentCheck(false,'https://unsafe.example/')}}
+ ]},
+ directoryTools:{count:1,entries:[{kind:'tools',slug:'yaml',name:'YAML',website:'https://good.example/tool/yaml',group:'dev',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(true,'https://good.example/tool/yaml')}}]}};
 const data=build(fixture,at);
 test('every measurement is finite, dated, sourced and references a known thing and criterion',()=>{
  for(const c of data)for(const r of c.results){assert(Number.isFinite(r.value));assert(Number.isFinite(Date.parse(r.as_of)));assert.match(r.source.url,/^https:/);assert(r.source.label);assert(c.things.some(t=>t.id===r.thing));assert(c.criteria.some(k=>k.id===r.criterion));}
@@ -27,7 +35,7 @@ test('cache coalesces requests, lasts ten minutes, and expires without fabricati
 test('API, phone/table markup, URL weights, Markdown, Dataset, discovery and CORS',async()=>{
  const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
-  let r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network'}});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://openvibe.network');assert.equal((await r.json()).comparisons.length,3);
+  let r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network'}});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://openvibe.network');assert.equal((await r.json()).comparisons.length,4);
   r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network.evil.com'}});assert.equal(r.headers.get('access-control-allow-origin'),null);
   const html=require('../server/views').comparison(data[0],{input:0});assert.match(html,/phone-cards/);assert.match(html,/desktop-table/);assert.match(html,/<table/);assert.match(html,/value="0" data-weight="input"/);assert.match(html,/2026-11-10/);assert.match(html,/https:\/\/example.com\/prices/);
   const page=await (await fetch(base+'/comparisons/openvibe-plans')).text();assert.match(page,/Dataset/);assert.match(page,/dateModified/);
@@ -116,6 +124,84 @@ test('measured AI columns come from Report public model rows with Shared words a
  const md=require('../server/views').markdown(models);
  assert.match(md,/- Time to first token p50: 240 ms — 2026-11-13/);assert.match(md,/- Time to first token p50: —/);
 });
+test('agent-ready comparison uses dated Directory checks, shows yes/no and leaves unknown checks unranked',async()=>{
+ const [models,agents,plans,ready]=data;
+ assert.equal(ready.slug,'agent-ready');assert.equal(ready.criteria.map(c=>c.id).join(','),'mcp,llms,twin');assert.equal(ready.criteria.every(c=>c.unit==='yes/no'),true);
+ assert.deepEqual(ready.things.map(t=>t.id),['sites/good','sites/unknown','sites/partial','sites/unsafe','tools/yaml']);
+ const result=(id,k)=>ready.results.find(r=>r.thing===id&&r.criterion===k);
+ assert.equal(result('sites/good','mcp').value,1);assert.equal(result('sites/good','twin').value,0);assert.equal(result('sites/good','mcp').as_of,at);
+ assert.equal(result('sites/good','mcp').source.url,'https://good.example/.well-known/mcp.json');
+ assert.equal(result('sites/unknown','mcp'),undefined,'missing/unknown evidence is never stored as zero');
+ assert.equal(result('sites/partial','mcp'),undefined,'one missing check leaves the whole thing without results');
+ assert.equal(result('sites/partial','llms'),undefined);assert.equal(result('sites/partial','twin'),undefined);
+ assert.equal(result('tools/yaml','twin').value,1);
+ const ranked=rank(ready);const scoreOf=id=>ranked.find(r=>r.thing.id===id).score;
+ assert.equal(scoreOf('sites/unknown'),null);assert.equal(scoreOf('sites/partial'),null);assert.notEqual(scoreOf('sites/good'),null);
+ assert.equal(rank(ready,{mcp:1,llms:1,twin:0}).find(r=>r.thing.id==='sites/partial').score,null,'a missing check stays unranked even when other weights are zero');
+ const views=require('../server/views');
+ const html=views.comparison(ready);assert.match(html,/>Yes</);assert.match(html,/>No</);assert.match(html,/href="\/things\/tools%2Fyaml"/);assert.match(html,/href="https:\/\/good\.example\/\.well-known\/mcp\.json"/);
+ assert.ok(!html.includes('<script>alert(1)</script>'),'feed text is escaped in HTML');assert.match(html,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+ const md=views.markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
+ assert.ok(!md.includes('<script>'),'feed text is escaped in Markdown');assert.match(md,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+ assert.ok(md.includes('\\[click\\](https://evil.test) \\*\\*bold\\*\\*'),'Markdown syntax in feed text is escaped');
+ const paren=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe'),results:[{thing:'sites/unsafe',criterion:'mcp',value:1,as_of:at,source:{label:'Source (A)',url:'https://example.com/a(b)/c?x=1'}}]});
+ const link=/\[Source \(A\)\]\(([^)\s]+)\)/.exec(paren);
+ assert.ok(link,'link present');
+ assert.equal(link[1],'https://example.com/a%28b%29/c?x=1','parentheses are percent-encoded in Markdown link destinations');
+ assert.equal(decodeURIComponent(link[1]),'https://example.com/a(b)/c?x=1','parsed destination equals the original URL');
+ assert.ok(!md.includes('[click](https://evil.test)')&&!md.includes('**bold**'),'no active Markdown link or emphasis from feed text');
+ const thing=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe')});assert.ok(!thing.includes('<script>'));
+ const f=structuredClone(fixture);f.directorySites=null;const without=build(f,at)[3];assert.equal(without.results.length,3);assert.ok(without.availability.some(x=>x.includes('directorySites')));
+});
+
+test('healthy Directory feed without observations says evidence unavailable; partial feeds are labelled',async()=>{
+ const emptyEvidence=build({directorySites:{count:1,entries:[{kind:'sites',slug:'noev',name:'No evidence',website:'https://noev.example/'}]},directoryTools:{count:0,entries:[]}},at)[3];
+ assert.equal(emptyEvidence.results.length,0);
+ assert.ok(emptyEvidence.availability.some(x=>/without agent check evidence yet|evidence unavailable/i.test(x)),'no observations is reported as evidence unavailable');
+ assert.equal(emptyEvidence.updated_at,'1970-01-01T00:00:00.000Z','no-evidence comparison is not dated by the refresh clock');
+ const capped=build({directorySites:{count:1001,entries:[],partial:true,reason:'capped'},directoryTools:{count:0,entries:[]}},at)[3];
+ assert.ok(capped.availability.some(x=>/directorySites is partial \(capped\)/));
+ const malformed=build({directorySites:{count:0,entries:[],partial:true,reason:'malformed'},directoryTools:{count:0,entries:[],partial:true,reason:'deadline'}},at)[3];
+ assert.ok(malformed.availability.some(x=>/directorySites is partial \(malformed\)/));
+ assert.ok(malformed.availability.some(x=>/directoryTools is partial \(deadline\)/));
+});
+
+test('Directory feeds follow every page of a kind before building the comparison',async()=>{
+ let now=0;const asked=[];
+ const fetchImpl=async url=>{
+  asked.push(url);
+  if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+  if(url.includes('kind=sites&page=2')) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'two',name:'Two',website:'https://two.example/',agent:{mcp:agentCheck(false,'https://two.example/.well-known/mcp.json'),llms:agentCheck(false,'https://two.example/llms.txt'),twin:agentCheck(false,'https://two.example/')}}]})};
+  if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+  return {ok:true,json:async()=>({})};
+ };
+ const cs=await createData({now:()=>now,fetchImpl})();
+ assert(asked.includes(ENDPOINTS.directorySites.replace('page=1','page=2')),'page 2 was read');
+ const ready=cs.find(c=>c.slug==='agent-ready');assert.deepEqual(ready.things.map(t=>t.id),['sites/one','sites/two']);assert.equal(ready.results.length,6);
+ assert.ok(ready.availability.some(x=>/directorySites is partial \(incomplete\)/),'count larger than returned entries is labelled partial');
+});
+
+test('malformed later Directory page keeps the first page and labels the feed partial',async()=>{
+ const fetchImpl=async url=>{
+  if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+  if(url.includes('kind=sites&page=2')) return {ok:true,json:async()=>({entries:'not an array'})};
+  if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+  return {ok:true,json:async()=>({})};
+ };
+ const cs=await createData({now:()=>0,fetchImpl})();
+ const ready=cs.find(c=>c.slug==='agent-ready');
+ assert.deepEqual(ready.things.map(t=>t.id),['sites/one']);
+ assert.equal(ready.results.length,3,'first page evidence is kept');
+ assert.ok(ready.availability.some(x=>/directorySites is partial \(malformed\)/),'malformed page is labelled partial');
+ const missingCount=await createData({now:()=>0,fetchImpl:async url=>{
+   if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+   if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+   return {ok:true,json:async()=>({})};
+ }})();
+ const noCount=missingCount.find(c=>c.slug==='agent-ready');
+ assert.ok(noCount.availability.some(x=>/directorySites is partial \(malformed\)/),'missing page count is labelled partial');
+});
+
 test('each /ai page answers 200 from stubbed sources, measured columns sit beside prices',async()=>{
  const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
