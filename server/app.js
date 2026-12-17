@@ -90,6 +90,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
    selfUrl:`https://openvibe.compare/feed.${format==='rss'?'xml':'atom'}`,items:feedItems,
   },{format});
   if(format==='atom') xml=xml.replace(/<published>[^<]*<\/published>/g,'');
+  else xml=xml.replace(/<pubDate>[^<]*<\/pubDate>/g,''); // evidence date stays RSS lastBuildDate metadata, never an item pubDate
   const etag=`"${require('node:crypto').createHash('sha256').update(xml).digest('hex').slice(0,32)}"`;
   res.type(format==='rss'?'application/rss+xml; charset=utf-8':'application/atom+xml; charset=utf-8').set('Cache-Control','public, max-age=300').set('ETag',etag);
   if(String(req.headers['if-none-match']||'').split(',').some(t=>t.trim()===etag||t.trim()===`W/${etag}`))return res.status(304).end();

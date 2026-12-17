@@ -48,6 +48,7 @@ test('RSS and Atom list updated comparisons with validators and stable output', 
         assert.ok(rss.headers.get('etag'));
         const rssText = await rss.text();
         assert.ok(rssText.includes('<rss version="2.0"') && rssText.includes('<lastBuildDate>'));
+        assert.ok(!/<item>[\s\S]*<pubDate>[\s\S]*<\/item>/.test(rssText), 'a dated RSS item has no pubDate from the evidence date');
         assert.ok(rssText.includes('Agent-ready sites and tools') && rssText.includes('https://openvibe.compare/comparisons/agent-ready'));
         assert.strictEqual((await fetch(base + '/feed.xml', { headers: { 'if-none-match': rss.headers.get('etag') } })).status, 304);
         assert.strictEqual((await fetch(base + '/feed.xml', { headers: { 'if-none-match': '"stale"' } })).status, 200);
