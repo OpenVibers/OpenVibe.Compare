@@ -28,6 +28,25 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  const benchHosts=new Set([].concat(benchHost||[]).filter(Boolean).map((h)=>String(h).toLowerCase()));
  if(bench&&benchHosts.size) app.use((req,res,next)=>benchHosts.has(String(req.headers.host||'').split(':')[0].toLowerCase())?bench(req,res,next):next());
  app.use((req,res,next)=>{res.set('X-Content-Type-Options','nosniff');res.set('Referrer-Policy','strict-origin-when-cross-origin');next();});
+ // Agent hospitality: one descriptor and MCP card for every page; Markdown twins for named .md addresses (the layer's
+ // automatic twin reads the public HTML page, so existing Accept: text/markdown routes keep answering themselves).
+ require('openvibe-shared/agent-layer').mount(app,{descriptor:require('./agent-descriptor')});
+ // Link headers only on successful public HTML pages that have a Markdown twin (never static files, APIs, noindex
+ // pages or 404s): added when the route sends its final HTML body, not from a path guess before routing.
+ const publicTwinPath=(p)=>p==='/'||(!/\.[a-z0-9]+$/i.test(p)&&p!=='/arena'&&p!=='/ai/arena'&&!/^\/(?:api|shared|auth|release|robots|sitemap|llms|feed|\.well-known)(?:\/|$)/.test(p));
+ app.use((req,res,next)=>{
+   if(req.method!=='GET'&&req.method!=='HEAD') return next();
+   const send=res.send.bind(res);
+   res.send=function(body){
+     const html=typeof body==='string'&&/<html[\s>]/i.test(body);
+     const noindex=/<meta[^>]+name=["']robots["'][^>]*content=["'][^"']*noindex/i.test(String(body||''));
+     if(res.statusCode===200&&html&&!noindex&&publicTwinPath(req.path)){
+       res.setHeader('Link',require('openvibe-shared/agent-layer').linkHeaderTags(`${PUBLIC_URL}${req.path}`,`${PUBLIC_URL}/llms.txt`).header);
+     }
+     return send(body);
+   };
+   next();
+ });
  app.use(express.static(path.join(__dirname,'../public')));
  app.use('/shared',require('openvibe-shared/serve').handler());
  app.get('/api/health',(_q,r)=>r.json({status:'ok',service:'compare'}));
@@ -57,7 +76,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  app.get('/api/v1/compute',wrap(async(req,res)=>res.json(computeApi(await getCompute()))));
  app.get('/api/v1/comparisons',wrap(async(req,res)=>res.json({comparisons:await getData()})));
  app.get('/api/v1/comparisons/:slug',wrap(async(req,res)=>{const c=(await getData()).find(c=>c.slug===req.params.slug);return c?res.json(c):res.status(404).json({error:'comparison.not_found'});}));
- app.get('/robots.txt',(_q,r)=>r.type('text').send('User-agent: *\nAllow: /\nAllow: /ai\nSitemap: https://openvibe.compare/sitemap.xml\n'));
+ app.get('/robots.txt',(_q,r)=>r.type('text').send(seo.robotsTxt({sitemaps:['https://openvibe.compare/sitemap.xml'],allow:['/','/ai']})));
  // New and updated comparisons as RSS and Atom through openvibe-shared/seo.feedXml (publisher + stable updated).
  // Dates come only from source-backed evidence rows (never the ten-minute cache refresh clock or observation-time
  // fallbacks): a comparison with no source-backed date omits its entry dates, and the feed uses the newest source date
@@ -98,7 +117,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  };
  app.get('/feed.xml',(req,res,next)=>Promise.resolve(sendComparisonFeed(req,res,'rss')).catch(next));
  app.get('/feed.atom',(req,res,next)=>Promise.resolve(sendComparisonFeed(req,res,'atom')).catch(next));
- app.get('/llms.txt',wrap(async(_q,r)=>{const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);return r.type('text').send('# OpenVibe.Compare\n\nDated comparisons. Missing evidence is not zero.\n\n'+`- [Compute prices](https://openvibe.compare/compute): GPUs and computers from OpenVibe.Exchange, per hour, per GPU GB-hour and per month at 24/7${compute.checked_at?`; checked ${compute.checked_at.slice(0,10)}`:''}.\n`+`- [AI model leaderboard](https://openvibe.compare/ai): ratings from blind votes, provider prices and measured speed.\n- [Was this written by an AI?](https://openvibe.compare/ai/detect): AI judges from different makers read a passage side by side with quoted evidence; a range and \"can't tell\", never one score.\n- [AI leaderboard](https://openvibe.compare/ai/leaderboard): every model with filters and sorts.\n- [AI providers](https://openvibe.compare/ai/providers): every provider offer with price, reply time, errors and uptime.\n- [AI method](https://openvibe.compare/ai/method): how a score, a cost and a speed are made.\n- [Harness effects](https://openvibe.compare/ai/harnesses): each harness's Elo effect apart from its model, with an interval.\n- [Harness × model matrix](https://openvibe.compare/ai/matrix): every agent as its harness and model, with interactions.\n- [AI results feed](https://openvibe.compare/ai/feed.xml): new public Bench runs as RSS.\n`+aiData.rows.map(c=>`- [${c.id}](https://openvibe.compare/ai/models/${encodeURIComponent(c.id)}): rating, prices and measured speed.`).join('\n')+'\n'+cs.map(c=>`- [${c.title}](https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}): ${c.summary}`).join('\n')+'\n\nJSON: https://openvibe.compare/api/v1/comparisons\nCompute JSON: https://openvibe.compare/api/v1/compute\nFeeds: RSS https://openvibe.compare/feed.xml · Atom https://openvibe.compare/feed.atom\nEach page also accepts Accept: text/markdown.\n\n## Command line\n\nPublic JSON and Markdown with curl and jq:\n\n```sh\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons\" | jq \".comparisons[] | {slug, updated_at}\"\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons/openvibe-plans\" | jq \"{things: (.things | length), results: (.results | length)}\"\ncurl -fsS -H \"Accept: text/markdown\" \"https://openvibe.compare/comparisons/openvibe-plans\" | head -20\n```')}));
+ app.get('/llms.txt',wrap(async(_q,r)=>{const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);return r.type('text').send('# OpenVibe.Compare\n\nDated comparisons. Missing evidence is not zero.\n\n'+`- [Compute prices](https://openvibe.compare/compute): GPUs and computers from OpenVibe.Exchange, per hour, per GPU GB-hour and per month at 24/7${compute.checked_at?`; checked ${compute.checked_at.slice(0,10)}`:''}.\n`+`- [AI model leaderboard](https://openvibe.compare/ai): ratings from blind votes, provider prices and measured speed.\n- [Was this written by an AI?](https://openvibe.compare/ai/detect): AI judges from different makers read a passage side by side with quoted evidence; a range and \"can't tell\", never one score.\n- [AI leaderboard](https://openvibe.compare/ai/leaderboard): every model with filters and sorts.\n- [AI providers](https://openvibe.compare/ai/providers): every provider offer with price, reply time, errors and uptime.\n- [AI method](https://openvibe.compare/ai/method): how a score, a cost and a speed are made.\n- [Harness effects](https://openvibe.compare/ai/harnesses): each harness's Elo effect apart from its model, with an interval.\n- [Harness × model matrix](https://openvibe.compare/ai/matrix): every agent as its harness and model, with interactions.\n- [AI results feed](https://openvibe.compare/ai/feed.xml): new public Bench runs as RSS.\n`+aiData.rows.map(c=>`- [${c.id}](https://openvibe.compare/ai/models/${encodeURIComponent(c.id)}): rating, prices and measured speed.`).join('\n')+'\n'+cs.map(c=>`- [${c.title}](https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}): ${c.summary}`).join('\n')+'\n\nJSON: https://openvibe.compare/api/v1/comparisons\nCompute JSON: https://openvibe.compare/api/v1/compute\nAgent descriptor: https://openvibe.compare/.well-known/agent.json\nMCP servers: https://openvibe.compare/.well-known/mcp.json\nFeeds: RSS https://openvibe.compare/feed.xml · Atom https://openvibe.compare/feed.atom\nEach page also accepts Accept: text/markdown.\n\n## Command line\n\nPublic JSON and Markdown with curl and jq:\n\n```sh\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons\" | jq \".comparisons[] | {slug, updated_at}\"\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons/openvibe-plans\" | jq \"{things: (.things | length), results: (.results | length)}\"\ncurl -fsS -H \"Accept: text/markdown\" \"https://openvibe.compare/comparisons/openvibe-plans\" | head -20\n```\n')}));
  app.get('/sitemap.xml',wrap(async(_q,r)=>{
    const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);const newest=cs.map(c=>c.updated_at).sort().at(-1);const paths=new Map([['/',newest],['/compute',compute.checked_at||newest],['/ai',aiData.updated_at],['/ai/leaderboard',aiData.updated_at],['/ai/providers',aiData.updated_at],['/ai/method',aiData.updated_at],['/ai/detect',aiData.updated_at],['/ai/harnesses',aiData.updated_at],['/ai/matrix',aiData.updated_at],['/ai/ways',aiData.updated_at]]);   // /arena is noindex: never in the sitemap
    for(const c of cs){if(c.slug==='ai-models')continue;paths.set(`/comparisons/${c.slug}`,c.updated_at);for(const t of c.things)paths.set(v.thingPath(t.id),c.updated_at);}
@@ -164,7 +183,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  }));
  app.get('/models/:org/:model',(req,res)=>res.redirect(301,`/ai/models/${encodeURIComponent(`${req.params.org}/${req.params.model}`)}`));
  // Not here: the site's own page with ways on, never a bare "Not Found" (the owner, 11-16, on a How it ranks link).
- const notHere=(res,what='This page')=>res.status(404).send(v.page('Not found',`<section class="ov-empty"><h1>${v.esc(what)} is not here</h1><p>It may have moved, or the address has a typo.</p><p><a href="/ai">AI models compared</a> · <a href="/ai/leaderboard">The leaderboard</a> · <a href="/">Every comparison</a></p></section>`,'/',[],{description:'Not found on OpenVibe.Compare.'}));
+ const notHere=(res,what='This page')=>res.status(404).send(v.page('Not found',`<section class="ov-empty"><h1>${v.esc(what)} is not here</h1><p>It may have moved, or the address has a typo.</p><p><a href="/ai">AI models compared</a> · <a href="/ai/leaderboard">The leaderboard</a> · <a href="/">Every comparison</a></p></section>`,'/',[],{robots:'noindex, follow',description:'Not found on OpenVibe.Compare.'}));
  app.get('/things/:id',wrap(async(req,res)=>{
    const all=await getData();
    const aiModels=all.find(c=>c.slug==='ai-models');
