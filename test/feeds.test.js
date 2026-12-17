@@ -34,6 +34,7 @@ const atomProblems = (xml) => {
         for (const [name, re] of [['entry id', /<id>[^<]+<\/id>/], ['entry title', /<title>[^<]+<\/title>/], ['entry link', /<link href="https:\/\/openvibe\.compare\/(?:comparisons\/|ai)[^"]*"\/>/], ['entry updated', /<updated>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z<\/updated>/]]) {
             if (!re.test(entry)) out.push(name);
         }
+        if (/<published>/.test(entry)) out.push('entry published (evidence is updated only)');
     }
     return out;
 };
@@ -60,6 +61,7 @@ test('RSS and Atom list updated comparisons with validators and stable output', 
         assert.equal(atomText, await again.text(), 'byte-identical between calls');
         assert.ok(atomText.includes('https://openvibe.compare/comparisons/openvibe-plans'));
         assert.ok((atomText.match(/<entry>/g) || []).length === 2);
+        assert.ok(!/<published>/.test(atomText), 'evidence date is updated, never published');
         assert.strictEqual((await fetch(base + '/feed.atom', { headers: { 'if-none-match': atom.headers.get('etag') } })).status, 304);
     });
 });
@@ -157,5 +159,6 @@ test('empty feed has a stable updated time and head links and llms name the feed
 
         const llms = await (await fetch(base + '/llms.txt')).text();
         assert.match(llms, /Feeds: RSS https:\/\/openvibe\.compare\/feed\.xml · Atom https:\/\/openvibe\.compare\/feed\.atom/);
+        assert.strictEqual((llms.match(/## Command line/g) || []).length, 1, 'one Command line section');
     });
 });
