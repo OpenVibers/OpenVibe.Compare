@@ -6,6 +6,13 @@ const { createApp } = require('../server/app');
 
 const at = '2026-12-17T10:00:00.000Z';
 const comparison = { slug: 'openvibe-plans', title: 'OpenVibe plans', summary: 'Published Billing offers.', updated_at: at, things: [], criteria: [], results: [], sources: [], availability: [], method: 'm' };
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts) => {
+    if (String(url).startsWith('https://openvibe.exchange/api/v1/arena/rounds')) {
+        return new Response(JSON.stringify({ html: '<p>Arena round</p>' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(url, opts);
+};
 const app = createApp({
     getData: async () => [comparison],
     getCompute: async () => ({ checked_at: at, offers: [], unavailable: 'none' }),
@@ -66,9 +73,24 @@ test('agent descriptors, MCP card, greeting robots, twins and Link headers', asy
         assert.equal(arena.headers.get('link'), null, 'noindex arena carries no alternate twin link');
         assert.ok(!/rel="alternate" type="text\/markdown"/.test(await arena.text()), 'noindex arena HTML carries no twin link tag');
 
+        const arenaDetail = await fetch(base + '/arena/round-1');
+        assert.equal(arenaDetail.status, 200);
+        assert.equal(arenaDetail.headers.get('link'), null, 'noindex Arena detail carries no alternate twin link');
+        assert.ok(!/rel="alternate" type="text\/markdown"/.test(await arenaDetail.text()), 'noindex Arena detail carries no twin link tag');
+
+        const missing = await fetch(base + '/no-such-page');
+        assert.equal(missing.status, 404);
+        assert.equal(missing.headers.get('link'), null, 'a missing path carries no alternate twin link');
+        assert.ok(!/rel="alternate" type="text\/markdown"/.test(await missing.text()), '404 HTML carries no twin link tag');
+
+        const comparisonPage = await fetch(base + '/comparisons/openvibe-plans');
+        assert.equal(comparisonPage.status, 200);
+        assert.match(comparisonPage.headers.get('link') || '', /rel="alternate"; type="text\/markdown"/, 'public comparison page carries the twin link');
+
         const llms = await (await fetch(base + '/llms.txt')).text();
         assert.ok(llms.includes('https://openvibe.compare/.well-known/agent.json'));
         assert.ok(llms.includes('https://openvibe.compare/.well-known/mcp.json'));
         assert.ok(llms.includes('## Command line'), 'command-line section stays in llms');
+        assert.equal((llms.match(/## Command line/g) || []).length, 1, 'one command-line section');
     } finally { await new Promise((r) => server.close(r)); }
 });

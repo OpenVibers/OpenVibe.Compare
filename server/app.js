@@ -31,12 +31,20 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  // Agent hospitality: one descriptor and MCP card for every page; Markdown twins for named .md addresses (the layer's
  // automatic twin reads the public HTML page, so existing Accept: text/markdown routes keep answering themselves).
  require('openvibe-shared/agent-layer').mount(app,{descriptor:require('./agent-descriptor')});
- // Link headers only on public HTML pages that have a Markdown twin (never static files, APIs or noindex pages).
+ // Link headers only on successful public HTML pages that have a Markdown twin (never static files, APIs, noindex
+ // pages or 404s): added when the route sends its final HTML body, not from a path guess before routing.
  const publicTwinPath=(p)=>p==='/'||(!/\.[a-z0-9]+$/i.test(p)&&p!=='/arena'&&p!=='/ai/arena'&&!/^\/(?:api|shared|auth|release|robots|sitemap|llms|feed|\.well-known)(?:\/|$)/.test(p));
  app.use((req,res,next)=>{
-   if((req.method==='GET'||req.method==='HEAD')&&publicTwinPath(req.path)){
-     res.setHeader('Link',require('openvibe-shared/agent-layer').linkHeaderTags(`${PUBLIC_URL}${req.path}`,`${PUBLIC_URL}/llms.txt`).header);
-   }
+   if(req.method!=='GET'&&req.method!=='HEAD') return next();
+   const send=res.send.bind(res);
+   res.send=function(body){
+     const html=typeof body==='string'&&/<html[\s>]/i.test(body);
+     const noindex=/<meta[^>]+name=["']robots["'][^>]*content=["'][^"']*noindex/i.test(String(body||''));
+     if(res.statusCode===200&&html&&!noindex&&publicTwinPath(req.path)){
+       res.setHeader('Link',require('openvibe-shared/agent-layer').linkHeaderTags(`${PUBLIC_URL}${req.path}`,`${PUBLIC_URL}/llms.txt`).header);
+     }
+     return send(body);
+   };
    next();
  });
  app.use(express.static(path.join(__dirname,'../public')));
@@ -135,7 +143,7 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  }));
  app.get('/models/:org/:model',(req,res)=>res.redirect(301,`/ai/models/${encodeURIComponent(`${req.params.org}/${req.params.model}`)}`));
  // Not here: the site's own page with ways on, never a bare "Not Found" (the owner, 11-16, on a How it ranks link).
- const notHere=(res,what='This page')=>res.status(404).send(v.page('Not found',`<section class="ov-empty"><h1>${v.esc(what)} is not here</h1><p>It may have moved, or the address has a typo.</p><p><a href="/ai">AI models compared</a> · <a href="/ai/leaderboard">The leaderboard</a> · <a href="/">Every comparison</a></p></section>`,'/',[],{description:'Not found on OpenVibe.Compare.'}));
+ const notHere=(res,what='This page')=>res.status(404).send(v.page('Not found',`<section class="ov-empty"><h1>${v.esc(what)} is not here</h1><p>It may have moved, or the address has a typo.</p><p><a href="/ai">AI models compared</a> · <a href="/ai/leaderboard">The leaderboard</a> · <a href="/">Every comparison</a></p></section>`,'/',[],{robots:'noindex, follow',description:'Not found on OpenVibe.Compare.'}));
  app.get('/things/:id',wrap(async(req,res)=>{
    const all=await getData();
    const aiModels=all.find(c=>c.slug==='ai-models');
