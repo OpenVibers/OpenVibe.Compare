@@ -17,9 +17,9 @@ const TIMEOUT_MS = {perf: 3000};
 const METHOD = 'Weights use min–max normalization within this comparison (higher or lower as labelled), then a weighted mean on a 0–100 scale. Equal values receive 50. Criteria with no measurements are excluded. A thing missing any selected, measured criterion is unranked; missing is never zero. All-zero weights give no ranking. Scores express these preferences, not statistical significance. Dates are source dates or explicitly labelled observation dates. No costs or benchmark results are estimated. Different benchmark versions are separate criteria. Builder and version history are reserved for a later release.';
 const criterion = (id,label,unit,better,weight,group) => ({id,label,unit,better,weight,group});
 const date = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
-function result(c, thing, key, value, at, label, url) {
+function result(c, thing, key, value, at, label, url, sourceDate = true) {
  if (typeof value !== 'number' || !Number.isFinite(value) || !date(at) || !/^https:\/\//.test(url || '')) return;
- c.results.push({thing,criterion:key,value,as_of:date(at),source:{label,url}});
+ c.results.push({thing,criterion:key,value,as_of:date(at),source:{label,url},date_source:sourceDate ? 'source' : 'observation'});
 }
 function base(slug,title,kind,summary,at) {
  return {slug,title,kind,summary,things:[],criteria:[],results:[],method:METHOD,sources:[],updated_at:at,versions:[],availability:[]};
@@ -45,7 +45,8 @@ function build(feeds, at) {
   {...criterion('success','Success rate','%','higher',0,'Measured'),format:'rate'},
   criterion('quality','Arena quality','Elo','higher',20,'Quality'),criterion('speed','Median response time','ms','lower',0,'Speed')];
  const perf=measuredRows(feeds.perf);
- const perfAt=date(feeds.perf?.range?.to ? `${feeds.perf.range.to}T00:00:00.000Z` : at) || at;
+ const perfSourceAt=date(feeds.perf?.range?.to ? `${feeds.perf.range.to}T00:00:00.000Z` : null);
+ const perfAt=perfSourceAt || at;
  const offers=new Map();
  for(const o of feeds.market?.offers || []) {
    if(o.kind !== 'chat' || !o.model || o.price?.currency !== 'USD' || o.price?.per !== '1M tokens' || typeof o.price.in !== 'number' || typeof o.price.out !== 'number' || !date(o.price_checked_at) || !/^https:\/\//.test(o.price_source || '')) continue;
@@ -58,17 +59,21 @@ function build(feeds, at) {
    result(models,id,'output',o.price.out,o.price_checked_at,`${o.provider_name} price book`,o.price_source);
    const m=measuredOf(perf,id,o);
    if(m) {
-     const seenAt=date(m.range?.to ? `${m.range.to}T00:00:00.000Z` : perfAt);
+     const rowSourceAt=date(m.range?.to ? `${m.range.to}T00:00:00.000Z` : perfSourceAt);
+     const seenAt=rowSourceAt || perfAt;
+     const backed=Boolean(rowSourceAt);
      const label=`Report AI performance; ${Number(m.calls).toLocaleString('en-US')} calls in 30 days`;
-     result(models,id,'ttft',m.ttft_ms?.p50,seenAt,label,ENDPOINTS.perf);
-     result(models,id,'tps',m.tps?.p50,seenAt,label,ENDPOINTS.perf);
-     result(models,id,'success',m.success_rate,seenAt,label,ENDPOINTS.perf);
+     result(models,id,'ttft',m.ttft_ms?.p50,seenAt,label,ENDPOINTS.perf,backed);
+     result(models,id,'tps',m.tps?.p50,seenAt,label,ENDPOINTS.perf,backed);
+     result(models,id,'success',m.success_rate,seenAt,label,ENDPOINTS.perf,backed);
    }
    // Exact identity only: fuzzy joins can silently compare a different model revision.
    const q=(feeds.quality?.board?.rows || []).find(r => r.model === id || r.subject === id);
    if(q && q.games >= 10) {
-     result(models,id,'quality',q.elo == null ? null : Number(q.elo),q.updated_at || at,'Bench chat.arena; observation date when source date is absent',ENDPOINTS.quality);
-     result(models,id,'speed',q.median_ms == null ? null : Number(q.median_ms),q.updated_at || at,'Bench chat.arena median total response time; observation date when absent',ENDPOINTS.quality);
+     const qSourceAt=date(q.updated_at);
+     const qAt=qSourceAt || at;
+     result(models,id,'quality',q.elo == null ? null : Number(q.elo),qAt,'Bench chat.arena; observation date when source date is absent',ENDPOINTS.quality,Boolean(qSourceAt));
+     result(models,id,'speed',q.median_ms == null ? null : Number(q.median_ms),qAt,'Bench chat.arena median total response time; observation date when absent',ENDPOINTS.quality,Boolean(qSourceAt));
    }
  }
  models.method += ' Prices use the cheapest dated offer by input + output price; both prices come from that same provider. Arena quality requires at least ten judged games and exact model identity. Speed is total response time, not tokens per second. The three measured columns are Report\'s public model rows over 30 days, matched by the model’s full id or its provider model name: time to first token p50, output tokens per second after the first token p50, and success rate. Report groups by model name across providers, so they describe the model, not this provider\'s serving of it. A model with fewer than 20 calls in 30 days, or with Report unavailable, shows a dash; nothing is estimated.';

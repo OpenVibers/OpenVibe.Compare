@@ -77,7 +77,47 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  app.get('/api/v1/comparisons',wrap(async(req,res)=>res.json({comparisons:await getData()})));
  app.get('/api/v1/comparisons/:slug',wrap(async(req,res)=>{const c=(await getData()).find(c=>c.slug===req.params.slug);return c?res.json(c):res.status(404).json({error:'comparison.not_found'});}));
  app.get('/robots.txt',(_q,r)=>r.type('text').send(seo.robotsTxt({sitemaps:['https://openvibe.compare/sitemap.xml'],allow:['/','/ai']})));
- app.get('/llms.txt',wrap(async(_q,r)=>{const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);return r.type('text').send('# OpenVibe.Compare\n\nDated comparisons. Missing evidence is not zero.\n\n'+`- [Compute prices](https://openvibe.compare/compute): GPUs and computers from OpenVibe.Exchange, per hour, per GPU GB-hour and per month at 24/7${compute.checked_at?`; checked ${compute.checked_at.slice(0,10)}`:''}.\n`+`- [AI model leaderboard](https://openvibe.compare/ai): ratings from blind votes, provider prices and measured speed.\n- [Was this written by an AI?](https://openvibe.compare/ai/detect): AI judges from different makers read a passage side by side with quoted evidence; a range and \"can't tell\", never one score.\n- [AI leaderboard](https://openvibe.compare/ai/leaderboard): every model with filters and sorts.\n- [AI providers](https://openvibe.compare/ai/providers): every provider offer with price, reply time, errors and uptime.\n- [AI method](https://openvibe.compare/ai/method): how a score, a cost and a speed are made.\n- [Harness effects](https://openvibe.compare/ai/harnesses): each harness's Elo effect apart from its model, with an interval.\n- [Harness × model matrix](https://openvibe.compare/ai/matrix): every agent as its harness and model, with interactions.\n- [AI results feed](https://openvibe.compare/ai/feed.xml): new public Bench runs as RSS.\n`+aiData.rows.map(c=>`- [${c.id}](https://openvibe.compare/ai/models/${encodeURIComponent(c.id)}): rating, prices and measured speed.`).join('\n')+'\n'+cs.map(c=>`- [${c.title}](https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}): ${c.summary}`).join('\n')+'\n\nJSON: https://openvibe.compare/api/v1/comparisons\nCompute JSON: https://openvibe.compare/api/v1/compute\nAgent descriptor: https://openvibe.compare/.well-known/agent.json\nMCP servers: https://openvibe.compare/.well-known/mcp.json\nEach page also accepts Accept: text/markdown.\n\n## Command line\n\nPublic JSON and Markdown with curl and jq:\n\n```sh\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons\" | jq \".comparisons[] | {slug, updated_at}\"\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons/openvibe-plans\" | jq \"{things: (.things | length), results: (.results | length)}\"\ncurl -fsS -H \"Accept: text/markdown\" \"https://openvibe.compare/comparisons/openvibe-plans\" | head -20\n```\n')}));
+ // New and updated comparisons as RSS and Atom through openvibe-shared/seo.feedXml (publisher + stable updated).
+ // Dates come only from source-backed evidence rows (never the ten-minute cache refresh clock or observation-time
+ // fallbacks): a comparison with no source-backed date omits its entry dates, and the feed uses the newest source date
+ // or the fixed epoch, so unchanged data keeps the same dates and ETag.
+ const FEED_EPOCH='1970-01-01T00:00:00.000Z';
+ const evidenceDate=(c)=>{
+  const dates=(Array.isArray(c&&c.results)?c.results:[])
+   .filter(r=>r&&r.date_source!=='observation')
+   .map(r=>r.as_of).filter(v=>v&&Number.isFinite(Date.parse(v))).sort((a,b)=>Date.parse(a)-Date.parse(b));
+  return dates.length?new Date(dates[dates.length-1]).toISOString():null;
+ };
+ const sendComparisonFeed=async(req,res,format)=>{
+  const cs=await getData();
+  const items=(Array.isArray(cs)?cs:[]).filter(c=>c&&c.slug&&c.title).map(c=>({c,at:evidenceDate(c)}))
+   .sort((a,b)=>(b.at?Date.parse(b.at):-Infinity)-(a.at?Date.parse(a.at):-Infinity)||String(a.c.slug).localeCompare(String(b.c.slug))).slice(0,50).map(({c,at})=>({
+   title:String(c.title).slice(0,200),
+   link:`https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${encodeURIComponent(c.slug)}`}`,
+   guid:`urn:openvibe.compare:comparison:${c.slug}`,
+   description:String(c.summary||'').replace(/\s+/g,' ').trim().slice(0,500)||`${c.title} on OpenVibe.Compare.`,
+   ...(at?{updated:at}:{}),
+  }));
+  // Atom requires an entry updated element, so undated comparisons are omitted from Atom (RSS keeps them without pubDate).
+  const dated=items.filter(i=>i.updated);
+  const feedItems=format==='atom'?dated:items;
+  const updated=dated.length?dated[0].updated:FEED_EPOCH;
+  let xml=seo.feedXml({
+   title:'OpenVibe.Compare: updated comparisons',link:'https://openvibe.compare/',
+   description:'Updated comparisons on OpenVibe.Compare, with their sources and dates.',language:'en',
+   publisher:{name:'OpenVibe.Compare',url:'https://openvibe.compare/'},updated,
+   selfUrl:`https://openvibe.compare/feed.${format==='rss'?'xml':'atom'}`,items:feedItems,
+  },{format});
+  if(format==='atom') xml=xml.replace(/<published>[^<]*<\/published>/g,'');
+  else xml=xml.replace(/<pubDate>[^<]*<\/pubDate>/g,''); // evidence date stays RSS lastBuildDate metadata, never an item pubDate
+  const etag=`"${require('node:crypto').createHash('sha256').update(xml).digest('hex').slice(0,32)}"`;
+  res.type(format==='rss'?'application/rss+xml; charset=utf-8':'application/atom+xml; charset=utf-8').set('Cache-Control','public, max-age=300').set('ETag',etag);
+  if(String(req.headers['if-none-match']||'').split(',').some(t=>t.trim()===etag||t.trim()===`W/${etag}`))return res.status(304).end();
+  return res.send(xml);
+ };
+ app.get('/feed.xml',(req,res,next)=>Promise.resolve(sendComparisonFeed(req,res,'rss')).catch(next));
+ app.get('/feed.atom',(req,res,next)=>Promise.resolve(sendComparisonFeed(req,res,'atom')).catch(next));
+ app.get('/llms.txt',wrap(async(_q,r)=>{const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);return r.type('text').send('# OpenVibe.Compare\n\nDated comparisons. Missing evidence is not zero.\n\n'+`- [Compute prices](https://openvibe.compare/compute): GPUs and computers from OpenVibe.Exchange, per hour, per GPU GB-hour and per month at 24/7${compute.checked_at?`; checked ${compute.checked_at.slice(0,10)}`:''}.\n`+`- [AI model leaderboard](https://openvibe.compare/ai): ratings from blind votes, provider prices and measured speed.\n- [Was this written by an AI?](https://openvibe.compare/ai/detect): AI judges from different makers read a passage side by side with quoted evidence; a range and \"can't tell\", never one score.\n- [AI leaderboard](https://openvibe.compare/ai/leaderboard): every model with filters and sorts.\n- [AI providers](https://openvibe.compare/ai/providers): every provider offer with price, reply time, errors and uptime.\n- [AI method](https://openvibe.compare/ai/method): how a score, a cost and a speed are made.\n- [Harness effects](https://openvibe.compare/ai/harnesses): each harness's Elo effect apart from its model, with an interval.\n- [Harness × model matrix](https://openvibe.compare/ai/matrix): every agent as its harness and model, with interactions.\n- [AI results feed](https://openvibe.compare/ai/feed.xml): new public Bench runs as RSS.\n`+aiData.rows.map(c=>`- [${c.id}](https://openvibe.compare/ai/models/${encodeURIComponent(c.id)}): rating, prices and measured speed.`).join('\n')+'\n'+cs.map(c=>`- [${c.title}](https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${c.slug}`}): ${c.summary}`).join('\n')+'\n\nJSON: https://openvibe.compare/api/v1/comparisons\nCompute JSON: https://openvibe.compare/api/v1/compute\nAgent descriptor: https://openvibe.compare/.well-known/agent.json\nMCP servers: https://openvibe.compare/.well-known/mcp.json\nFeeds: RSS https://openvibe.compare/feed.xml · Atom https://openvibe.compare/feed.atom\nEach page also accepts Accept: text/markdown.\n\n## Command line\n\nPublic JSON and Markdown with curl and jq:\n\n```sh\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons\" | jq \".comparisons[] | {slug, updated_at}\"\ncurl -fsS \"https://openvibe.compare/api/v1/comparisons/openvibe-plans\" | jq \"{things: (.things | length), results: (.results | length)}\"\ncurl -fsS -H \"Accept: text/markdown\" \"https://openvibe.compare/comparisons/openvibe-plans\" | head -20\n```\n')}));
  app.get('/sitemap.xml',wrap(async(_q,r)=>{
    const [cs,compute,aiData]=await Promise.all([getData(),getCompute(),ai.comparison()]);const newest=cs.map(c=>c.updated_at).sort().at(-1);const paths=new Map([['/',newest],['/compute',compute.checked_at||newest],['/ai',aiData.updated_at],['/ai/leaderboard',aiData.updated_at],['/ai/providers',aiData.updated_at],['/ai/method',aiData.updated_at],['/ai/detect',aiData.updated_at],['/ai/harnesses',aiData.updated_at],['/ai/matrix',aiData.updated_at],['/ai/ways',aiData.updated_at]]);   // /arena is noindex: never in the sitemap
    for(const c of cs){if(c.slug==='ai-models')continue;paths.set(`/comparisons/${c.slug}`,c.updated_at);for(const t of c.things)paths.set(v.thingPath(t.id),c.updated_at);}
