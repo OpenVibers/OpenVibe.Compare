@@ -10,7 +10,7 @@ const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_mode
   {kind:'sites',slug:'good',name:'Good site',website:'https://good.example/',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(false,'https://good.example/')}},
   {kind:'sites',slug:'unknown',name:'Unknown site',website:'https://unknown.example/',agent:{mcp:agentCheck(null,'https://unknown.example/.well-known/mcp.json'),llms:agentCheck(null,'https://unknown.example/llms.txt'),twin:agentCheck(null,'https://unknown.example/')}},
   {kind:'sites',slug:'partial',name:'Partial evidence',website:'https://partial.example/',agent:{mcp:agentCheck(true,'https://partial.example/.well-known/mcp.json'),llms:agentCheck(true,'https://partial.example/llms.txt'),twin:agentCheck(null,'https://partial.example/')}},
-  {kind:'sites',slug:'unsafe',name:'<script>alert(1)</script>',website:'https://unsafe.example/',agent:{mcp:agentCheck(true,'https://unsafe.example/.well-known/mcp.json'),llms:agentCheck(true,'https://unsafe.example/llms.txt'),twin:agentCheck(false,'https://unsafe.example/')}}
+  {kind:'sites',slug:'unsafe',name:'<script>alert(1)</script> [click](https://evil.test) **bold**',website:'https://unsafe.example/',agent:{mcp:agentCheck(true,'https://unsafe.example/.well-known/mcp.json'),llms:agentCheck(true,'https://unsafe.example/llms.txt'),twin:agentCheck(false,'https://unsafe.example/')}}
  ]},
  directoryTools:{count:1,entries:[{kind:'tools',slug:'yaml',name:'YAML',website:'https://good.example/tool/yaml',group:'dev',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(true,'https://good.example/tool/yaml')}}]}};
 const data=build(fixture,at);
@@ -143,8 +143,22 @@ test('agent-ready comparison uses dated Directory checks, shows yes/no and leave
  assert.ok(!html.includes('<script>alert(1)</script>'),'feed text is escaped in HTML');assert.match(html,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
  const md=views.markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
  assert.ok(!md.includes('<script>'),'feed text is escaped in Markdown');assert.match(md,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+ assert.ok(md.includes('\\[click\\](https://evil.test) \\*\\*bold\\*\\*'),'Markdown syntax in feed text is escaped');
+ assert.ok(!md.includes('[click](https://evil.test)')&&!md.includes('**bold**'),'no active Markdown link or emphasis from feed text');
  const thing=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe')});assert.ok(!thing.includes('<script>'));
  const f=structuredClone(fixture);f.directorySites=null;const without=build(f,at)[3];assert.equal(without.results.length,3);assert.ok(without.availability.some(x=>x.includes('directorySites')));
+});
+
+test('healthy Directory feed without observations says evidence unavailable; partial feeds are labelled',async()=>{
+ const emptyEvidence=build({directorySites:{count:1,entries:[{kind:'sites',slug:'noev',name:'No evidence',website:'https://noev.example/'}]},directoryTools:{count:0,entries:[]}},at)[3];
+ assert.equal(emptyEvidence.results.length,0);
+ assert.ok(emptyEvidence.availability.some(x=>/without agent check evidence yet|evidence unavailable/i.test(x)),'no observations is reported as evidence unavailable');
+ assert.equal(emptyEvidence.updated_at,'1970-01-01T00:00:00.000Z','no-evidence comparison is not dated by the refresh clock');
+ const capped=build({directorySites:{count:1001,entries:[],partial:true,reason:'capped'},directoryTools:{count:0,entries:[]}},at)[3];
+ assert.ok(capped.availability.some(x=>/directorySites is partial \(capped\)/));
+ const malformed=build({directorySites:{count:0,entries:[],partial:true,reason:'malformed'},directoryTools:{count:0,entries:[],partial:true,reason:'deadline'}},at)[3];
+ assert.ok(malformed.availability.some(x=>/directorySites is partial \(malformed\)/));
+ assert.ok(malformed.availability.some(x=>/directoryTools is partial \(deadline\)/));
 });
 
 test('Directory feeds follow every page of a kind before building the comparison',async()=>{
@@ -159,6 +173,21 @@ test('Directory feeds follow every page of a kind before building the comparison
  const cs=await createData({now:()=>now,fetchImpl})();
  assert(asked.includes(ENDPOINTS.directorySites.replace('page=1','page=2')),'page 2 was read');
  const ready=cs.find(c=>c.slug==='agent-ready');assert.deepEqual(ready.things.map(t=>t.id),['sites/one','sites/two']);assert.equal(ready.results.length,6);
+ assert.ok(ready.availability.some(x=>/directorySites is partial \(incomplete\)/),'count larger than returned entries is labelled partial');
+});
+
+test('malformed later Directory page keeps the first page and labels the feed partial',async()=>{
+ const fetchImpl=async url=>{
+  if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+  if(url.includes('kind=sites&page=2')) return {ok:true,json:async()=>({entries:'not an array'})};
+  if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+  return {ok:true,json:async()=>({})};
+ };
+ const cs=await createData({now:()=>0,fetchImpl})();
+ const ready=cs.find(c=>c.slug==='agent-ready');
+ assert.deepEqual(ready.things.map(t=>t.id),['sites/one']);
+ assert.equal(ready.results.length,3,'first page evidence is kept');
+ assert.ok(ready.availability.some(x=>/directorySites is partial \(malformed\)/),'malformed page is labelled partial');
 });
 
 test('each /ai page answers 200 from stubbed sources, measured columns sit beside prices',async()=>{

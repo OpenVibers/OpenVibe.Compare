@@ -92,9 +92,11 @@ function home(all,compute,ai=null,q='') {
   +(query?'':kit.section({title:'How Compare works',body:`<ul class="cmp-how">${how.map(([ic,b,t])=>`<li><span class="cmp-card-ic" aria-hidden="true">${kit.icon(ic)}</span><b>${esc(b)}</b><span>${esc(t)}</span></li>`).join('')}</ul><p class="ai-fine"><a href="/ai/method">How AI ratings are made</a> · Open data: <a href="/api/v1/comparisons">comparisons</a>, <a href="/api/v1/compute">compute</a></p>`}))
   +`</div>`;
 }
-const mdText=(v)=>esc(String(v==null?'':v).replace(/\s+/g,' ').trim());
-const mdUrl=(v)=>String(v==null?'':v).trim().replace(/[\s()<>]/g,c=>encodeURIComponent(c));
-// Markdown twin: text from a feed is escaped like HTML and URLs cannot break the link syntax.
+// Markdown-aware text: HTML specials become entities and Markdown syntax characters are backslash-escaped, so a
+// feed title cannot turn into a link, image, emphasis or code span.
+const mdText=(v)=>esc(String(v==null?'':v).replace(/\s+/g,' ').trim()).replace(/([\\`*_{}\[\]|~])/g,'\\$1');
+const mdUrl=(v)=>String(v==null?'':v).trim().replace(/[\s()<>\\]/g,c=>encodeURIComponent(c));
+// Markdown twin: text from a feed is escaped for both HTML and Markdown, and URLs cannot break the link syntax.
 function markdown(c){return `# ${mdText(c.title)}\n\n${mdText(c.summary)}\n\nUpdated: ${mdText(c.updated_at)}\n\n`+c.things.map(t=>`## ${mdText(t.name)}\n\n`+c.criteria.map(k=>{const r=c.results.find(r=>r.thing===t.id&&r.criterion===k.id);if(!r)return `- ${mdText(k.label)}: ${word(k,null)||'Not measured'}`;const shown=word(k,r.value)||(k.unit==='yes/no'?(r.value?'yes':'no'):`${r.value} ${k.unit}`);return `- ${mdText(k.label)}: ${shown} — ${mdText(r.as_of)} — [${mdText(r.source.label)}](${mdUrl(r.source.url)})`;}).join('\n')).join('\n\n')+`\n\n## Method\n\n${mdText(c.method)}\n`;}
 // The app marks' look, for the cross-site links' site icons (server/site-link.js).
 const APP_CSS=String(require('openvibe-shared/ov-icons').APP_CSS||'');

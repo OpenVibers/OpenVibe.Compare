@@ -96,7 +96,7 @@ function build(feeds, at) {
    if(p.kind==='package') { result(plans,p.id,'package-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans); result(plans,p.id,'vibes',p.vibes,p.as_of,label,ENDPOINTS.plans); }
    if(p.kind==='membership') {result(plans,p.id,'membership-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans);result(plans,p.id,'period',p.period_days,p.as_of,label,ENDPOINTS.plans);}
  }
- const ready=base('agent-ready','Agent-ready sites and tools','agent.ready','OpenVibe sites and tools checked live for MCP discovery, llms.txt and a Markdown twin. Missing checks stay unranked.',at);
+ const ready=base('agent-ready','Agent-ready sites and tools','agent.ready','OpenVibe sites and tools with Directory checks for MCP discovery, llms.txt and a Markdown twin. Missing checks stay unranked.',at);
  ready.criteria=[criterion('mcp','MCP discovery','yes/no','higher',1,'Agent-ready'),criterion('llms','llms.txt','yes/no','higher',1,'Agent-ready'),criterion('twin','Markdown twin','yes/no','higher',1,'Agent-ready')];
  for(const [kind,feed] of [['sites',feeds.directorySites],['tools',feeds.directoryTools]]) {
    for(const e of (Array.isArray(feed?.entries)?feed.entries:[])) {
@@ -124,23 +124,54 @@ function build(feeds, at) {
    c.availability=names.filter(n=>!feeds[n]).map(n=>`${n} is unavailable; no values have been filled in.`);
    c.updated_at=c.results.length ? c.results.map(r=>r.as_of).sort().at(-1) : at;
  }
+ for(const name of ['directorySites','directoryTools']) {
+   const feed=feeds[name];
+   if(feed&&feed.partial) ready.availability.push(`${name} is partial (${feed.reason||'incomplete'}); only the pages returned are included.`);
+ }
+ if(!ready.results.length&&(feeds.directorySites||feeds.directoryTools)) {
+   ready.availability.push('Directory answered without agent check evidence yet; no values have been filled in.');
+   ready.updated_at='1970-01-01T00:00:00.000Z';
+ }
  return [models,agents,plans,ready];
 }
-// Directory paginates its entries (50 a page); follow every page of a kind before building the comparison.
-async function fetchDirectory(fetchImpl,url){
- const first=await fetchImpl(url,{signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
- if(!first.ok) throw Error('upstream');
- const one=await first.json();
- const entries=Array.isArray(one?.entries)?[...one.entries]:[];
- const total=Math.max(Number(one?.count)||0,entries.length);
- const pages=Math.min(20,Math.ceil(total/50));
- for(let page=2;page<=pages;page++){
-   const r=await fetchImpl(url.replace(/page=\d+/,'page='+page),{signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+// Directory paginates its entries (50 a page); follow pages under one absolute deadline. A capped or malformed page
+// keeps the pages already read and marks the feed partial so the comparison can say so.
+async function fetchDirectory(fetchImpl,url,{deadlineMs=8000}={}){
+ const deadline=Date.now()+deadlineMs;
+ const pageUrl=(page)=>url.replace(/page=\d+/,'page='+page);
+ const getPage=async(page)=>{
+   const remaining=deadline-Date.now();
+   if(remaining<=0) throw Object.assign(new Error('directory deadline'),{partialReason:'deadline'});
+   const r=await fetchImpl(pageUrl(page),{signal:AbortSignal.timeout(Math.max(1,remaining)),headers:{Accept:'application/json'}});
    if(!r.ok) throw Error('upstream');
-   const next=await r.json();
-   if(Array.isArray(next?.entries)) entries.push(...next.entries);
+   let data;
+   try{data=await r.json();}catch{throw Object.assign(new Error('malformed directory page'),{partialReason:'malformed'});}
+   if(!data||typeof data!=='object'||!Array.isArray(data.entries)) throw Object.assign(new Error('malformed directory page'),{partialReason:'malformed'});
+   if(data.entries.some(e=>!e||typeof e!=='object'||typeof e.slug!=='string'||typeof e.name!=='string')) throw Object.assign(new Error('malformed directory entries'),{partialReason:'malformed'});
+   return data;
+ };
+ let first;
+ try{first=await getPage(1);}catch(err){
+   if(err&&err.partialReason) return {entries:[],count:0,partial:true,reason:err.partialReason};
+   throw err;
  }
- return {entries,count:total};
+ const entries=[...first.entries];
+ const rawCount=Number(first.count);
+ const total=Number.isFinite(rawCount)&&rawCount>=entries.length?rawCount:entries.length;
+ let partial=Number.isFinite(rawCount)&&rawCount<entries.length;
+ let reason=partial?'malformed':null;
+ const pages=Math.min(20,Math.max(1,Math.ceil(total/50)));
+ if(Math.ceil(total/50)>20){partial=true;reason=reason||'capped';}
+ for(let page=2;page<=pages;page++){
+   if(Date.now()>=deadline){partial=true;reason=reason||'deadline';break;}
+   try{
+     const next=await getPage(page);
+     entries.push(...next.entries);
+     if(!next.entries.length){partial=true;reason=reason||'short';break;}
+   }catch(err){partial=true;reason=reason||(err&&err.partialReason)||'incomplete';break;}
+ }
+ if(!partial&&entries.length<total){partial=true;reason='incomplete';}
+ return {entries,count:total,...(partial?{partial:true,reason}: {})};
 }
 function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
  let cached, expires=0, pending;
