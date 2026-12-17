@@ -155,3 +155,7 @@ main a,main summary{overflow-wrap:anywhere}
 @media (max-width:520px){.compute-sort{flex-wrap:wrap;border-radius:18px}.compute-sort-l{flex:1 0 100%;box-sizing:border-box;padding:4px 8px 2px}.compute-sort a{flex:1 1 0;min-width:0;padding:4px 8px;white-space:normal;text-align:center;line-height:1.15}}
 
 .ovk-find button,.ovk-find [type="submit"]{min-width:44px;min-height:44px}
+
+/* Task 72 (12-16): the compare search and the numbers strip's links had no visible keyboard focus (#1221, #2025, #2121, #2122). */
+#ovk-find-q:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+.cmp-home .ovk-stats a:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
