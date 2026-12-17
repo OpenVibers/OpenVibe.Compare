@@ -162,3 +162,6 @@ main a,main summary{overflow-wrap:anywhere}
 
 /* Task 99 (12-16): compute mode and price links reach 44 px (#2166). */
 .compute-sort a, .compute-chip { min-height: 44px; }
+
+/* Task 148: visible focus on the Compare search field */
+#ovk-find-q:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
