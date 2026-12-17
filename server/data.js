@@ -9,6 +9,8 @@ const ENDPOINTS = {
  harnesses: 'https://openvibe.codes/api/v1/harnesses',
  plans: 'https://billing.openvibe.network/api/v1/plans',
  perf: 'https://openvibe.report/api/v1/ai/performance?group=model&days=30',
+ directorySites: 'https://openvibe.directory/api/v1/entries?kind=sites&page=1',
+ directoryTools: 'https://openvibe.directory/api/v1/entries?kind=tools&page=1',
 };
 // Report is one call of several: a slow answer must not hold the whole page.
 const TIMEOUT_MS = {perf: 3000};
@@ -94,12 +96,47 @@ function build(feeds, at) {
    if(p.kind==='package') { result(plans,p.id,'package-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans); result(plans,p.id,'vibes',p.vibes,p.as_of,label,ENDPOINTS.plans); }
    if(p.kind==='membership') {result(plans,p.id,'membership-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans);result(plans,p.id,'period',p.period_days,p.as_of,label,ENDPOINTS.plans);}
  }
- for(const [c,names] of [[models,['market','quality','perf']],[agents,['runs','tickets','harnesses']],[plans,['plans']]]) {
+ const ready=base('agent-ready','Agent-ready sites and tools','agent.ready','OpenVibe sites and tools checked live for MCP discovery, llms.txt and a Markdown twin. Missing checks stay unranked.',at);
+ ready.criteria=[criterion('mcp','MCP discovery','yes/no','higher',1,'Agent-ready'),criterion('llms','llms.txt','yes/no','higher',1,'Agent-ready'),criterion('twin','Markdown twin','yes/no','higher',1,'Agent-ready')];
+ for(const [kind,feed] of [['sites',feeds.directorySites],['tools',feeds.directoryTools]]) {
+   for(const e of (Array.isArray(feed?.entries)?feed.entries:[])) {
+     if(!e||!e.name||!e.slug) continue;
+     const id=`${kind}/${e.slug}`;
+     const url=/^https:\/\//.test(e.website||'')?e.website:`https://openvibe.directory/entries/${kind}/${encodeURIComponent(e.slug)}`;
+     ready.things.push({id,name:e.name,maker:e.group||'OpenVibe',url,icon:kind==='tools'?'wrench':'globe'});
+     const a=e.agent&&typeof e.agent==='object'?e.agent:null;
+     if(!a) continue;
+     for(const key of ['mcp','llms','twin']) {
+       const check=a[key]&&typeof a[key]==='object'?a[key]:null;
+       if(!check||typeof check.present!=='boolean'||!date(check.checked_at)) continue;
+       const sourceUrl=/^https:\/\//.test(check.url||'')?check.url:url;
+       result(ready,id,key,check.present?1:0,check.checked_at,`${check.present?'Found':'Not found'}: ${check.url||sourceUrl}`,sourceUrl);
+     }
+   }
+ }
+ ready.method+=' Each site and tool is checked by OpenVibe.Directory against its public MCP discovery, llms.txt and Markdown twin; found is 1 and not found is 0, dated at the check. A check that did not answer is missing evidence, never a zero, and a thing missing any selected criterion is unranked.';
+ for(const [c,names] of [[models,['market','quality','perf']],[agents,['runs','tickets','harnesses']],[plans,['plans']],[ready,['directorySites','directoryTools']]]) {
    c.sources=names.map(n=>({label:n,url:ENDPOINTS[n]}));
    c.availability=names.filter(n=>!feeds[n]).map(n=>`${n} is unavailable; no values have been filled in.`);
    c.updated_at=c.results.length ? c.results.map(r=>r.as_of).sort().at(-1) : at;
  }
- return [models,agents,plans];
+ return [models,agents,plans,ready];
+}
+// Directory paginates its entries (50 a page); follow every page of a kind before building the comparison.
+async function fetchDirectory(fetchImpl,url){
+ const first=await fetchImpl(url,{signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+ if(!first.ok) throw Error('upstream');
+ const one=await first.json();
+ const entries=Array.isArray(one?.entries)?[...one.entries]:[];
+ const total=Math.max(Number(one?.count)||0,entries.length);
+ const pages=Math.min(20,Math.ceil(total/50));
+ for(let page=2;page<=pages;page++){
+   const r=await fetchImpl(url.replace(/page=\d+/,'page='+page),{signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+   if(!r.ok) throw Error('upstream');
+   const next=await r.json();
+   if(Array.isArray(next?.entries)) entries.push(...next.entries);
+ }
+ return {entries,count:total};
 }
 function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
  let cached, expires=0, pending;
@@ -111,7 +148,10 @@ function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
    pending=(async()=>{
      const feeds={};
      await Promise.all(Object.entries(ENDPOINTS).map(async([key,url])=>{
-       try {const r=await fetchImpl(url,{signal:AbortSignal.timeout(TIMEOUT_MS[key]||8000),headers:{Accept:'application/json'}});if(!r.ok) throw Error('upstream');feeds[key]=await r.json();} catch {feeds[key]=null;}
+       try {
+         if(key==='directorySites'||key==='directoryTools') feeds[key]=await fetchDirectory(fetchImpl,url);
+         else {const r=await fetchImpl(url,{signal:AbortSignal.timeout(TIMEOUT_MS[key]||8000),headers:{Accept:'application/json'}});if(!r.ok) throw Error('upstream');feeds[key]=await r.json();}
+       } catch {feeds[key]=null;}
      }));
      cached=build(feeds,new Date(now()).toISOString()); expires=now()+ttl; return cached;
    })().finally(()=>{pending=null;});

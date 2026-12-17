@@ -4,7 +4,13 @@ const {build,createData,ENDPOINTS}=require('../server/data');
 const {createAi}=require('../server/ai-data');
 const {rank}=require('../public/rank');
 const at='2026-11-10T00:00:00.000Z';
-const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_model:`m${n}`,name:`Model ${n}`,kind:'chat',price:{in:n,out:n*2,currency:'USD',per:'1M tokens'},price_source:'https://example.com/prices',price_checked_at:at}))},harnesses:{harnesses:[{id:'codex',name:'Codex',provider:'openai'}]},runs:{runs:[]},plans:{plans:[]},quality:{board:{rows:[]}}};
+const agentCheck=(present,url)=>({present,checked_at:at,url});
+const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_model:`m${n}`,name:`Model ${n}`,kind:'chat',price:{in:n,out:n*2,currency:'USD',per:'1M tokens'},price_source:'https://example.com/prices',price_checked_at:at}))},harnesses:{harnesses:[{id:'codex',name:'Codex',provider:'openai'}]},runs:{runs:[]},plans:{plans:[]},quality:{board:{rows:[]}},
+ directorySites:{count:2,entries:[
+  {kind:'sites',slug:'good',name:'Good site',website:'https://good.example/',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(false,'https://good.example/')}},
+  {kind:'sites',slug:'unknown',name:'Unknown site',website:'https://unknown.example/',agent:{mcp:agentCheck(null,'https://unknown.example/.well-known/mcp.json'),llms:agentCheck(null,'https://unknown.example/llms.txt'),twin:agentCheck(null,'https://unknown.example/')}}
+ ]},
+ directoryTools:{count:1,entries:[{kind:'tools',slug:'yaml',name:'YAML',website:'https://good.example/tool/yaml',group:'dev',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(true,'https://good.example/tool/yaml')}}]}};
 const data=build(fixture,at);
 test('every measurement is finite, dated, sourced and references a known thing and criterion',()=>{
  for(const c of data)for(const r of c.results){assert(Number.isFinite(r.value));assert(Number.isFinite(Date.parse(r.as_of)));assert.match(r.source.url,/^https:/);assert(r.source.label);assert(c.things.some(t=>t.id===r.thing));assert(c.criteria.some(k=>k.id===r.criterion));}
@@ -27,7 +33,7 @@ test('cache coalesces requests, lasts ten minutes, and expires without fabricati
 test('API, phone/table markup, URL weights, Markdown, Dataset, discovery and CORS',async()=>{
  const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
-  let r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network'}});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://openvibe.network');assert.equal((await r.json()).comparisons.length,3);
+  let r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network'}});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://openvibe.network');assert.equal((await r.json()).comparisons.length,4);
   r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network.evil.com'}});assert.equal(r.headers.get('access-control-allow-origin'),null);
   const html=require('../server/views').comparison(data[0],{input:0});assert.match(html,/phone-cards/);assert.match(html,/desktop-table/);assert.match(html,/<table/);assert.match(html,/value="0" data-weight="input"/);assert.match(html,/2026-11-10/);assert.match(html,/https:\/\/example.com\/prices/);
   const page=await (await fetch(base+'/comparisons/openvibe-plans')).text();assert.match(page,/Dataset/);assert.match(page,/dateModified/);
@@ -116,6 +122,35 @@ test('measured AI columns come from Report public model rows with Shared words a
  const md=require('../server/views').markdown(models);
  assert.match(md,/- Time to first token p50: 240 ms — 2026-11-13/);assert.match(md,/- Time to first token p50: —/);
 });
+test('agent-ready comparison uses dated Directory checks, shows yes/no and leaves unknown checks unranked',async()=>{
+ const [models,agents,plans,ready]=data;
+ assert.equal(ready.slug,'agent-ready');assert.equal(ready.criteria.map(c=>c.id).join(','),'mcp,llms,twin');assert.equal(ready.criteria.every(c=>c.unit==='yes/no'),true);
+ assert.deepEqual(ready.things.map(t=>t.id),['sites/good','sites/unknown','tools/yaml']);
+ const result=(id,k)=>ready.results.find(r=>r.thing===id&&r.criterion===k);
+ assert.equal(result('sites/good','mcp').value,1);assert.equal(result('sites/good','twin').value,0);assert.equal(result('sites/good','mcp').as_of,at);
+ assert.equal(result('sites/good','mcp').source.url,'https://good.example/.well-known/mcp.json');
+ assert.equal(result('sites/unknown','mcp'),undefined,'missing/unknown evidence is never stored as zero');
+ assert.equal(result('tools/yaml','twin').value,1);
+ const ranked=rank(ready);assert.ok(Math.abs(ranked.find(r=>r.thing.id==='tools/yaml').score-66.66666666666667)<1e-9);assert.ok(Math.abs(ranked.find(r=>r.thing.id==='sites/good').score-33.33333333333333)<1e-9);assert.equal(ranked.find(r=>r.thing.id==='sites/unknown').score,null);
+ const html=require('../server/views').comparison(ready);assert.match(html,/>Yes</);assert.match(html,/>No</);assert.match(html,/href="\/things\/tools%2Fyaml"/);assert.match(html,/href="https:\/\/good\.example\/\.well-known\/mcp\.json"/);
+ const md=require('../server/views').markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
+ const f=structuredClone(fixture);f.directorySites=null;const without=build(f,at)[3];assert.equal(without.results.length,3);assert.ok(without.availability.some(x=>x.includes('directorySites')));
+});
+
+test('Directory feeds follow every page of a kind before building the comparison',async()=>{
+ let now=0;const asked=[];
+ const fetchImpl=async url=>{
+  asked.push(url);
+  if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+  if(url.includes('kind=sites&page=2')) return {ok:true,json:async()=>({count:51,entries:[{kind:'sites',slug:'two',name:'Two',website:'https://two.example/',agent:{mcp:agentCheck(false,'https://two.example/.well-known/mcp.json'),llms:agentCheck(false,'https://two.example/llms.txt'),twin:agentCheck(false,'https://two.example/')}}]})};
+  if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+  return {ok:true,json:async()=>({})};
+ };
+ const cs=await createData({now:()=>now,fetchImpl})();
+ assert(asked.includes(ENDPOINTS.directorySites.replace('page=1','page=2')),'page 2 was read');
+ const ready=cs.find(c=>c.slug==='agent-ready');assert.deepEqual(ready.things.map(t=>t.id),['sites/one','sites/two']);assert.equal(ready.results.length,6);
+});
+
 test('each /ai page answers 200 from stubbed sources, measured columns sit beside prices',async()=>{
  const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {

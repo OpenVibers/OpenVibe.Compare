@@ -13,7 +13,7 @@ const word=(k,v)=>k&&FORMAT[k.format]?FORMAT[k.format](v):null;
 function number(r,k) {
  const f=k&&FORMAT[k.format];
  if(!r) return f?`<span class="ovm-unknown">${esc(f(null))}</span>`:'<span>Not measured</span>';
- const text=f?f(r.value):r.value.toLocaleString('en-US',{maximumFractionDigits:4});
+ const text=f?f(r.value):k&&k.unit==='yes/no'?(r.value?'Yes':'No'):r.value.toLocaleString('en-US',{maximumFractionDigits:4});
  return `<details class="evidence"><summary>${esc(text)}</summary><time datetime="${esc(r.as_of)}">${esc(r.as_of.slice(0,10))}</time> · <a href="${esc(r.source.url)}">${esc(r.source.label)}</a></details>`;
 }
 function score(n,c){return n===null?'Unranked':`<details><summary>${n.toFixed(1)}</summary>Derived from the dated results below, using <a href="#method">this method</a>. Updated ${esc(c.updated_at.slice(0,10))}.</details>`;}
@@ -41,7 +41,7 @@ function computeCard(compute,q='') {
 // The home (the 11-14 redesign, plan §AB.49): what Compare compares, each with its real number; a way to a model for
 // your work through the leaderboard's own filters; and the three rules every page keeps. The AI card reads /ai's own
 // data (ai.comparison()), never the empty ai-models comparison the old home ranked "picks" from.
-const HOME_NOUN={'ai.coding-agents':['agent','agents','verified run','verified runs'],'openvibe.plans':['plan','plans','dated price','dated prices']};
+const HOME_NOUN={'ai.coding-agents':['agent','agents','verified run','verified runs'],'openvibe.plans':['plan','plans','dated price','dated prices'],'agent.ready':['site or tool','sites and tools','dated check','dated checks']};
 // A price under a cent keeps two significant digits: "$0.00" read as free (11-14).
 const usd=(v)=>v>=0.01?v.toFixed(2):String(Number(v.toPrecision(2)));
 const plural=(n,one,many)=>`${n.toLocaleString('en-US')} ${n===1?one:many}`;
@@ -63,7 +63,7 @@ function home(all,compute,ai=null,q='') {
   {href:'/compute',icon:'gpu',title:'Compute prices',text:'GPUs and computers from OpenVibe.Exchange: per hour, per GPU GB-hour and per month at 24/7.',
    fact:compute&&compute.unavailable?compute.unavailable:[offers?plural(offers,'offer','offers'):'',gpu?`cheapest GPU ${gpu.gpu||gpu.provider} at $${gpu.hourly.toFixed(2)}/hour`:'',when].filter(Boolean).join(' · ')},
   ...all.filter(c=>c.slug!=='ai-models').map(c=>{const [one,many,rOne,rMany]=HOME_NOUN[c.kind]||['thing','things','dated result','dated results'];
-   const icon=c.kind==='ai.coding-agents'?'code':c.kind==='openvibe.plans'?'wallet':'list';
+   const icon=c.kind==='ai.coding-agents'?'code':c.kind==='openvibe.plans'?'wallet':c.kind==='agent.ready'?'globe':'list';
    const measured=c.results.length?plural(c.results.length,rOne,rMany):c.kind==='ai.coding-agents'?'no verified runs yet':'nothing measured yet';
    return {href:`/comparisons/${c.slug}`,icon,title:c.title,text:c.summary,fact:`${plural(c.things.length,one,many)} · ${measured}`};}),
   {href:'/arena',icon:'trophy',title:'Arena',text:'Two anonymous AI answers to one prompt: pick the better one, then see which models wrote them.',fact:'Your votes rate the models'},
@@ -92,7 +92,7 @@ function home(all,compute,ai=null,q='') {
   +(query?'':kit.section({title:'How Compare works',body:`<ul class="cmp-how">${how.map(([ic,b,t])=>`<li><span class="cmp-card-ic" aria-hidden="true">${kit.icon(ic)}</span><b>${esc(b)}</b><span>${esc(t)}</span></li>`).join('')}</ul><p class="ai-fine"><a href="/ai/method">How AI ratings are made</a> · Open data: <a href="/api/v1/comparisons">comparisons</a>, <a href="/api/v1/compute">compute</a></p>`}))
   +`</div>`;
 }
-function markdown(c){return `# ${c.title}\n\n${c.summary}\n\nUpdated: ${c.updated_at}\n\n`+c.things.map(t=>`## ${t.name}\n\n`+c.criteria.map(k=>{const r=c.results.find(r=>r.thing===t.id&&r.criterion===k.id);if(!r)return `- ${k.label}: ${word(k,null)||'Not measured'}`;const shown=word(k,r.value)||`${r.value} ${k.unit}`;return `- ${k.label}: ${shown} — ${r.as_of} — [${r.source.label}](${r.source.url})`;}).join('\n')).join('\n\n')+`\n\n## Method\n\n${c.method}\n`;}
+function markdown(c){return `# ${c.title}\n\n${c.summary}\n\nUpdated: ${c.updated_at}\n\n`+c.things.map(t=>`## ${t.name}\n\n`+c.criteria.map(k=>{const r=c.results.find(r=>r.thing===t.id&&r.criterion===k.id);if(!r)return `- ${k.label}: ${word(k,null)||'Not measured'}`;const shown=word(k,r.value)||(k.unit==='yes/no'?(r.value?'yes':'no'):`${r.value} ${k.unit}`);return `- ${k.label}: ${shown} — ${r.as_of} — [${r.source.label}](${r.source.url})`;}).join('\n')).join('\n\n')+`\n\n## Method\n\n${c.method}\n`;}
 // The app marks' look, for the cross-site links' site icons (server/site-link.js).
 const APP_CSS=String(require('openvibe-shared/ov-icons').APP_CSS||'');
 function page(title,body,path='/',ld=[],opts={}) {return shell.page({name:'OpenVibe.Compare',siteName:'OpenVibe.Compare',title,description:opts.description||'Compare things with dated sources, transparent methods and your own priorities.',canonical:`https://openvibe.compare${path}`,robots:opts.robots||'index, follow',jsonLd:ld,navbar:{service:'compare',apiBase:'https://openvibe.network',links:[{label:'Comparisons',href:'/'},{label:'AI',href:'/ai'},{label:'Compute',href:'/compute'}],silentLogin:'https://openvibe.compare/auth/login?silent=1&next={url}',loginUrl:'/auth/login?next={path}',logoutUrl:'/auth/logout?next={path}'},footer:{service:'compare',variant:'full',mount:'#ov-footer'},head:`<link rel="stylesheet" href="${serve.url('kit.css')}"><link rel="stylesheet" href="/compare.css"><style id="ov-app-css">${APP_CSS}</style>${opts.head||''}<script src="${serve.url('ov-metrics.js')}" defer></script>`,body:`<div id="navbar-mount"></div><main id="main" class="ovk-container">${body}</main>`});}
