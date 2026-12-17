@@ -27,5 +27,5 @@ Launch: Host register-compare.py registers port 5280 with a lifecycle override u
 <!-- versions:start -->
 - openvibe-contracts: v0.467.0
 - openvibe-sdk: v0.216.0
-- openvibe-shared: v4.462.0
+- openvibe-shared: v4.464.0
 <!-- versions:end -->
