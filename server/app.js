@@ -79,12 +79,15 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
    description:String(c.summary||'').replace(/\s+/g,' ').trim().slice(0,500)||`${c.title} on OpenVibe.Compare.`,
    ...(at?{published:at,updated:at}:{}),
   }));
-  const updated=items.some(i=>i.updated)?items.find(i=>i.updated).updated:FEED_EPOCH;
+  // Atom requires an entry updated element, so undated comparisons are omitted from Atom (RSS keeps them without pubDate).
+  const dated=items.filter(i=>i.updated);
+  const feedItems=format==='atom'?dated:items;
+  const updated=dated.length?dated[0].updated:FEED_EPOCH;
   const xml=seo.feedXml({
    title:'OpenVibe.Compare: updated comparisons',link:'https://openvibe.compare/',
    description:'Updated comparisons on OpenVibe.Compare, with their sources and dates.',language:'en',
    publisher:{name:'OpenVibe.Compare',url:'https://openvibe.compare/'},updated,
-   selfUrl:`https://openvibe.compare/feed.${format==='rss'?'xml':'atom'}`,items,
+   selfUrl:`https://openvibe.compare/feed.${format==='rss'?'xml':'atom'}`,items:feedItems,
   },{format});
   const etag=`"${require('node:crypto').createHash('sha256').update(xml).digest('hex').slice(0,32)}"`;
   res.type(format==='rss'?'application/rss+xml; charset=utf-8':'application/atom+xml; charset=utf-8').set('Cache-Control','public, max-age=300').set('ETag',etag);

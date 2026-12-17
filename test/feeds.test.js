@@ -95,8 +95,12 @@ test('feed dates come from evidence, not the cache refresh clock, and stay stabl
         assert.ok(firstText.includes(`<updated>${evidenceAt}</updated>`), 'evidence date, not the refresh clock');
         assert.ok(!firstText.includes('2026-12-17T10:00:00.000Z'), 'cache refresh time is not a publication date');
         const entries = firstText.match(/<entry>[\s\S]*?<\/entry>/g) || [];
-        const noEvidence = entries.find((e) => e.includes('AI coding agents'));
-        assert.ok(noEvidence && !/<updated>/.test(noEvidence), 'no-evidence comparison omits entry dates');
+        assert.ok(!entries.some((e) => e.includes('AI coding agents')), 'undated comparison is omitted from Atom');
+        for (const entry of entries) {
+            const updated = /<updated>([^<]+)<\/updated>/.exec(entry)?.[1];
+            assert.ok(updated && Number.isFinite(Date.parse(updated)), 'every Atom entry has a valid updated date');
+            assert.notStrictEqual(updated, '2026-12-17T10:00:00.000Z', 'observation/refresh time is not published as the entry date');
+        }
         now += 600_001;
         const second = await fetch(base + '/feed.atom');
         const secondText = await second.text();
@@ -124,8 +128,11 @@ test('observation-only measurements omit entry dates and stay stable across refr
         const firstEtag = first.headers.get('etag');
         assert.ok(!firstText.includes('2026-12-17T10:00:00.000Z'), 'refresh/observation time is not a publication date');
         assert.match(firstText, /<updated>1970-01-01T00:00:00\.000Z<\/updated>/, 'feed updated falls back to the stable epoch');
-        const entry = /<entry>[\s\S]*?<\/entry>/.exec(firstText)?.[0] || '';
-        assert.ok(entry && !/<updated>/.test(entry) && !/<published>/.test(entry), 'unknown entry dates are omitted');
+        assert.ok(!/<entry>/.test(firstText), 'undated observation-only comparison is omitted from Atom');
+        for (const entry of firstText.match(/<entry>[\s\S]*?<\/entry>/g) || []) {
+            const updated = /<updated>([^<]+)<\/updated>/.exec(entry)?.[1];
+            assert.ok(updated && Number.isFinite(Date.parse(updated)), 'every Atom entry has a valid updated date');
+        }
         now += 600_001;
         const second = await fetch(base + '/feed.atom');
         assert.equal(second.headers.get('etag'), firstEtag);
