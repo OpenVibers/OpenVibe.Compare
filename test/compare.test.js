@@ -144,6 +144,11 @@ test('agent-ready comparison uses dated Directory checks, shows yes/no and leave
  const md=views.markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
  assert.ok(!md.includes('<script>'),'feed text is escaped in Markdown');assert.match(md,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
  assert.ok(md.includes('\\[click\\](https://evil.test) \\*\\*bold\\*\\*'),'Markdown syntax in feed text is escaped');
+ const paren=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe'),results:[{thing:'sites/unsafe',criterion:'mcp',value:1,as_of:at,source:{label:'Source (A)',url:'https://example.com/a(b)/c?x=1'}}]});
+ const link=/\[Source \(A\)\]\(([^)\s]+)\)/.exec(paren);
+ assert.ok(link,'link present');
+ assert.equal(link[1],'https://example.com/a%28b%29/c?x=1','parentheses are percent-encoded in Markdown link destinations');
+ assert.equal(decodeURIComponent(link[1]),'https://example.com/a(b)/c?x=1','parsed destination equals the original URL');
  assert.ok(!md.includes('[click](https://evil.test)')&&!md.includes('**bold**'),'no active Markdown link or emphasis from feed text');
  const thing=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe')});assert.ok(!thing.includes('<script>'));
  const f=structuredClone(fixture);f.directorySites=null;const without=build(f,at)[3];assert.equal(without.results.length,3);assert.ok(without.availability.some(x=>x.includes('directorySites')));
@@ -188,6 +193,13 @@ test('malformed later Directory page keeps the first page and labels the feed pa
  assert.deepEqual(ready.things.map(t=>t.id),['sites/one']);
  assert.equal(ready.results.length,3,'first page evidence is kept');
  assert.ok(ready.availability.some(x=>/directorySites is partial \(malformed\)/),'malformed page is labelled partial');
+ const missingCount=await createData({now:()=>0,fetchImpl:async url=>{
+   if(url===ENDPOINTS.directorySites) return {ok:true,json:async()=>({entries:[{kind:'sites',slug:'one',name:'One',website:'https://one.example/',agent:{mcp:agentCheck(true,'https://one.example/.well-known/mcp.json'),llms:agentCheck(true,'https://one.example/llms.txt'),twin:agentCheck(true,'https://one.example/')}}]})};
+   if(url===ENDPOINTS.directoryTools) return {ok:true,json:async()=>({count:0,entries:[]})};
+   return {ok:true,json:async()=>({})};
+ }})();
+ const noCount=missingCount.find(c=>c.slug==='agent-ready');
+ assert.ok(noCount.availability.some(x=>/directorySites is partial \(malformed\)/),'missing page count is labelled partial');
 });
 
 test('each /ai page answers 200 from stubbed sources, measured columns sit beside prices',async()=>{

@@ -156,9 +156,11 @@ async function fetchDirectory(fetchImpl,url,{deadlineMs=8000}={}){
    throw err;
  }
  const entries=[...first.entries];
- const rawCount=Number(first.count);
- const total=Number.isFinite(rawCount)&&rawCount>=entries.length?rawCount:entries.length;
- let partial=Number.isFinite(rawCount)&&rawCount<entries.length;
+ const countPresent=typeof first.count==='number'||(typeof first.count==='string'&&first.count.trim()!=='');
+ const rawCount=countPresent?Number(first.count):NaN;
+ const countValid=Number.isFinite(rawCount)&&rawCount>=0;
+ const total=countValid?Math.max(rawCount,entries.length):entries.length;
+ let partial=!countValid||rawCount<entries.length;
  let reason=partial?'malformed':null;
  const pages=Math.min(20,Math.max(1,Math.ceil(total/50)));
  if(Math.ceil(total/50)>20){partial=true;reason=reason||'capped';}

@@ -95,7 +95,10 @@ function home(all,compute,ai=null,q='') {
 // Markdown-aware text: HTML specials become entities and Markdown syntax characters are backslash-escaped, so a
 // feed title cannot turn into a link, image, emphasis or code span.
 const mdText=(v)=>esc(String(v==null?'':v).replace(/\s+/g,' ').trim()).replace(/([\\`*_{}\[\]|~])/g,'\\$1');
-const mdUrl=(v)=>String(v==null?'':v).trim().replace(/[\s()<>\\]/g,c=>encodeURIComponent(c));
+// Markdown link destination: percent-encode whitespace, angle brackets, backslashes, brackets and parentheses
+// (encodeURIComponent leaves () unescaped, which would end the destination early).
+const MD_URL_ENC={'(':'%28',')':'%29','<':'%3C','>':'%3E','[':'%5B',']':'%5D','\\':'%5C'};
+const mdUrl=(v)=>String(v==null?'':v).trim().replace(/[\s()<>\\\[\]]/g,c=>MD_URL_ENC[c]||encodeURIComponent(c));
 // Markdown twin: text from a feed is escaped for both HTML and Markdown, and URLs cannot break the link syntax.
 function markdown(c){return `# ${mdText(c.title)}\n\n${mdText(c.summary)}\n\nUpdated: ${mdText(c.updated_at)}\n\n`+c.things.map(t=>`## ${mdText(t.name)}\n\n`+c.criteria.map(k=>{const r=c.results.find(r=>r.thing===t.id&&r.criterion===k.id);if(!r)return `- ${mdText(k.label)}: ${word(k,null)||'Not measured'}`;const shown=word(k,r.value)||(k.unit==='yes/no'?(r.value?'yes':'no'):`${r.value} ${k.unit}`);return `- ${mdText(k.label)}: ${shown} — ${mdText(r.as_of)} — [${mdText(r.source.label)}](${mdUrl(r.source.url)})`;}).join('\n')).join('\n\n')+`\n\n## Method\n\n${mdText(c.method)}\n`;}
 // The app marks' look, for the cross-site links' site icons (server/site-link.js).
