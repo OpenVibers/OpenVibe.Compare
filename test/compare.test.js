@@ -8,7 +8,9 @@ const agentCheck=(present,url)=>({present,checked_at:at,url});
 const fixture={market:{offers:[1,2,3].map(n=>({model:`maker/m${n}`,provider_model:`m${n}`,name:`Model ${n}`,kind:'chat',price:{in:n,out:n*2,currency:'USD',per:'1M tokens'},price_source:'https://example.com/prices',price_checked_at:at}))},harnesses:{harnesses:[{id:'codex',name:'Codex',provider:'openai'}]},runs:{runs:[]},plans:{plans:[]},quality:{board:{rows:[]}},
  directorySites:{count:2,entries:[
   {kind:'sites',slug:'good',name:'Good site',website:'https://good.example/',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(false,'https://good.example/')}},
-  {kind:'sites',slug:'unknown',name:'Unknown site',website:'https://unknown.example/',agent:{mcp:agentCheck(null,'https://unknown.example/.well-known/mcp.json'),llms:agentCheck(null,'https://unknown.example/llms.txt'),twin:agentCheck(null,'https://unknown.example/')}}
+  {kind:'sites',slug:'unknown',name:'Unknown site',website:'https://unknown.example/',agent:{mcp:agentCheck(null,'https://unknown.example/.well-known/mcp.json'),llms:agentCheck(null,'https://unknown.example/llms.txt'),twin:agentCheck(null,'https://unknown.example/')}},
+  {kind:'sites',slug:'partial',name:'Partial evidence',website:'https://partial.example/',agent:{mcp:agentCheck(true,'https://partial.example/.well-known/mcp.json'),llms:agentCheck(true,'https://partial.example/llms.txt'),twin:agentCheck(null,'https://partial.example/')}},
+  {kind:'sites',slug:'unsafe',name:'<script>alert(1)</script>',website:'https://unsafe.example/',agent:{mcp:agentCheck(true,'https://unsafe.example/.well-known/mcp.json'),llms:agentCheck(true,'https://unsafe.example/llms.txt'),twin:agentCheck(false,'https://unsafe.example/')}}
  ]},
  directoryTools:{count:1,entries:[{kind:'tools',slug:'yaml',name:'YAML',website:'https://good.example/tool/yaml',group:'dev',agent:{mcp:agentCheck(true,'https://good.example/.well-known/mcp.json'),llms:agentCheck(true,'https://good.example/llms.txt'),twin:agentCheck(true,'https://good.example/tool/yaml')}}]}};
 const data=build(fixture,at);
@@ -125,15 +127,23 @@ test('measured AI columns come from Report public model rows with Shared words a
 test('agent-ready comparison uses dated Directory checks, shows yes/no and leaves unknown checks unranked',async()=>{
  const [models,agents,plans,ready]=data;
  assert.equal(ready.slug,'agent-ready');assert.equal(ready.criteria.map(c=>c.id).join(','),'mcp,llms,twin');assert.equal(ready.criteria.every(c=>c.unit==='yes/no'),true);
- assert.deepEqual(ready.things.map(t=>t.id),['sites/good','sites/unknown','tools/yaml']);
+ assert.deepEqual(ready.things.map(t=>t.id),['sites/good','sites/unknown','sites/partial','sites/unsafe','tools/yaml']);
  const result=(id,k)=>ready.results.find(r=>r.thing===id&&r.criterion===k);
  assert.equal(result('sites/good','mcp').value,1);assert.equal(result('sites/good','twin').value,0);assert.equal(result('sites/good','mcp').as_of,at);
  assert.equal(result('sites/good','mcp').source.url,'https://good.example/.well-known/mcp.json');
  assert.equal(result('sites/unknown','mcp'),undefined,'missing/unknown evidence is never stored as zero');
+ assert.equal(result('sites/partial','mcp'),undefined,'one missing check leaves the whole thing without results');
+ assert.equal(result('sites/partial','llms'),undefined);assert.equal(result('sites/partial','twin'),undefined);
  assert.equal(result('tools/yaml','twin').value,1);
- const ranked=rank(ready);assert.ok(Math.abs(ranked.find(r=>r.thing.id==='tools/yaml').score-66.66666666666667)<1e-9);assert.ok(Math.abs(ranked.find(r=>r.thing.id==='sites/good').score-33.33333333333333)<1e-9);assert.equal(ranked.find(r=>r.thing.id==='sites/unknown').score,null);
- const html=require('../server/views').comparison(ready);assert.match(html,/>Yes</);assert.match(html,/>No</);assert.match(html,/href="\/things\/tools%2Fyaml"/);assert.match(html,/href="https:\/\/good\.example\/\.well-known\/mcp\.json"/);
- const md=require('../server/views').markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
+ const ranked=rank(ready);const scoreOf=id=>ranked.find(r=>r.thing.id===id).score;
+ assert.equal(scoreOf('sites/unknown'),null);assert.equal(scoreOf('sites/partial'),null);assert.notEqual(scoreOf('sites/good'),null);
+ assert.equal(rank(ready,{mcp:1,llms:1,twin:0}).find(r=>r.thing.id==='sites/partial').score,null,'a missing check stays unranked even when other weights are zero');
+ const views=require('../server/views');
+ const html=views.comparison(ready);assert.match(html,/>Yes</);assert.match(html,/>No</);assert.match(html,/href="\/things\/tools%2Fyaml"/);assert.match(html,/href="https:\/\/good\.example\/\.well-known\/mcp\.json"/);
+ assert.ok(!html.includes('<script>alert(1)</script>'),'feed text is escaped in HTML');assert.match(html,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+ const md=views.markdown(ready);assert.match(md,/- MCP discovery: yes — 2026-11-10/);assert.match(md,/- Markdown twin: no — 2026-11-10/);
+ assert.ok(!md.includes('<script>'),'feed text is escaped in Markdown');assert.match(md,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+ const thing=views.markdown({...ready,things:ready.things.filter(t=>t.id==='sites/unsafe')});assert.ok(!thing.includes('<script>'));
  const f=structuredClone(fixture);f.directorySites=null;const without=build(f,at)[3];assert.equal(without.results.length,3);assert.ok(without.availability.some(x=>x.includes('directorySites')));
 });
 

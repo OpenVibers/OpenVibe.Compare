@@ -106,12 +106,16 @@ function build(feeds, at) {
      ready.things.push({id,name:e.name,maker:e.group||'OpenVibe',url,icon:kind==='tools'?'wrench':'globe'});
      const a=e.agent&&typeof e.agent==='object'?e.agent:null;
      if(!a) continue;
+     // Gate the whole thing on complete Directory evidence: all three checks must be observed booleans with their
+     // own dated https source. One missing/unknown check leaves the thing unranked (never partially scored).
+     const observed=[];
      for(const key of ['mcp','llms','twin']) {
        const check=a[key]&&typeof a[key]==='object'?a[key]:null;
-       if(!check||typeof check.present!=='boolean'||!date(check.checked_at)) continue;
-       const sourceUrl=/^https:\/\//.test(check.url||'')?check.url:url;
-       result(ready,id,key,check.present?1:0,check.checked_at,`${check.present?'Found':'Not found'}: ${check.url||sourceUrl}`,sourceUrl);
+       if(!check||typeof check.present!=='boolean'||!date(check.checked_at)||!/^https:\/\//.test(check.url||'')) break;
+       observed.push({key,...check});
      }
+     if(observed.length!==3) continue;
+     for(const check of observed) result(ready,id,check.key,check.present?1:0,check.checked_at,`${check.present?'Found':'Not found'}: ${check.url}`,check.url);
    }
  }
  ready.method+=' Each site and tool is checked by OpenVibe.Directory against its public MCP discovery, llms.txt and Markdown twin; found is 1 and not found is 0, dated at the check. A check that did not answer is missing evidence, never a zero, and a thing missing any selected criterion is unranked.';
