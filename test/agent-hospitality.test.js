@@ -21,7 +21,7 @@ test('agent descriptors, MCP card, greeting robots, twins and Link headers', asy
         assert.equal(manifest.id, 'compare');
         assert.equal(manifest.name, 'OpenVibe.Compare');
         assert.equal(manifest.home, 'https://openvibe.compare');
-        assert.equal(manifest.api, 'https://openvibe.compare/api/v1');
+        assert.equal(manifest.api, 'https://openvibe.compare/api/v1/comparisons');
         assert.equal(manifest.mcp.url, 'https://openvibe.services/mcp');
         assert.equal(manifest.mcp.transport, 'streamable-http');
         const mcp = await (await fetch(base + '/.well-known/mcp.json')).json();
@@ -55,8 +55,20 @@ test('agent descriptors, MCP card, greeting robots, twins and Link headers', asy
         assert.match(cmpTwin.headers.get('content-type') || '', /^text\/markdown/);
         assert.ok((await cmpTwin.text()).includes('## For AI agents'));
 
+        const api = manifest.api.replace('https://openvibe.compare', '');
+        assert.equal((await fetch(base + api)).status, 200, 'advertised API endpoint answers');
+
+        const css = await fetch(base + '/compare.css');
+        assert.equal(css.status, 200);
+        assert.equal(css.headers.get('link'), null, 'static files carry no alternate twin link');
+        const arena = await fetch(base + '/arena');
+        assert.equal(arena.status, 200);
+        assert.equal(arena.headers.get('link'), null, 'noindex arena carries no alternate twin link');
+        assert.ok(!/rel="alternate" type="text\/markdown"/.test(await arena.text()), 'noindex arena HTML carries no twin link tag');
+
         const llms = await (await fetch(base + '/llms.txt')).text();
         assert.ok(llms.includes('https://openvibe.compare/.well-known/agent.json'));
         assert.ok(llms.includes('https://openvibe.compare/.well-known/mcp.json'));
+        assert.ok(llms.includes('## Command line'), 'command-line section stays in llms');
     } finally { await new Promise((r) => server.close(r)); }
 });

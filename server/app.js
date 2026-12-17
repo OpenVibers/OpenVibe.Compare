@@ -31,9 +31,10 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  // Agent hospitality: one descriptor and MCP card for every page; Markdown twins for named .md addresses (the layer's
  // automatic twin reads the public HTML page, so existing Accept: text/markdown routes keep answering themselves).
  require('openvibe-shared/agent-layer').mount(app,{descriptor:require('./agent-descriptor')});
- // Link headers on public HTML responses point agents at the Markdown twin and llms.txt.
+ // Link headers only on public HTML pages that have a Markdown twin (never static files, APIs or noindex pages).
+ const publicTwinPath=(p)=>p==='/'||(!/\.[a-z0-9]+$/i.test(p)&&p!=='/arena'&&p!=='/ai/arena'&&!/^\/(?:api|shared|auth|release|robots|sitemap|llms|feed|\.well-known)(?:\/|$)/.test(p));
  app.use((req,res,next)=>{
-   if((req.method==='GET'||req.method==='HEAD')&&!/^\/(?:api|shared|auth|release|robots|sitemap|llms|feed|\.well-known)/.test(req.path)){
+   if((req.method==='GET'||req.method==='HEAD')&&publicTwinPath(req.path)){
      res.setHeader('Link',require('openvibe-shared/agent-layer').linkHeaderTags(`${PUBLIC_URL}${req.path}`,`${PUBLIC_URL}/llms.txt`).header);
    }
    next();
