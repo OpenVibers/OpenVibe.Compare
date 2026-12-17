@@ -69,7 +69,7 @@ test('feed dates come from evidence, not the cache refresh clock, and stay stabl
     const evidenceAt = '2026-12-10T00:00:00.000Z';
     const fixture = {
         market: { offers: [{ model: 'maker/m1', provider_model: 'm1', name: 'Model 1', kind: 'chat', price: { in: 1, out: 2, currency: 'USD', per: '1M tokens' }, price_source: 'https://example.com/prices', price_checked_at: evidenceAt }] },
-        quality: { board: { rows: [] } }, runs: { runs: [] }, tickets: { runs: [] },
+        quality: { board: { rows: [{ model: 'maker/m1', games: 10, elo: 1200, median_ms: 500 }] } }, runs: { runs: [] }, tickets: { runs: [] },
         harnesses: { harnesses: [{ id: 'codex', name: 'Codex', provider: 'openai' }] },
         plans: { plans: [] }, perf: { rows: [] },
         directorySites: { count: 1, entries: [{ kind: 'sites', slug: 'good', name: 'Good site', website: 'https://good.example/', agent: {
@@ -94,12 +94,42 @@ test('feed dates come from evidence, not the cache refresh clock, and stay stabl
         const firstEtag = first.headers.get('etag');
         assert.ok(firstText.includes(`<updated>${evidenceAt}</updated>`), 'evidence date, not the refresh clock');
         assert.ok(!firstText.includes('2026-12-17T10:00:00.000Z'), 'cache refresh time is not a publication date');
-        assert.ok(firstText.includes('<updated>1970-01-01T00:00:00.000Z</updated>'), 'no-evidence comparison uses the stable epoch');
+        const entries = firstText.match(/<entry>[\s\S]*?<\/entry>/g) || [];
+        const noEvidence = entries.find((e) => e.includes('AI coding agents'));
+        assert.ok(noEvidence && !/<updated>/.test(noEvidence), 'no-evidence comparison omits entry dates');
         now += 600_001;
         const second = await fetch(base + '/feed.atom');
         const secondText = await second.text();
         assert.equal(second.headers.get('etag'), firstEtag, 'unchanged data keeps the same ETag after a refresh');
         assert.equal(secondText, firstText, 'unchanged data produces the same feed after a refresh');
+    } finally { await new Promise((r) => server.close(r)); }
+});
+
+test('observation-only measurements omit entry dates and stay stable across refreshes', async () => {
+    let now = Date.parse('2026-12-17T10:00:00.000Z');
+    const getData = async () => [{
+        slug: 'undated', title: 'Undated comparison', summary: 'Only an observation-time measurement.', updated_at: new Date(now).toISOString(),
+        things: [{ id: 'x', name: 'X', maker: 'M', url: 'https://example.com/' }], criteria: [], results: [{
+            thing: 'x', criterion: 'y', value: 1, as_of: new Date(now).toISOString(), date_source: 'observation',
+            source: { label: 'observed now', url: 'https://example.com/observed' },
+        }],
+    }];
+    const app = createApp({ getData, getCompute: async () => ({ checked_at: at, offers: [], unavailable: 'none' }), ai: { comparison: async () => ({ rows: [], tasks: [], updated_at: at }) } });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+        const first = await fetch(base + '/feed.atom');
+        const firstText = await first.text();
+        const firstEtag = first.headers.get('etag');
+        assert.ok(!firstText.includes('2026-12-17T10:00:00.000Z'), 'refresh/observation time is not a publication date');
+        assert.match(firstText, /<updated>1970-01-01T00:00:00\.000Z<\/updated>/, 'feed updated falls back to the stable epoch');
+        const entry = /<entry>[\s\S]*?<\/entry>/.exec(firstText)?.[0] || '';
+        assert.ok(entry && !/<updated>/.test(entry) && !/<published>/.test(entry), 'unknown entry dates are omitted');
+        now += 600_001;
+        const second = await fetch(base + '/feed.atom');
+        assert.equal(second.headers.get('etag'), firstEtag);
+        assert.equal(await second.text(), firstText);
     } finally { await new Promise((r) => server.close(r)); }
 });
 

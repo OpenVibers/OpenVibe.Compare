@@ -59,25 +59,27 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  app.get('/api/v1/comparisons/:slug',wrap(async(req,res)=>{const c=(await getData()).find(c=>c.slug===req.params.slug);return c?res.json(c):res.status(404).json({error:'comparison.not_found'});}));
  app.get('/robots.txt',(_q,r)=>r.type('text').send('User-agent: *\nAllow: /\nAllow: /ai\nSitemap: https://openvibe.compare/sitemap.xml\n'));
  // New and updated comparisons as RSS and Atom through openvibe-shared/seo.feedXml (publisher + stable updated).
- // Dates come from the dated evidence rows, never the ten-minute cache refresh clock: a comparison with no evidence
- // uses the fixed epoch, so unchanged data keeps the same dates and ETag.
+ // Dates come only from source-backed evidence rows (never the ten-minute cache refresh clock or observation-time
+ // fallbacks): a comparison with no source-backed date omits its entry dates, and the feed uses the newest source date
+ // or the fixed epoch, so unchanged data keeps the same dates and ETag.
  const FEED_EPOCH='1970-01-01T00:00:00.000Z';
  const evidenceDate=(c)=>{
-  const dates=(Array.isArray(c&&c.results)?c.results:[]).map(r=>r&&r.as_of).filter(v=>v&&Number.isFinite(Date.parse(v))).sort((a,b)=>Date.parse(a)-Date.parse(b));
-  return dates.length?new Date(dates[dates.length-1]).toISOString():FEED_EPOCH;
+  const dates=(Array.isArray(c&&c.results)?c.results:[])
+   .filter(r=>r&&r.date_source!=='observation')
+   .map(r=>r.as_of).filter(v=>v&&Number.isFinite(Date.parse(v))).sort((a,b)=>Date.parse(a)-Date.parse(b));
+  return dates.length?new Date(dates[dates.length-1]).toISOString():null;
  };
  const sendComparisonFeed=async(req,res,format)=>{
   const cs=await getData();
   const items=(Array.isArray(cs)?cs:[]).filter(c=>c&&c.slug&&c.title).map(c=>({c,at:evidenceDate(c)}))
-   .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||String(a.c.slug).localeCompare(String(b.c.slug))).slice(0,50).map(({c,at})=>({
+   .sort((a,b)=>(b.at?Date.parse(b.at):-Infinity)-(a.at?Date.parse(a.at):-Infinity)||String(a.c.slug).localeCompare(String(b.c.slug))).slice(0,50).map(({c,at})=>({
    title:String(c.title).slice(0,200),
    link:`https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${encodeURIComponent(c.slug)}`}`,
    guid:`urn:openvibe.compare:comparison:${c.slug}`,
    description:String(c.summary||'').replace(/\s+/g,' ').trim().slice(0,500)||`${c.title} on OpenVibe.Compare.`,
-   published:at,
-   updated:at,
+   ...(at?{published:at,updated:at}:{}),
   }));
-  const updated=items.length?items[0].updated:'1970-01-01T00:00:00.000Z';
+  const updated=items.some(i=>i.updated)?items.find(i=>i.updated).updated:FEED_EPOCH;
   const xml=seo.feedXml({
    title:'OpenVibe.Compare: updated comparisons',link:'https://openvibe.compare/',
    description:'Updated comparisons on OpenVibe.Compare, with their sources and dates.',language:'en',
