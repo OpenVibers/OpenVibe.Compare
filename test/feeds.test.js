@@ -6,9 +6,10 @@ const { createApp } = require('../server/app');
 
 const at = '2026-12-17T10:00:00.000Z';
 const earlier = '2026-12-16T09:00:00.000Z';
+const comparisonResults = (asOf) => [{ thing: 'x', criterion: 'y', value: 1, as_of: asOf, source: { label: 'checked', url: 'https://example.com/evidence' } }];
 const comparisons = [
-    { slug: 'agent-ready', title: 'Agent-ready sites and tools', summary: 'OpenVibe sites and tools checked for MCP, llms.txt and a Markdown twin.', updated_at: at, things: [], criteria: [], results: [], sources: [], availability: [], method: 'm' },
-    { slug: 'openvibe-plans', title: 'OpenVibe plans', summary: 'Published Billing offers.', updated_at: earlier, things: [], criteria: [], results: [], sources: [], availability: [], method: 'm' },
+    { slug: 'agent-ready', title: 'Agent-ready sites and tools', summary: 'OpenVibe sites and tools checked for MCP, llms.txt and a Markdown twin.', updated_at: at, things: [], criteria: [], results: comparisonResults(at), sources: [], availability: [], method: 'm' },
+    { slug: 'openvibe-plans', title: 'OpenVibe plans', summary: 'Published Billing offers.', updated_at: earlier, things: [], criteria: [], results: comparisonResults(earlier), sources: [], availability: [], method: 'm' },
 ];
 const appFor = (data = comparisons) => createApp({
     getData: async () => data,
@@ -61,6 +62,45 @@ test('RSS and Atom list updated comparisons with validators and stable output', 
         assert.ok((atomText.match(/<entry>/g) || []).length === 2);
         assert.strictEqual((await fetch(base + '/feed.atom', { headers: { 'if-none-match': atom.headers.get('etag') } })).status, 304);
     });
+});
+
+test('feed dates come from evidence, not the cache refresh clock, and stay stable across real data refreshes', async () => {
+    const { createData, ENDPOINTS } = require('../server/data');
+    const evidenceAt = '2026-12-10T00:00:00.000Z';
+    const fixture = {
+        market: { offers: [{ model: 'maker/m1', provider_model: 'm1', name: 'Model 1', kind: 'chat', price: { in: 1, out: 2, currency: 'USD', per: '1M tokens' }, price_source: 'https://example.com/prices', price_checked_at: evidenceAt }] },
+        quality: { board: { rows: [] } }, runs: { runs: [] }, tickets: { runs: [] },
+        harnesses: { harnesses: [{ id: 'codex', name: 'Codex', provider: 'openai' }] },
+        plans: { plans: [] }, perf: { rows: [] },
+        directorySites: { count: 1, entries: [{ kind: 'sites', slug: 'good', name: 'Good site', website: 'https://good.example/', agent: {
+            mcp: { present: true, checked_at: evidenceAt, url: 'https://good.example/.well-known/mcp.json' },
+            llms: { present: true, checked_at: evidenceAt, url: 'https://good.example/llms.txt' },
+            twin: { present: false, checked_at: evidenceAt, url: 'https://good.example/' },
+        } }] },
+        directoryTools: { count: 0, entries: [] },
+    };
+    let now = Date.parse('2026-12-17T10:00:00.000Z');
+    const getData = createData({
+        now: () => now,
+        fetchImpl: async (url) => ({ ok: true, json: async () => fixture[Object.entries(ENDPOINTS).find(([, v]) => v === url)[0]] }),
+    });
+    const app = createApp({ getData, getCompute: async () => ({ checked_at: at, offers: [], unavailable: 'none' }), ai: { comparison: async () => ({ rows: [], tasks: [], updated_at: at }) } });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+        const first = await fetch(base + '/feed.atom');
+        const firstText = await first.text();
+        const firstEtag = first.headers.get('etag');
+        assert.ok(firstText.includes(`<updated>${evidenceAt}</updated>`), 'evidence date, not the refresh clock');
+        assert.ok(!firstText.includes('2026-12-17T10:00:00.000Z'), 'cache refresh time is not a publication date');
+        assert.ok(firstText.includes('<updated>1970-01-01T00:00:00.000Z</updated>'), 'no-evidence comparison uses the stable epoch');
+        now += 600_001;
+        const second = await fetch(base + '/feed.atom');
+        const secondText = await second.text();
+        assert.equal(second.headers.get('etag'), firstEtag, 'unchanged data keeps the same ETag after a refresh');
+        assert.equal(secondText, firstText, 'unchanged data produces the same feed after a refresh');
+    } finally { await new Promise((r) => server.close(r)); }
 });
 
 test('empty feed has a stable updated time and head links and llms name the feeds', async () => {

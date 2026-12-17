@@ -59,15 +59,23 @@ function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(
  app.get('/api/v1/comparisons/:slug',wrap(async(req,res)=>{const c=(await getData()).find(c=>c.slug===req.params.slug);return c?res.json(c):res.status(404).json({error:'comparison.not_found'});}));
  app.get('/robots.txt',(_q,r)=>r.type('text').send('User-agent: *\nAllow: /\nAllow: /ai\nSitemap: https://openvibe.compare/sitemap.xml\n'));
  // New and updated comparisons as RSS and Atom through openvibe-shared/seo.feedXml (publisher + stable updated).
+ // Dates come from the dated evidence rows, never the ten-minute cache refresh clock: a comparison with no evidence
+ // uses the fixed epoch, so unchanged data keeps the same dates and ETag.
+ const FEED_EPOCH='1970-01-01T00:00:00.000Z';
+ const evidenceDate=(c)=>{
+  const dates=(Array.isArray(c&&c.results)?c.results:[]).map(r=>r&&r.as_of).filter(v=>v&&Number.isFinite(Date.parse(v))).sort((a,b)=>Date.parse(a)-Date.parse(b));
+  return dates.length?new Date(dates[dates.length-1]).toISOString():FEED_EPOCH;
+ };
  const sendComparisonFeed=async(req,res,format)=>{
   const cs=await getData();
-  const items=(Array.isArray(cs)?cs:[]).filter(c=>c&&c.slug&&c.title&&Number.isFinite(Date.parse(c.updated_at))).sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)).slice(0,50).map(c=>({
+  const items=(Array.isArray(cs)?cs:[]).filter(c=>c&&c.slug&&c.title).map(c=>({c,at:evidenceDate(c)}))
+   .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||String(a.c.slug).localeCompare(String(b.c.slug))).slice(0,50).map(({c,at})=>({
    title:String(c.title).slice(0,200),
    link:`https://openvibe.compare${c.slug==='ai-models'?'/ai':`/comparisons/${encodeURIComponent(c.slug)}`}`,
    guid:`urn:openvibe.compare:comparison:${c.slug}`,
    description:String(c.summary||'').replace(/\s+/g,' ').trim().slice(0,500)||`${c.title} on OpenVibe.Compare.`,
-   published:new Date(c.updated_at).toISOString(),
-   updated:new Date(c.updated_at).toISOString(),
+   published:at,
+   updated:at,
   }));
   const updated=items.length?items[0].updated:'1970-01-01T00:00:00.000Z';
   const xml=seo.feedXml({
