@@ -9,6 +9,8 @@ const ENDPOINTS = {
  harnesses: 'https://openvibe.codes/api/v1/harnesses',
  plans: 'https://billing.openvibe.network/api/v1/plans',
  perf: 'https://openvibe.report/api/v1/ai/performance?group=model&days=30',
+ directorySites: 'https://openvibe.directory/api/v1/entries?kind=sites&page=1',
+ directoryTools: 'https://openvibe.directory/api/v1/entries?kind=tools&page=1',
 };
 // Report is one call of several: a slow answer must not hold the whole page.
 const TIMEOUT_MS = {perf: 3000};
@@ -94,12 +96,84 @@ function build(feeds, at) {
    if(p.kind==='package') { result(plans,p.id,'package-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans); result(plans,p.id,'vibes',p.vibes,p.as_of,label,ENDPOINTS.plans); }
    if(p.kind==='membership') {result(plans,p.id,'membership-price',p.price_cents/100,p.as_of,label,ENDPOINTS.plans);result(plans,p.id,'period',p.period_days,p.as_of,label,ENDPOINTS.plans);}
  }
- for(const [c,names] of [[models,['market','quality','perf']],[agents,['runs','tickets','harnesses']],[plans,['plans']]]) {
+ const ready=base('agent-ready','Agent-ready sites and tools','agent.ready','OpenVibe sites and tools with Directory checks for MCP discovery, llms.txt and a Markdown twin. Missing checks stay unranked.',at);
+ ready.criteria=[criterion('mcp','MCP discovery','yes/no','higher',1,'Agent-ready'),criterion('llms','llms.txt','yes/no','higher',1,'Agent-ready'),criterion('twin','Markdown twin','yes/no','higher',1,'Agent-ready')];
+ for(const [kind,feed] of [['sites',feeds.directorySites],['tools',feeds.directoryTools]]) {
+   for(const e of (Array.isArray(feed?.entries)?feed.entries:[])) {
+     if(!e||!e.name||!e.slug) continue;
+     const id=`${kind}/${e.slug}`;
+     const url=/^https:\/\//.test(e.website||'')?e.website:`https://openvibe.directory/entries/${kind}/${encodeURIComponent(e.slug)}`;
+     ready.things.push({id,name:e.name,maker:e.group||'OpenVibe',url,icon:kind==='tools'?'wrench':'globe'});
+     const a=e.agent&&typeof e.agent==='object'?e.agent:null;
+     if(!a) continue;
+     // Gate the whole thing on complete Directory evidence: all three checks must be observed booleans with their
+     // own dated https source. One missing/unknown check leaves the thing unranked (never partially scored).
+     const observed=[];
+     for(const key of ['mcp','llms','twin']) {
+       const check=a[key]&&typeof a[key]==='object'?a[key]:null;
+       if(!check||typeof check.present!=='boolean'||!date(check.checked_at)||!/^https:\/\//.test(check.url||'')) break;
+       observed.push({key,...check});
+     }
+     if(observed.length!==3) continue;
+     for(const check of observed) result(ready,id,check.key,check.present?1:0,check.checked_at,`${check.present?'Found':'Not found'}: ${check.url}`,check.url);
+   }
+ }
+ ready.method+=' Each site and tool is checked by OpenVibe.Directory against its public MCP discovery, llms.txt and Markdown twin; found is 1 and not found is 0, dated at the check. A check that did not answer is missing evidence, never a zero, and a thing missing any selected criterion is unranked.';
+ for(const [c,names] of [[models,['market','quality','perf']],[agents,['runs','tickets','harnesses']],[plans,['plans']],[ready,['directorySites','directoryTools']]]) {
    c.sources=names.map(n=>({label:n,url:ENDPOINTS[n]}));
    c.availability=names.filter(n=>!feeds[n]).map(n=>`${n} is unavailable; no values have been filled in.`);
    c.updated_at=c.results.length ? c.results.map(r=>r.as_of).sort().at(-1) : at;
  }
- return [models,agents,plans];
+ for(const name of ['directorySites','directoryTools']) {
+   const feed=feeds[name];
+   if(feed&&feed.partial) ready.availability.push(`${name} is partial (${feed.reason||'incomplete'}); only the pages returned are included.`);
+ }
+ if(!ready.results.length&&(feeds.directorySites||feeds.directoryTools)) {
+   ready.availability.push('Directory answered without agent check evidence yet; no values have been filled in.');
+   ready.updated_at='1970-01-01T00:00:00.000Z';
+ }
+ return [models,agents,plans,ready];
+}
+// Directory paginates its entries (50 a page); follow pages under one absolute deadline. A capped or malformed page
+// keeps the pages already read and marks the feed partial so the comparison can say so.
+async function fetchDirectory(fetchImpl,url,{deadlineMs=8000}={}){
+ const deadline=Date.now()+deadlineMs;
+ const pageUrl=(page)=>url.replace(/page=\d+/,'page='+page);
+ const getPage=async(page)=>{
+   const remaining=deadline-Date.now();
+   if(remaining<=0) throw Object.assign(new Error('directory deadline'),{partialReason:'deadline'});
+   const r=await fetchImpl(pageUrl(page),{signal:AbortSignal.timeout(Math.max(1,remaining)),headers:{Accept:'application/json'}});
+   if(!r.ok) throw Error('upstream');
+   let data;
+   try{data=await r.json();}catch{throw Object.assign(new Error('malformed directory page'),{partialReason:'malformed'});}
+   if(!data||typeof data!=='object'||!Array.isArray(data.entries)) throw Object.assign(new Error('malformed directory page'),{partialReason:'malformed'});
+   if(data.entries.some(e=>!e||typeof e!=='object'||typeof e.slug!=='string'||typeof e.name!=='string')) throw Object.assign(new Error('malformed directory entries'),{partialReason:'malformed'});
+   return data;
+ };
+ let first;
+ try{first=await getPage(1);}catch(err){
+   if(err&&err.partialReason) return {entries:[],count:0,partial:true,reason:err.partialReason};
+   throw err;
+ }
+ const entries=[...first.entries];
+ const countPresent=typeof first.count==='number'||(typeof first.count==='string'&&first.count.trim()!=='');
+ const rawCount=countPresent?Number(first.count):NaN;
+ const countValid=Number.isFinite(rawCount)&&rawCount>=0;
+ const total=countValid?Math.max(rawCount,entries.length):entries.length;
+ let partial=!countValid||rawCount<entries.length;
+ let reason=partial?'malformed':null;
+ const pages=Math.min(20,Math.max(1,Math.ceil(total/50)));
+ if(Math.ceil(total/50)>20){partial=true;reason=reason||'capped';}
+ for(let page=2;page<=pages;page++){
+   if(Date.now()>=deadline){partial=true;reason=reason||'deadline';break;}
+   try{
+     const next=await getPage(page);
+     entries.push(...next.entries);
+     if(!next.entries.length){partial=true;reason=reason||'short';break;}
+   }catch(err){partial=true;reason=reason||(err&&err.partialReason)||'incomplete';break;}
+ }
+ if(!partial&&entries.length<total){partial=true;reason='incomplete';}
+ return {entries,count:total,...(partial?{partial:true,reason}: {})};
 }
 function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
  let cached, expires=0, pending;
@@ -111,7 +185,10 @@ function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
    pending=(async()=>{
      const feeds={};
      await Promise.all(Object.entries(ENDPOINTS).map(async([key,url])=>{
-       try {const r=await fetchImpl(url,{signal:AbortSignal.timeout(TIMEOUT_MS[key]||8000),headers:{Accept:'application/json'}});if(!r.ok) throw Error('upstream');feeds[key]=await r.json();} catch {feeds[key]=null;}
+       try {
+         if(key==='directorySites'||key==='directoryTools') feeds[key]=await fetchDirectory(fetchImpl,url);
+         else {const r=await fetchImpl(url,{signal:AbortSignal.timeout(TIMEOUT_MS[key]||8000),headers:{Accept:'application/json'}});if(!r.ok) throw Error('upstream');feeds[key]=await r.json();}
+       } catch {feeds[key]=null;}
      }));
      cached=build(feeds,new Date(now()).toISOString()); expires=now()+ttl; return cached;
    })().finally(()=>{pending=null;});
