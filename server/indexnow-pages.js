@@ -24,12 +24,23 @@ function publicPagePaths(data, aiData = null) {
     return [...paths];
 }
 
-/** Paths of comparisons whose built data changed between two refreshes, plus their thing pages. */
+/** Stable public content only: the refresh clock's updated_at is not content (an empty comparison would ping every refresh). */
+function stable(value) {
+    if (Array.isArray(value)) return value.map(stable);
+    if (value && typeof value === 'object') {
+        const out = {};
+        for (const k of Object.keys(value).sort()) if (k !== 'updated_at') out[k] = stable(value[k]);
+        return out;
+    }
+    return value;
+}
+
+/** Paths of comparisons whose stable public content changed between two refreshes, plus their thing pages. */
 function changedComparisonPaths(next, prev) {
-    const prevBy = new Map((Array.isArray(prev) ? prev : []).filter((c) => c && c.slug).map((c) => [c.slug, JSON.stringify(c)]));
+    const prevBy = new Map((Array.isArray(prev) ? prev : []).filter((c) => c && c.slug).map((c) => [c.slug, JSON.stringify(stable(c))]));
     const paths = new Set();
     for (const c of Array.isArray(next) ? next : []) {
-        if (!c || !c.slug || prevBy.get(c.slug) === JSON.stringify(c)) continue;
+        if (!c || !c.slug || prevBy.get(c.slug) === JSON.stringify(stable(c))) continue;
         paths.add(comparisonPath(c.slug));
         for (const t of Array.isArray(c.things) ? c.things : []) if (t && t.id != null) paths.add(thingPath(t.id));
     }

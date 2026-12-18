@@ -92,6 +92,8 @@ test('changed comparisons produce only their paths on a data refresh', async () 
     const next = [{ slug: 'a', things: [{ id: 'x' }], results: [{ as_of: '2026-12-17T00:00:00.000Z' }] }, { slug: 'b', things: [{ id: 'y' }], results: [] }, { slug: 'c', things: [{ id: 'z' }], results: [] }];
     assert.deepEqual(changedComparisonPaths(next, prev).sort(), ['/comparisons/a', '/comparisons/c', '/things/x', '/things/z']);
     assert.deepEqual(changedComparisonPaths(prev, prev), [], 'unchanged data pings nothing');
+    const empty = (updated_at) => [{ slug: 'empty', title: 'Empty', summary: '', updated_at, things: [], criteria: [], results: [], sources: [], availability: [], method: 'm' }];
+    assert.deepEqual(changedComparisonPaths(empty('2026-12-17T10:00:00.000Z'), empty('2026-12-17T10:10:00.000Z')), [], 'same empty snapshot with a different refresh time pings nothing');
     assert.deepEqual(publicPagePaths([{ slug: 'ai-models', things: [{ id: 'm/1' }] }], { rows: [{ id: 'm/1' }], tasks: [{ id: 't' }] }).filter((p) => p === '/ai' || p === '/comparisons/ai-models' || p === '/things/m%2F1' || p === '/ai/models/m%2F1' || p === '/ai/t'), ['/ai', '/things/m%2F1', '/ai/models/m%2F1', '/ai/t'], 'ai-models maps to /ai, not /comparisons/ai-models');
 
     let now = Date.parse('2026-12-17T10:00:00.000Z');
