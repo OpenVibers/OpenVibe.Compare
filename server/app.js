@@ -23,8 +23,17 @@ function defaultSso(){
 // own host (bench.openvibe.services): a request for it is Bench's whole, so its 301s to Compare and its internal routes
 // answer as before and Compare's pages never appear under Bench's name. A list names every host of Bench's (its own and
 // its render origin, bench-render.openvibe.services, where model outputs are served cookie-less).
-function createApp({getData=createData(),getCompute=createCompute(),ai=createAi(),ways=createWays(),sso=null,bench=null,benchHost=null}={}) {
+function createApp({getData=null,getCompute=createCompute(),ai=createAi(),ways=createWays(),sso=null,bench=null,benchHost=null,indexNowKey=null,indexNowFetch=null,indexNowForce=false,log=console}={}) {
+ const indexNowOpts={host:PUBLIC_URL,...(indexNowFetch?{fetch:indexNowFetch}:{}),...(indexNowForce?{force:true}:{}),log:(message)=>(log&&log.warn?log.warn(message):console.warn(message))};
+ const indexNowRaw=(indexNowKey!=null?String(indexNowKey):String(process.env.INDEXNOW_KEY||'')).trim();
+ let indexnow;
+ try{indexnow=require('openvibe-shared/indexnow').createIndexNow({...indexNowOpts,key:indexNowRaw});}
+ catch(err){(log&&log.warn?log.warn:console.warn)(`[OpenVibe.Compare] IndexNow disabled: INDEXNOW_KEY is malformed (${err&&err.message?err.message:'invalid key'})`);indexnow=require('openvibe-shared/indexnow').createIndexNow({...indexNowOpts,key:''});}
+ if(getData==null) getData=createData({onChange:(next,prev)=>{if(!prev||!indexnow.enabled)return;const changed=require('./indexnow-pages').changedComparisonPaths(next,prev);if(changed.length)indexnow.pingSoon(changed.map((p)=>`${PUBLIC_URL}${p}`));}});
  const app=express();app.disable('x-powered-by');
+ app.locals.indexnow=indexnow;
+ app.locals.indexNowPaths=async()=>require('./indexnow-pages').publicPagePaths(await getData(),await ai.comparison().catch(()=>null)).map((p)=>`${PUBLIC_URL}${p}`);
+ if(indexnow.enabled) app.use(indexnow.keyFile);
  const benchHosts=new Set([].concat(benchHost||[]).filter(Boolean).map((h)=>String(h).toLowerCase()));
  if(bench&&benchHosts.size) app.use((req,res,next)=>benchHosts.has(String(req.headers.host||'').split(':')[0].toLowerCase())?bench(req,res,next):next());
  app.use((req,res,next)=>{res.set('X-Content-Type-Options','nosniff');res.set('Referrer-Policy','strict-origin-when-cross-origin');next();});

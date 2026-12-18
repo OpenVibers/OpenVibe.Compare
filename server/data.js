@@ -180,7 +180,7 @@ async function fetchDirectory(fetchImpl,url,{deadlineMs=8000}={}){
  if(!partial&&entries.length<total){partial=true;reason='incomplete';}
  return {entries,count:total,...(partial?{partial:true,reason}: {})};
 }
-function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
+function createData({fetchImpl=fetch,now=Date.now,ttl=600000,onChange=null}={}) {
  let cached, expires=0, pending;
  return async function get() {
    if(cached && now()<expires) return cached;
@@ -195,7 +195,10 @@ function createData({fetchImpl=fetch,now=Date.now,ttl=600000}={}) {
          else {const r=await fetchImpl(url,{signal:AbortSignal.timeout(TIMEOUT_MS[key]||8000),headers:{Accept:'application/json'}});if(!r.ok) throw Error('upstream');feeds[key]=await r.json();}
        } catch {feeds[key]=null;}
      }));
-     cached=build(feeds,new Date(now()).toISOString()); expires=now()+ttl; return cached;
+     const previous=cached;
+     cached=build(feeds,new Date(now()).toISOString()); expires=now()+ttl;
+     if(typeof onChange==='function'){try{onChange(cached,previous);}catch{/* a listener never breaks a refresh */}}
+     return cached;
    })().finally(()=>{pending=null;});
    if(cached) { pending.catch(()=>{}); return cached; }
    return pending;
