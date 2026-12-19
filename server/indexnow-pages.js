@@ -13,7 +13,7 @@ function modelPath(id) { return `/ai/models/${encodeURIComponent(id)}`; }
 function taskPath(id) { return `/ai/${encodeURIComponent(id)}`; }
 
 function publicPagePaths(data, aiData = null) {
-    const paths = new Set(['/', '/compute', '/ai', '/ai/leaderboard', '/ai/providers', '/ai/detect', '/ai/method', '/ai/harnesses', '/ai/matrix', '/ai/ways']);
+    const paths = new Set(['/', '/compute', '/ai', '/ai/leaderboard', '/ai/providers', '/ai/detect', '/ai/method', '/ai/harnesses', '/ai/matrix', '/ai/ways', '/ai/daily', '/ai/changes']);
     for (const c of Array.isArray(data) ? data : []) {
         if (!c || !c.slug) continue;
         paths.add(comparisonPath(c.slug));

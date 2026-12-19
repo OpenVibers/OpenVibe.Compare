@@ -178,6 +178,85 @@ function splitOf(fit, a, b, taskKind) {
     };
 }
 
+
+/** A YYYY-MM-DD day (real calendar date) or null; the daily page falls back to today on anything else. */
+function normaliseDay(value) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null;
+    if (!d) return null;
+    const t = Date.parse(`${d}T00:00:00.000Z`);
+    // Date.parse rolls 2026-02-30 over to March; only a date that round-trips is a real day.
+    return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== d ? null : d;
+}
+
+/** A YYYY-MM month or null. */
+function normaliseMonth(value) {
+    const m = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')) ? String(value) : null;
+    return m;
+}
+
+const dayShift = (day, days) => {
+    const t = new Date(`${day}T00:00:00.000Z`);
+    t.setUTCDate(t.getUTCDate() + days);
+    return t.toISOString().slice(0, 10);
+};
+const monthShift = (month, months) => {
+    const [y, m] = month.split('-').map(Number);
+    const t = new Date(Date.UTC(y, m - 1 + months, 1));
+    return t.toISOString().slice(0, 7);
+};
+
+/**
+ * The monthly digest from public runs, newest first as read: per model and per benchmark, this month's
+ * run count against the month before's. "New" means no runs in the month before *in the runs read* —
+ * the caller says how many were read and whether the read reached the month before's start, so a
+ * truncated read can never dress itself up as a complete month.
+ */
+function buildChanges({ runs = [], month, truncated = false } = {}) {
+    const [ry, rm] = String(month).split('-').map(Number);
+    const start = Date.UTC(ry, rm - 1, 1);
+    const prevStart = Date.UTC(ry, rm - 2, 1);
+    const nextStart = Date.UTC(ry, rm, 1);
+    const byModel = new Map();
+    const byBenchmark = new Map();
+    let thisCount = 0, prevCount = 0;
+    let readFrom = null;
+    for (const run of runs) {
+        const at = Date.parse(run && run.created_at);
+        if (Number.isFinite(at)) readFrom = readFrom == null ? at : Math.min(readFrom, at);
+        if (!Number.isFinite(at) || at < prevStart || at >= nextStart) continue;
+        const cur = at >= start;
+        if (cur) thisCount += 1; else prevCount += 1;
+        const model = String((run && run.model) || '');
+        if (model) {
+            const m = byModel.get(model) || { model, this: 0, prev: 0, firstThis: null, lastThis: null };
+            if (cur) { m.this += 1; m.firstThis = m.firstThis == null ? at : Math.min(m.firstThis, at); m.lastThis = m.lastThis == null ? at : Math.max(m.lastThis, at); }
+            else m.prev += 1;
+            byModel.set(model, m);
+        }
+        const benchId = String((run && run.benchmark_id) || '');
+        if (benchId) {
+            const b = byBenchmark.get(benchId) || { benchmark: benchId, this: 0, prev: 0 };
+            if (cur) b.this += 1; else b.prev += 1;
+            byBenchmark.set(benchId, b);
+        }
+    }
+    const models = [...byModel.values()].map((m) => ({ ...m, delta: m.this - m.prev }));
+    const byDelta = (a, b) => b.delta - a.delta || b.this - a.this || a.model.localeCompare(b.model);
+    const newModels = models.filter((m) => m.this > 0 && m.prev === 0).sort((a, b) => a.firstThis - b.firstThis);
+    const gainers = models.filter((m) => m.delta > 0).sort(byDelta).slice(0, 8);
+    const quieter = models.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta || b.prev - a.prev).slice(0, 8);
+    const mostActive = models.filter((m) => m.this > 0).sort((a, b) => b.this - a.this || a.model.localeCompare(b.model)).slice(0, 10);
+    const benchmarks = [...byBenchmark.values()].sort((a, b) => b.this - a.this || a.benchmark.localeCompare(b.benchmark));
+    return {
+        month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1),
+        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated) },
+        readFrom: readFrom == null ? null : new Date(readFrom).toISOString(),
+        newModels, gainers, quieter, mostActive,
+        newBenchmarks: benchmarks.filter((b) => b.this > 0 && b.prev === 0),
+        topBenchmarks: benchmarks.filter((b) => b.this > 0).slice(0, 10),
+    };
+}
+
 function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new Date().toISOString(), ttl = TTL_MS, bench = null, catalogue = null } = {}) {
     const clock = typeof now === 'function' ? now : () => new Date().toISOString();
     const benchClient = bench || createBenchClient({ fetchImpl, log, now: () => Date.parse(clock()) || Date.now() });
@@ -334,11 +413,65 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         return { rows, filters: query, availability: data.availability, stale: data.stale, measured_at: data.measured_at };
     }
 
+
+    /** One day's prompts and answers (the daily page). An unusable date falls back to today, flagged. */
+    async function daily(query = {}) {
+        const today = clock().slice(0, 10);
+        const wanted = normaliseDay(query.date);
+        const date = wanted || today;
+        const read = await benchClient.daily(date);
+        const kinds = read && read.data && Array.isArray(read.data.kinds) ? read.data.kinds : null;
+        return {
+            date, prev: dayShift(date, -1), next: dayShift(date, 1),
+            fellBack: Boolean(query.date) && !wanted,
+            day: kinds ? { date: (read.data && read.data.date) || date, kinds } : null,
+            unavailable: !kinds,
+            stale: read && read.stale ? read.at : null,
+        };
+    }
+
+    /**
+     * The monthly digest (the what-changed page): public runs read newest-first in pages of 100, up to
+     * 500, stopping once the read reaches past the month before's start. `truncated` says the cap was
+     * hit before that, so "no runs last month" below is only ever as strong as the read behind it.
+     */
+    async function changes(query = {}) {
+        const month = normaliseMonth(query.month) || clock().slice(0, 7);
+        const [ry, rm] = month.split('-').map(Number);
+        const prevStart = Date.UTC(ry, rm - 2, 1);
+        const runs = [];
+        let stale = null;
+        let truncated = false;
+        let firstRead = true;
+        for (let offset = 0; offset < 500; offset += 100) {
+            const read = await benchClient.runs({ limit: 100, offset });
+            if (!read) {
+                if (firstRead) return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack: Boolean(query.month) && !normaliseMonth(query.month), digest: null, unavailable: true, stale: null };
+                truncated = true;
+                break;
+            }
+            firstRead = false;
+            if (read.stale && !stale) stale = read.at;
+            const page = read && read.data && Array.isArray(read.data.runs) ? read.data.runs : [];
+            runs.push(...page);
+            const oldest = page.length ? Date.parse(page[page.length - 1].created_at) : NaN;
+            if (page.length < 100) break;
+            if (Number.isFinite(oldest) && oldest < prevStart) break;
+            if (offset === 400) truncated = Number.isFinite(oldest) && oldest >= prevStart;
+        }
+        const fellBack = Boolean(query.month) && !normaliseMonth(query.month);
+        return {
+            month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack,
+            digest: buildChanges({ runs, month, truncated }),
+            unavailable: false, stale,
+        };
+    }
+
     return {
-        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit,
+        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit, daily, changes,
         bench: benchClient, catalogue: catClient, readRows, ttlMs: ttl,
         isKindId: benchClient.isKindId, isBenchmarkId: benchClient.isBenchmarkId, isModelName: benchClient.isModelName, normaliseTab: benchClient.normaliseTab,
     };
 }
 
-module.exports = { createAi, buildComparison, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
+module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
