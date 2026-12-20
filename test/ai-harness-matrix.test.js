@@ -217,10 +217,12 @@ test('home HTML and both Markdown forms, sitemap and llms are hermetic on a cold
             ['/llms-full.txt', 'text/plain'],
         ]) {
             await withServer(opts, async (base) => {
-                const r = await fetch(base + path, { headers: accept ? { Accept: accept } : {} });
+                const r = await fetch(base + path, { headers: accept ? { Accept: accept } : {}, redirect: 'error' });
                 assert.equal(r.status, 200, `${path} status in ${JSON.stringify(opts)}`);
                 assert.equal(r.headers.get('content-type').split(';')[0], type, path);
-                assert.ok((await r.text()).length > 0, path);
+                const body = await r.text();
+                assert.ok(body.length > 0, path);
+                if (path === '/llms-full.txt') assert.match(body, /^## Compute prices$/m, 'llms-full carries its own sections, not the short llms.txt');
             });
         }
     }
