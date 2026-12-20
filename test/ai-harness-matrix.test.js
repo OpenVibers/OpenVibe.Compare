@@ -88,9 +88,11 @@ async function withServer(opts, fn) {
         ways: { board: async () => ({}) },
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
+    const outboundStart = (globalThis.__outboundAttempts || []).length;
     try {
         await fn(`http://127.0.0.1:${server.address().port}`);
         assert.deepEqual(seen, [], `unexpected upstream fetches: ${seen.join(', ')}`);
+        assert.deepEqual((globalThis.__outboundAttempts || []).slice(outboundStart), [], 'no outbound fetch attempts (even caught ones)');
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
@@ -196,4 +198,19 @@ test('gapParts hands OVMetrics.split a size per part and keeps the sign', () => 
     const parts = gapParts({ model: 20, harness: 60, interaction: -55 });
     assert.deepEqual(parts.map((p) => [p.key, p.value, p.signed, p.tone]), [['model', 20, 20, 1], ['harness', 60, 60, 2], ['interaction', 55, -55, 3]]);
     assert.equal(gapParts({ model: null, harness: null, interaction: null }).length, 0);
+});
+
+test('home HTML and Markdown, sitemap and llms make no outbound attempts, normal or outage', async () => {
+    for (const opts of [{}, { down: true }]) {
+        await withServer(opts, async (base) => {
+            for (const path of ['/', '/index.md', '/sitemap.xml', '/llms.txt']) {
+                const r = await fetch(base + path);
+                assert.ok(r.status === 200 || r.status === 503, `${path} answered (${r.status}) in mode ${JSON.stringify(opts)}`);
+                await r.text();
+            }
+            const md = await fetch(base + '/', { headers: { Accept: 'text/markdown' } });
+            assert.ok(md.status === 200 || md.status === 503, `Accept-Markdown home answered (${md.status}) in mode ${JSON.stringify(opts)}`);
+            await md.text();
+        });
+    }
 });

@@ -6,7 +6,7 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test test/*.test.js && node server/bench/test/run.js"
+    "test": "node --import ./test/helpers/netguard.js --test test/*.test.js && node server/bench/test/run.js"
   },
   "engines": {
     "node": ">=22"

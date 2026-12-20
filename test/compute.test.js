@@ -132,7 +132,8 @@ test('the cache coalesces, lasts ten minutes, and a failed feed is not cached in
 });
 
 test('API, page, phone/table markup, filters, Markdown, discovery and CORS', async () => {
-    const { createApp } = require('../server/app');
+    require('./helpers/netguard');
+const { createApp } = require('../server/app');
     const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
     const data = build(fixture, at);
     const server = createApp({
@@ -185,6 +186,7 @@ test('API, page, phone/table markup, filters, Markdown, discovery and CORS', asy
         const homeMd = await (await fetch(base + '/', { headers: { Accept: 'text/markdown' } })).text();
         assert.match(homeMd, /\[Compute prices\]\(\/compute\)/);
         for (const url of ['/compute', '/api/v1/compute']) assert.equal((await fetch(base + url)).status, 200, url);
+        assert.deepEqual(globalThis.__outboundAttempts || [], [], 'no outbound fetch attempts (even caught ones)');
     } finally {
         await new Promise((r) => server.close(r));
     }
