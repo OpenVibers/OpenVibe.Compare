@@ -203,6 +203,14 @@ const HOSTILE = [
     });
 
     await check('the stats endpoint answers with Elo, an interval, cost and time', async () => {
+        // Fitted public ranks require 20 eligible games (review FIX #258
+        // finding 3); seed a qualifying games.play rating row for the stats.
+        await t.ctx.s.db.many(
+            "INSERT INTO bench_ratings (kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper)"
+            + " VALUES ('games.play', 'all', 'beta-2', 1210, 25, 15, 8, 2, 0.64, 1150, 1270)"
+            + " ON CONFLICT (kind_id, category, subject) DO UPDATE SET elo = EXCLUDED.elo, games = EXCLUDED.games,"
+            + " wins = EXCLUDED.wins, losses = EXCLUDED.losses, ties = EXCLUDED.ties, win_rate = EXCLUDED.win_rate,"
+            + " ci_lower = EXCLUDED.ci_lower, ci_upper = EXCLUDED.ci_upper");
         const r = await t.get('/api/v1/showcase/stats');
         assert.strictEqual(r.status, 200, r.text);
         assert.ok(Array.isArray(r.json().kinds));
