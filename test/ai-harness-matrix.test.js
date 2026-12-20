@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { createApp } = require('../server/app');
 const { createAi } = require('../server/ai-data');
+const { build } = require('../server/data');
 const { gapParts } = require('../public/ai-factors');
 
 const at = '2026-11-13T00:00:00.000Z';
@@ -47,7 +48,7 @@ const emptyFit = { task_kind: 'code', category: null, days: 90, matches: 0, game
 
 const json = (body) => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(body), json: async () => body });
 
-function stub({ down = false, empty = false } = {}) {
+function stub({ down = false, empty = false } = {}, seen = []) {
     return async (url) => {
         const u = new URL(url);
         const p = u.pathname;
@@ -64,16 +65,32 @@ function stub({ down = false, empty = false } = {}) {
         if (p === '/api/v1/kinds') return json({ count: KINDS.length, kinds: KINDS });
         if (p.startsWith('/api/v1/ratings/')) return json({ board: { kind_id: p.split('/').at(-1), rows: [] } });
         if (p.startsWith('/api/v1/boards/')) return json({ board: { kind_id: p.split('/').at(-1), type: 'elo', rows: [] } });
+        seen.push(String(url));
         return json(null);
     };
 }
 
 async function withServer(opts, fn) {
-    const ai = createAi({ fetchImpl: stub(opts), log: { warn() {} } });
-    const server = createApp({ ai }).listen(0, '127.0.0.1');
+    const seen = [];
+    const ai = createAi({ fetchImpl: stub(opts, seen), log: { warn() {} } });
+    const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
+    const compute = {
+        source: 'https://openvibe.exchange/compute', page: 'https://openvibe.exchange/compute',
+        checked_at: at, checked_days_ago: 0, retrieved_at: at, offers: [], cheapest: {}, expired_count: 0, expired_at: null,
+    };
+    // Every default client stubbed (getData/getCompute/ways fetch production Exchange/Actor by
+    // default; the sitemap and home routes reach them). Any other upstream path is recorded and
+    // fails the test below instead of being silently swallowed.
+    const server = createApp({
+        ai,
+        getData: async () => build(fixture, at),
+        getCompute: async () => compute,
+        ways: { board: async () => ({}) },
+    }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
         await fn(`http://127.0.0.1:${server.address().port}`);
+        assert.deepEqual(seen, [], `unexpected upstream fetches: ${seen.join(', ')}`);
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }

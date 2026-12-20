@@ -135,7 +135,14 @@ test('API, page, phone/table markup, filters, Markdown, discovery and CORS', asy
     const { createApp } = require('../server/app');
     const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
     const data = build(fixture, at);
-    const server = createApp({ getData: async () => data, getCompute: async () => compute }).listen(0, '127.0.0.1');
+    const server = createApp({
+        getData: async () => data,
+        getCompute: async () => compute,
+        // Every upstream client stubbed: llms/sitemap/home also read ai.comparison(), whose real
+        // clients fetch production Exchange/Bench/Report (hosted logs showed 429s; failures swallowed).
+        ai: { comparison: async () => ({ rows: [], tasks: [], updated_at: at }), leaderboard: async () => ({ rows: [] }) },
+        ways: { board: async () => ({}) },
+    }).listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
     const base = `http://127.0.0.1:${server.address().port}`;
     try {
