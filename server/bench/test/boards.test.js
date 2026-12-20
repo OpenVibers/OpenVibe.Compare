@@ -243,6 +243,10 @@ const { boot, check, done } = require('./helpers/boot');
         assert.strictEqual(factorsBefore.json().games, 2, 'both seeded matches count before the opt-out');
         const badBody = await t.get('/api/v1/models/beta-2/opt-out', { bearer: t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] }), json: {} });
         assert.strictEqual(badBody.status, 400, badBody.text);
+        // FOLLOWUP (Contracts#552 r3): extra keys are rejected too — Bench matches the closed
+        // bench.model-optout-request@1 schema (additionalProperties: false).
+        const extraKeys = await t.get('/api/v1/models/beta-2/opt-out', { bearer: t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] }), json: { opt_out: true, ranking: 1 } });
+        assert.strictEqual(extraKeys.status, 400, extraKeys.text);
         const denied = await t.get('/api/v1/models/beta-2/opt-out', { as: alice, json: { opt_out: true } });
         assert.strictEqual(denied.status, 403, denied.text);
         const on = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: true } });

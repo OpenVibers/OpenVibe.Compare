@@ -346,6 +346,10 @@ function createApi(ctx) {
                 return problem(res, 403, 'bench.capability_denied', 'Opting a model out of the boards needs a service token with bench.model.optout.');
             }
             if (!req.body || typeof req.body.opt_out !== 'boolean') return invalid(res, 'opt_out must be true or false');
+            // Closed schema (bench.model-optout-request@1, additionalProperties: false): extra keys
+            // are rejected, never silently ignored (Contracts#552 r3 followup).
+            const extraKeys = Object.keys(req.body).filter((k) => k !== 'opt_out');
+            if (extraKeys.length) return invalid(res, 'unknown fields: ' + extraKeys.join(', '));
             const out = await bench.setModelOptOut(String(req.params.model || ''), req.body.opt_out);
             return res.json(out);
         } catch (err) { return failed(res, err); }
