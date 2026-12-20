@@ -234,13 +234,20 @@ function createDailyRounds({ s, bench, ai, config, anon = null, log = console })
         const rows = await db.many('SELECT * FROM bench_daily_rounds WHERE day = $1', [day]);
         const byKind = new Map(rows.map((r) => [r.kind_id, r]));
         const kinds = [];
+        const PUBLIC_STATUS = { created: 'created', skipped: 'skipped', failed: 'failed', planned: 'pending' };
+        const PUBLIC_REASON = new Set(['no_models', 'budget']);
         for (const kindId of DAILY_KIND_IDS) {
             const row = byKind.get(kindId) || null;
+            // The saved prompt is the record: a curated-list edit must never rewrite a past day (FIX Compare#252).
+            // Only a kind with no row at all falls back to today's picker. Internal statuses/reasons (a failed
+            // round's raw error text) never leave the service: status is whitelisted, reason only the two
+            // public skip words.
+            const savedPrompt = row && row.prompt ? String(row.prompt) : null;
             const out = {
                 kind_id: kindId,
-                prompt: promptFor(kindId, day),
-                status: row ? String(row.status) : 'not_run',
-                reason: row && row.skip_reason ? String(row.skip_reason) : null,
+                prompt: savedPrompt || promptFor(kindId, day),
+                status: row ? (PUBLIC_STATUS[String(row.status)] || 'failed') : 'not_run',
+                reason: row && PUBLIC_REASON.has(String(row.skip_reason)) ? String(row.skip_reason) : null,
                 round_id: row && row.round_id ? String(row.round_id) : null,
                 spent_usd: row && row.spent_usd != null ? num(row.spent_usd) : null,
                 entries: [],

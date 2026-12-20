@@ -100,7 +100,7 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
         run('future', 'bench.a', '2026-12-01T00:00:00.000Z'),     // after this month: ignored
     ];
     const digest = buildChanges({ runs, month: '2026-11', truncated: false });
-    assert.deepStrictEqual(digest.totals, { this: 6, prev: 5, read: 13, truncated: false });
+    assert.deepStrictEqual(digest.totals, { this: 6, prev: 5, read: 13, truncated: false, prevCovered: true });
     assert.strictEqual(digest.readFrom, '2026-09-30T00:00:00.000Z');
     assert.deepStrictEqual(digest.newModels.map((m) => m.model), ['new-one']);
     assert.strictEqual(digest.gainers[0].model, 'riser');
@@ -146,6 +146,47 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
     const capped = await endless.changes({ month: '2026-11' });
     assert.strictEqual(capped.digest.totals.read, 500);
     assert.strictEqual(capped.digest.totals.truncated, true);
+    assert.strictEqual(capped.digest.totals.prevCovered, false, 'a capped read does not cover last month: nothing is provably new');
+
+    // FIX Compare#252 regressions: overlapping pages do not double-count; a malformed page is not zero.
+    const runId = (id, model, at) => ({ id, model, benchmark_id: 'bench.a', created_at: at });
+    const overlap = createAi({
+        bench: { runs: async ({ offset }) => ({ data: { runs: offset === 0
+            ? Array.from({ length: 100 }, (_, i) => runId(`r${i}`, 'm', '2026-11-10T00:00:00.000Z'))
+            : [runId('r99', 'm', '2026-11-10T00:00:00.000Z'), runId('r100', 'm', '2026-10-05T00:00:00.000Z')] }, at: '2026-11-15T11:00:00.000Z', stale: false }),
+            daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    const ov = await overlap.changes({ month: '2026-11' });
+    assert.strictEqual(ov.digest.totals.read, 101, 'the run served on both pages is counted once');
+    assert.strictEqual(ov.digest.totals.this, 100);
+
+    const malformedFirst = createAi({
+        bench: { runs: async () => ({ data: { nope: true }, at: '2026-11-15T11:00:00.000Z', stale: false }), daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    const mf = await malformedFirst.changes({ month: '2026-11' });
+    assert.strictEqual(mf.unavailable, true, 'a malformed first page is unavailable, never an empty month');
+    assert.strictEqual(mf.digest, null);
+
+    const malformedSecond = createAi({
+        bench: { runs: async ({ offset }) => offset === 0
+            ? { data: { runs: pageOf(100, '2026-11-10T00:00:00.000Z') }, at: '2026-11-15T11:00:00.000Z', stale: false }
+            : { data: { nope: true }, at: '2026-11-15T11:00:00.000Z', stale: false },
+            daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    const ms = await malformedSecond.changes({ month: '2026-11' });
+    assert.strictEqual(ms.digest.totals.truncated, true);
+    assert.strictEqual(ms.digest.totals.malformed, true);
+    assert.strictEqual(ms.digest.totals.this, 100, 'the good first page still counts; the bad page adds no fake zeros');
+
+    // Benchmark rows link to the benchmark page, never to a model page; uncovered prev month renames "new".
+    html = views.changesPage({ month: '2026-11', prevMonth: '2026-10', nextMonth: '2026-12', digest: trunc, fellBack: false, stale: null, unavailable: false });
+    assert.match(html, /Active this month, nothing last month in this read/, 'uncovered last month: no "new" claim');
+    assert.ok(!html.includes('href="/ai/models/bench.'), 'benchmarks never link to model pages');
+    assert.match(html, /href="\/ai\/bench\.a"/, 'benchmark links open the benchmark page');
+
 
     // Bench never read: unavailable, not an empty digest.
     const downAi = createAi({ bench: fakeBench({ runPages: [] }), now: NOW, log: { warn() {} } });

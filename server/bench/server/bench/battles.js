@@ -134,6 +134,7 @@ function createBattles(ctx) {
             `SELECT r.id, r.kind_id, t.prompt
              FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id
              WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) AND r.created_by <> $2
+               AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)
                AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2
                AND NOT EXISTS (SELECT 1 FROM bench_judgements j WHERE j.round_id = r.id AND j.subject = $2)
                AND NOT EXISTS (SELECT 1 FROM bench_battle_seen v WHERE v.subject = $2 AND v.round_id = r.id)

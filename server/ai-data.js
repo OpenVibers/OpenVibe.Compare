@@ -242,6 +242,9 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     }
     const models = [...byModel.values()].map((m) => ({ ...m, delta: m.this - m.prev }));
     const byDelta = (a, b) => b.delta - a.delta || b.this - a.this || a.model.localeCompare(b.model);
+    // "New" is only provable when the read actually covers all of last month; otherwise a model that
+    // merely ran before the read window (or in the unread part of last month) would be mislabeled.
+    const prevCovered = !truncated && readFrom != null && readFrom <= prevStart;
     const newModels = models.filter((m) => m.this > 0 && m.prev === 0).sort((a, b) => a.firstThis - b.firstThis);
     const gainers = models.filter((m) => m.delta > 0).sort(byDelta).slice(0, 8);
     const quieter = models.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta || b.prev - a.prev).slice(0, 8);
@@ -249,7 +252,7 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     const benchmarks = [...byBenchmark.values()].sort((a, b) => b.this - a.this || a.benchmark.localeCompare(b.benchmark));
     return {
         month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1),
-        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated) },
+        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated), prevCovered },
         readFrom: readFrom == null ? null : new Date(readFrom).toISOString(),
         newModels, gainers, quieter, mostActive,
         newBenchmarks: benchmarks.filter((b) => b.this > 0 && b.prev === 0),
@@ -440,8 +443,10 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const [ry, rm] = month.split('-').map(Number);
         const prevStart = Date.UTC(ry, rm - 2, 1);
         const runs = [];
+        const seenRun = new Set();
         let stale = null;
         let truncated = false;
+        let malformed = false;
         let firstRead = true;
         for (let offset = 0; offset < 500; offset += 100) {
             const read = await benchClient.runs({ limit: 100, offset });
@@ -450,10 +455,29 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
                 truncated = true;
                 break;
             }
+            // A malformed page is a failed read, not an empty one: presenting it as zero runs would
+            // fabricate a month with no activity (FIX Compare#252).
+            if (!read.data || !Array.isArray(read.data.runs)) {
+                if (firstRead) return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack: Boolean(query.month) && !normaliseMonth(query.month), digest: null, unavailable: true, stale: null };
+                truncated = true;
+                malformed = true;
+                break;
+            }
             firstRead = false;
             if (read.stale && !stale) stale = read.at;
-            const page = read && read.data && Array.isArray(read.data.runs) ? read.data.runs : [];
-            runs.push(...page);
+            const page = read.data.runs;
+            // Offset paging over a list that moves between pages can serve the same run twice; dedupe by
+            // id so no model is double-counted (runs without an id fall back to their full identity).
+            for (const run of page) {
+                // Real runs carry an id; an id-less record has no safe identity to dedupe on, so it passes
+                // through (the digest's own shape checks still apply downstream).
+                if (run && run.id != null) {
+                    const key = `id:${run.id}`;
+                    if (seenRun.has(key)) continue;
+                    seenRun.add(key);
+                }
+                runs.push(run);
+            }
             const oldest = page.length ? Date.parse(page[page.length - 1].created_at) : NaN;
             if (page.length < 100) break;
             if (Number.isFinite(oldest) && oldest < prevStart) break;
@@ -462,7 +486,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const fellBack = Boolean(query.month) && !normaliseMonth(query.month);
         return {
             month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack,
-            digest: buildChanges({ runs, month, truncated }),
+            digest: (() => { const d = buildChanges({ runs, month, truncated }); if (malformed && d && d.totals) d.totals.malformed = true; return d; })(),
             unavailable: false, stale,
         };
     }

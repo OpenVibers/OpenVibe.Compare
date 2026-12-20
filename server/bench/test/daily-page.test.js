@@ -74,6 +74,30 @@ const clock = () => CLOCK;
         assert.strictEqual(kind.errored, 1);
     });
 
+    await check('the saved prompt is the record, and failure detail never leaves the service (FIX Compare#252)', async () => {
+        await t.ctx.s.db.exec("UPDATE bench_daily_rounds SET prompt = 'SAVED UNIQUE PROMPT 12345' WHERE day = '2026-11-01' AND kind_id = 'design.page'");
+        await t.ctx.s.db.exec("UPDATE bench_daily_rounds SET status = 'failed', skip_reason = 'connect ECONNREFUSED 10.0.0.9:5432 internal detail' WHERE day = '2026-11-01' AND kind_id = 'design.svg'");
+        await t.ctx.s.db.exec("UPDATE bench_daily_rounds SET status = 'planned' WHERE day = '2026-11-01' AND kind_id = 'design.ui'");
+        const r = await t.get('/api/v1/daily?date=2026-11-01&x=saved');
+        assert.strictEqual(r.status, 200, r.text);
+        const body = r.json();
+        assert.strictEqual(body.kinds.find((k) => k.kind_id === 'design.page').prompt, 'SAVED UNIQUE PROMPT 12345', 'saved prompt wins over re-derivation');
+        const failed = body.kinds.find((k) => k.kind_id === 'design.svg');
+        assert.strictEqual(failed.status, 'failed');
+        assert.strictEqual(failed.reason, null, 'internal failure text is not exposed');
+        assert.ok(!r.text.includes('10.0.0.9'), 'no internal address in the daily JSON');
+        assert.strictEqual(body.kinds.find((k) => k.kind_id === 'design.ui').status, 'pending', 'planned reads as pending, never a raw internal status');
+    });
+
+    await check('daily rounds never enter blind voting: their answers are named in public (FIX Compare#252)', async () => {
+        const dailyRounds = await t.ctx.s.db.many("SELECT round_id FROM bench_daily_rounds WHERE day = '2026-11-01' AND round_id IS NOT NULL");
+        const pair = await t.ctx.battles.pickPair({ subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2A1', kind: 'all' });
+        if (pair) {
+            const dailyIds = new Set(dailyRounds.map((x) => x.round_id));
+            assert.ok(!dailyIds.has(pair.round_id), 'a daily round was offered as a blind pair: ' + pair.round_id);
+        }
+    });
+
     await check('a day with no rounds says not_run per kind, prompts still curated', async () => {
         const r = await t.get('/api/v1/daily?date=2026-11-02');
         assert.strictEqual(r.status, 200, r.text);
