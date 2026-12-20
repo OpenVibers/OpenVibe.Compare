@@ -267,7 +267,7 @@ function kitchen(over = {}) {
         try {
             fs.mkdirSync(path.join(dir, 'codes'), { recursive: true });
             const optsFile = path.join(dir, 'opts.json');
-            fs.writeFileSync(path.join(dir, 'codes', 'harness.js'), `'use strict';const fs=require('fs');module.exports={createHarness:()=>({run:(opts)=>{fs.writeFileSync(process.env.FAKE_RUN_OPTS,JSON.stringify({effort:opts.effort??null}));const cost=process.env.FAKE_COST;const ev=cost==='missing'?{type:'result',usage:{input_tokens:3}}:{type:'result',usage:{input_tokens:3},total_cost_usd:Number(cost)};const gen=(async function*(){yield ev;})();gen.cancel=()=>{};return gen;}})};\n`);
+            fs.writeFileSync(path.join(dir, 'codes', 'harness.js'), `'use strict';const fs=require('fs');module.exports={createHarness:()=>({run:(opts)=>{fs.writeFileSync(process.env.FAKE_RUN_OPTS,JSON.stringify({effort:opts.effort??null}));const cost=process.env.FAKE_COST;const evs={missing:{type:'result',usage:{input_tokens:3}},blank:{type:'result',usage:{input_tokens:3},total_cost_usd:''},falsey:{type:'result',usage:{input_tokens:3},total_cost_usd:false},neg:{type:'result',usage:{input_tokens:3},total_cost_usd:-1},zero:{type:'result',usage:{input_tokens:3},total_cost_usd:0},zeroquiet:{type:'result',usage:{},total_cost_usd:0}};const ev=evs[cost]||{type:'result',usage:{input_tokens:3},total_cost_usd:Number(cost)};const gen=(async function*(){yield ev;})();gen.cancel=()=>{};return gen;}})};\n`);
             process.env.OPENVIBE_CODES_DIR = path.join(dir, 'codes');
             process.env.FAKE_RUN_OPTS = optsFile;
             const input = { model: 'deepseek-flash', effort: 'low', workspace: dir, ticket: kitchen().tickets[0] };
@@ -275,9 +275,14 @@ function kitchen(over = {}) {
             let r = await executor.runAgent(input, dir);
             assert.strictEqual(r.cost_usd, null, 'no measured cost is unknown, not $0');
             assert.strictEqual(JSON.parse(fs.readFileSync(optsFile, 'utf8')).effort, 'low', 'the requested effort reaches Codes');
-            process.env.FAKE_COST = '0';
+            process.env.FAKE_COST = 'zero';
             r = await executor.runAgent(input, dir);
-            assert.strictEqual(r.cost_usd, 0, 'a measured zero stays zero');
+            assert.strictEqual(r.cost_usd, 0, 'a measured zero (with telemetry) stays zero');
+            for (const bad of ['blank', 'falsey', 'neg', 'zeroquiet']) {
+                process.env.FAKE_COST = bad;
+                r = await executor.runAgent(input, dir);
+                assert.strictEqual(r.cost_usd, null, `cost form ${bad} is unknown, not $0`);
+            }
             process.env.FAKE_COST = '0.25';
             r = await executor.runAgent(input, dir);
             assert.strictEqual(r.cost_usd, 0.25);
@@ -326,6 +331,76 @@ function kitchen(over = {}) {
             assert.strictEqual(report2.gate.ok, true, JSON.stringify(report2.gate));
             assert.deepStrictEqual(report2.gate.verdicts.map((v) => v.model), ['local'], 'only this session\'s model is judged');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    await check('blank, false and negative costs are unknown in the runner; measured zero stays zero', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        for (const bad of ['', false, -1, '0.25']) {
+            const out = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: bad, ms: 1, tokens: 1 }) });
+            assert.strictEqual(out.runs[0].cost_usd, null, `cost ${JSON.stringify(bad)} is unknown`);
+            assert.strictEqual(out.table[0].cost_per_solved, null);
+        }
+        const zero = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        assert.strictEqual(zero.runs[0].cost_usd, 0);
+        assert.strictEqual(zero.table[0].cost_per_solved, 0);
+    });
+
+    await check('the CLI requires an explicit --run and rejects unknown options before any trial', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-opts-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const counter = path.join(dir, 'calls.txt');
+            const stub = path.join(dir, 'counting-stub.js');
+            fs.writeFileSync(stub, `'use strict';const fs=require('fs');fs.appendFileSync(${JSON.stringify(counter)},'x');let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{process.stdout.write(JSON.stringify({passed:true,cost_usd:0,ms:1,tokens:1})+'\\n');});\n`);
+            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+            const runCli = (extra) => spawnSync(process.execPath, [cliScript, '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, ...extra], { encoding: 'utf8', timeout: 60000 });
+            for (const extra of [['--run=false'], ['--run=0'], ['--run=true'], ['--run', '--bogus'], ['--publsh', 'x']]) {
+                const r = runCli(extra);
+                assert.strictEqual(r.status, 1, `${extra.join(' ')}: ${r.stdout} ${r.stderr}`);
+            }
+            assert.ok(!fs.existsSync(counter), 'no trial started for any rejected invocation');
+            const okRun = runCli(['--run']);
+            assert.strictEqual(okRun.status, 0, okRun.stdout + okRun.stderr);
+            assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 6, 'a bare --run runs exactly the six trials');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    await check('a rankings outage still saves the session verdict and report', async () => {
+        const http = require('http');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-rankings-'));
+        let published = 0;
+        const stubServer = http.createServer((req, res) => {
+            const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+            if (req.method === 'POST' && req.url === '/api/v1/benchmarks') return send(201, { benchmark: { id: 'bmk_stub', latest_version: 'v1' } });
+            if (req.method === 'POST' && req.url.startsWith('/api/v1/benchmarks/')) return send(201, { version: { version: 'v1' } });
+            if (req.method === 'POST' && req.url === '/api/v1/runs') { let b = ''; req.on('data', (d) => { b += d; }).on('end', () => { published++; send(201, { run: { id: 'run' + published } }); }); return; }
+            if (req.method === 'GET' && req.url.startsWith('/api/v1/rankings')) return send(503, { detail: 'rankings unavailable' });
+            return send(404, { detail: 'not found ' + req.url });
+        });
+        await new Promise((r) => stubServer.listen(0, '127.0.0.1', r));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const stub = path.join(dir, 'stub-all-pass.js');
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            const reportFile = path.join(dir, 'report.json');
+            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+            const outcome = await new Promise((resolve) => {
+                const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--publish', `http://127.0.0.1:${stubServer.address().port}`, '--token', 'writer', '--out', reportFile, '--gate-min-pass1', '0.5']);
+                let stdout = '', stderr = '';
+                const timer = setTimeout(() => ch.kill('SIGKILL'), 120000);
+                ch.stdout.on('data', (d) => { stdout += d; });
+                ch.stderr.on('data', (d) => { stderr += d; });
+                ch.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
+                ch.on('error', (err) => { clearTimeout(timer); resolve({ status: -1, stdout, stderr: String(err) }); });
+            });
+            assert.strictEqual(outcome.status, 0, outcome.stdout + outcome.stderr);
+            assert.strictEqual(published, 3, 'all three runs published before the outage');
+            const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+            assert.strictEqual(report.gate.ok, true, JSON.stringify(report.gate));
+            assert.match(outcome.stdout, /gate: PASS/);
+        } finally { stubServer.close(); fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
     await check('stop', async () => { await t.close(); });

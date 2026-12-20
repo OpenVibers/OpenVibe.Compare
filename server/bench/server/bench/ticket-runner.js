@@ -70,9 +70,10 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 results.push({
                     task_id: ticket.id,
                     score: out.passed === true ? 100 : 0,
-                    // Missing or invalid cost stays unknown (null), never $0: a measured zero is a number the
-                    // executor reported; anything else under a cost cap must fail the gate, not look free.
-                    cost_usd: Number.isFinite(out.cost_usd) ? out.cost_usd : null,
+                    // Absent, invalid or negative cost stays unknown (null), never $0 and never negative-free:
+                    // a measured zero is a non-negative number the executor reported; anything else under a
+                    // cost cap must fail the gate, not look free.
+                    cost_usd: Number.isFinite(out.cost_usd) && out.cost_usd >= 0 ? out.cost_usd : null,
                     ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
                     tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
                     artifacts: [{ kind: 'check', passed: out.passed === true, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],

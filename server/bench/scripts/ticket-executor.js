@@ -133,12 +133,15 @@ async function runAgent(input, workspace) {
             if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
         }
         const usage = (result && result.usage) || {};
-        // Cost is measured only when the result carries a finite total; a missing result or total is unknown
-        // (null), never $0 — under a cost cap the gate must fail it, while a reported 0 stays a measured zero.
-        const measured = result && result.total_cost_usd != null && Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null;
+        const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
+        // Cost is measured only when the result carries a finite, non-negative numeric total backed by
+        // telemetry: blank/false/negative/missing totals are unknown (null), and a bare $0 with no usage
+        // behind it is the adapter's no-telemetry default, also unknown. A $0 with tokens is a measured zero.
+        const rawCost = result ? result.total_cost_usd : null;
+        const measured = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 && (rawCost > 0 || tokens > 0) ? rawCost : null;
         return {
             cost_usd: measured,
-            tokens: (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0),
+            tokens,
             turns: result ? Number(result.num_turns) || 0 : 0,
             ok: Boolean(result && !result.is_error),
             text: result ? String(result.result || '') : '',

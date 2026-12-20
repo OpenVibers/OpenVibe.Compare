@@ -45,6 +45,21 @@ function parseArgs(argv) {
     return out;
 }
 
+const KNOWN_FLAGS = new Set(['suite', 'models', 'trials', 'effort', 'run', 'publish', 'token', 'benchmark', 'executor', 'workdir', 'log-dir', 'out', 'gate', 'gate-min-pass1', 'gate-min-passk', 'gate-max-cost']);
+
+/**
+ * Reject unknown options and a valued --run before anything is read or spent: --run=false / --run=0 parse to
+ * truthy strings and once started trials nobody asked for, and a misspelled flag (--publsh) silently did
+ * nothing while the run proceeded unguarded. Only a bare --run (boolean true) runs trials.
+ */
+function validateOptions(args) {
+    if (args._ && args._.length) throw new Error(`unexpected argument ${JSON.stringify(args._[0])}: options take --flag forms`);
+    for (const key of Object.keys(args)) {
+        if (key !== '_' && !KNOWN_FLAGS.has(key)) throw new Error(`unknown option --${key} (known: ${[...KNOWN_FLAGS].map((f) => `--${f}`).join(', ')})`);
+    }
+    if (args.run !== undefined && args.run !== true) throw new Error('--run takes no value: pass --run alone to run trials; without it only the plan prints and nothing is spent');
+}
+
 function list(value, fallback) {
     if (value == null || value === true) return fallback;
     return String(value).split(',').map((x) => x.trim()).filter(Boolean);
@@ -146,6 +161,7 @@ function executeWith(command, input, logPath) {
 
 async function main() {
     const args = parseArgs(process.argv.slice(2));
+    validateOptions(args);
     const suitePath = path.resolve(String(args.suite || DEFAULT_SUITE));
     if (!fs.existsSync(suitePath)) throw new Error(`no suite file at ${suitePath}`);
     const suite = JSON.parse(fs.readFileSync(suitePath, 'utf8'));
@@ -196,8 +212,14 @@ async function main() {
     }
     let table = out.table;
     if (base) {
-        const read = await callJson(base, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmark.id + '@' + benchmark.version)}&metric=tickets&effort=${encodeURIComponent(effort)}`, { token });
-        table = read.rankings.entries;
+        try {
+            const read = await callJson(base, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmark.id + '@' + benchmark.version)}&metric=tickets&effort=${encodeURIComponent(effort)}`, { token });
+            table = read.rankings.entries;
+        } catch (err) {
+            // The completed session, its gate verdict and its report must survive a rankings outage: the
+            // readback only widens the printed table, it never judges the gate (which reads out.table).
+            log(`rankings readback unavailable (${err.message}); gate and report use this session's table`);
+        }
     }
     // The gate judges this session's completed trials only (out.table), never the published readback above:
     // historical runs on a reused benchmark, and models this session did not run, must not pass or fail it.
@@ -215,4 +237,4 @@ if (require.main === module) {
     main().catch((err) => { process.stderr.write(`[ticket-suite] ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = { parseArgs, tableLines, gateThresholds, gateLines, ensureBenchmark, executeWith };
+module.exports = { parseArgs, validateOptions, tableLines, gateThresholds, gateLines, ensureBenchmark, executeWith };
