@@ -81,7 +81,8 @@ const kindCache = new Map();
 async function board(ctx, { bootstrap = style.BOOTSTRAP, force = false } = {}) {
     const db = ctx.s.db;
     const votes = await loadVotes(db);
-    const key = votes.length + ':' + (votes.length ? votes[votes.length - 1].id : '') + ':' + num(bootstrap);
+    const sig = (await db.many('SELECT model FROM bench_model_optouts ORDER BY model')).map((r) => r.model).join(',');
+    const key = votes.length + ':' + (votes.length ? votes[votes.length - 1].id : '') + ':' + num(bootstrap) + ':' + sig;
     if (!force && cached && cached.key === key && Date.now() - cached.at < 5 * 60_000) return cached.value;
     const games = gamesOf(votes);
     const fit = style.fitRatings(games, { bootstrap, minGames: MIN_GAMES });
@@ -104,7 +105,8 @@ async function boardForKind(ctx, kindId, { bootstrap = style.BOOTSTRAP, force = 
     const db = ctx.s.db;
     const all = Array.isArray(votes) ? votes : await loadVotes(db);
     const kindVotes = all.filter((v) => String(v.kind_id) === String(kindId));
-    const key = String(kindId) + ':' + kindVotes.length + ':' + (kindVotes.length ? kindVotes[kindVotes.length - 1].id : '') + ':' + num(bootstrap);
+    const sig = (await db.many('SELECT model FROM bench_model_optouts ORDER BY model')).map((r) => r.model).join(',');
+    const key = String(kindId) + ':' + kindVotes.length + ':' + (kindVotes.length ? kindVotes[kindVotes.length - 1].id : '') + ':' + num(bootstrap) + ':' + sig;
     const hit = kindCache.get(String(kindId));
     if (!force && hit && hit.key === key && Date.now() - hit.at < 5 * 60_000) return hit.value;
     const fit = style.fitRatings(gamesOf(kindVotes), { bootstrap, minGames: MIN_GAMES });

@@ -345,7 +345,8 @@ function createApi(ctx) {
             if (!p || p.kind !== 'app' || !p.hasCapability('bench.model.optout')) {
                 return problem(res, 403, 'bench.capability_denied', 'Opting a model out of the boards needs a service token with bench.model.optout.');
             }
-            const out = await bench.setModelOptOut(String(req.params.model || ''), !!(req.body && req.body.opt_out));
+            if (!req.body || typeof req.body.opt_out !== 'boolean') return invalid(res, 'opt_out must be true or false');
+            const out = await bench.setModelOptOut(String(req.params.model || ''), req.body.opt_out);
             return res.json(out);
         } catch (err) { return failed(res, err); }
     });
@@ -449,13 +450,14 @@ function createApi(ctx) {
         if (!['chat', 'code', 'design', 'image', 'speech', 'search', 'computer', 'game'].includes(taskKind)) return invalid(res, 'task_kind must be chat, code, design, image, speech, search, computer or game');
         const category = req.query.category ? String(req.query.category).slice(0, 64) : null;
         const days = [7, 30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 90;
-        const key = `${taskKind}|${category || ''}|${days}`;
+        const optedOut = await bench.modelOptOuts();
+        const key = `${taskKind}|${category || ''}|${days}|${[...optedOut].sort().join(',')}`;
         const hit = factorCache.get(key);
         if (hit && hit.until > Date.now()) { res.set('Cache-Control', 'public, max-age=120'); return res.json(hit.value); }
         const since = new Date(Date.now() - days * 86400000).toISOString();
         const matches = await bench.matchesFor({ taskKind, category, since });
         const { gamesOf, COVARIATES } = require('../rating/match-games');
-        const games = gamesOf(matches);
+        const games = gamesOf(matches).filter((g) => !optedOut.has(g.a) && !optedOut.has(g.b));
         const fit = require('../rating/factors').fitFactors(games, { covariates: COVARIATES, bootstrap: games.length > 20000 ? 60 : 150 });
         const value = { task_kind: taskKind, category, days, matches: matches.length, games: games.length, style_control: true, ...fit };
         factorCache.set(key, { until: Date.now() + 5 * 60_000, value });

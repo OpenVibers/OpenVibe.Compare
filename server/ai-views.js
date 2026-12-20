@@ -730,8 +730,8 @@ function boardPage(data = {}) {
     const registryRows = [...byModel.values()].map((x) => ({ model: x.model, score: median(x.scores), cost: median(x.costs), speed: median(x.times), runs: x.runs, last_run: x.last_run })).sort((a, b) => (b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score) || a.model.localeCompare(b.model));
     const registryTable = registryRows.length ? kit.table({ caption: 'Published runs on this kind', columns: [
         { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Median score', num: true, html: true },
-        { key: 'runs', label: 'Runs', num: true, fmt: 'int' }, { key: 'cost', label: 'Cost/run', num: true, html: true },
-        { key: 'speed', label: 'Speed/run', num: true, html: true }, { key: 'last', label: 'Last run', html: true },
+        { key: 'runs', label: 'Runs', num: true, fmt: 'int' }, ...(registryRows.some((r) => r.cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []),
+        ...(registryRows.some((r) => r.speed != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []), { key: 'last', label: 'Last run', html: true },
     ], rows: registryRows.map((r) => ({ model: modelLink(r.model), score: scoreText(r.score), runs: r.runs, cost: moneyCell(r.cost), speed: benchSpeedCell(r.speed), last: r.last_run ? esc(dayTime(r.last_run)) : '—' })) }) : '';
     let content;
     if (!boardRead) content = kit.empty({ icon: 'trophy', title: 'Bench is unavailable', text: 'This board comes back as soon as Bench answers.' });
@@ -741,14 +741,14 @@ function boardPage(data = {}) {
         const points = paretoRows(boardRead, cost);
         content = paretoChart(points) + (points.length ? kit.table({ caption: 'The numbers', columns: [
             { key: 'm', label: 'Model', primary: true, html: true }, { key: 'q', label: 'Quality', num: true, html: true },
-            { key: 'c', label: 'Cost per solved', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
+            ...(points.some((p) => p.costPerSolved != null) ? [{ key: 'c', label: 'Cost per solved', num: true, html: true }] : []), ...(points.some((p) => p.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
         ], rows: points.map((r) => ({ m: `${modelLink(r.subject)}${r.frontier ? ` ${kit.badge('frontier', 'accent')}` : ''}`, q: benchShare(r.quality), c: usd(r.costPerSolved), speed: benchSpeedCell(r.median_ms) })) }) : '');
     } else if (tab === 'cost') {
         const crows = rowsOf(cost).length ? rowsOf(cost) : rows;
         content = kit.table({ caption: 'Cost per solved task', columns: [
             { key: 'm', label: 'Model', primary: true, html: true }, { key: 'solved', label: 'Solved', num: true, fmt: 'int' },
             { key: 'entries', label: 'Entries', num: true, fmt: 'int' }, { key: 'total', label: 'Total cost', num: true, html: true },
-            { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
+            ...(crows.some((r) => r.cost_per_solved != null) ? [{ key: 'per', label: 'Cost per solved', num: true, html: true }] : []), ...(crows.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
         ], rows: crows.map((r) => ({ m: modelLink(r.subject), solved: r.solved, entries: r.entries, total: usd(r.total_cost_usd), per: usd(r.cost_per_solved), speed: benchSpeedCell(r.median_ms) })) });
     } else {
         const floor = Math.floor((Math.min(...rows.map((r) => value(r.ci_lower) == null ? value(r.elo) == null ? 0 : value(r.elo) : value(r.ci_lower))) - 25) / 50) * 50;
@@ -762,13 +762,13 @@ function boardPage(data = {}) {
             + kit.table({ caption: 'Quality, price and speed side by side', columns: [
                 { key: 'm', label: 'Model', primary: true, html: true }, { key: 'q', label: 'Quality', num: true, html: true },
                 { key: 'games', label: 'Games', num: true, fmt: 'int' }, { key: 'won', label: 'Won', num: true, html: true },
-                { key: 'cost', label: 'Cost/run', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
+                ...(rows.some((r) => r.median_cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []), ...(rows.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
             ], rows: rows.map((r) => ({ m: modelLink(r.subject), q: `<span title="95% interval ${esc(`${r.ci_lower}–${r.ci_upper}`)}">${esc(r.elo == null ? '—' : Math.round(r.elo))}</span>`, games: r.games, won: benchShare(r.win_rate), cost: moneyCell(r.median_cost_usd), speed: benchSpeedCell(r.median_ms) })) });
     }
     const lastRunTable = latestRows.length ? kit.table({
         caption: 'Latest runs of this kind', columns: [
             { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
+            ...(latestRows.some((r) => r.cost_usd != null) ? [{ key: 'cost', label: 'Cost', num: true, html: true }] : []), ...(latestRows.some((r) => r.ms != null) ? [{ key: 'speed', label: 'Time', num: true, html: true }] : []),
             { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
         ],
         rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),
@@ -805,8 +805,8 @@ function benchmarkPage(data = {}) {
         caption: 'Verified results', columns: [
             { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
             { key: 'runs', label: 'Runs', num: true, fmt: 'int' }, { key: 'range', label: 'Best / worst', num: true, html: true },
-            { key: 'cost', label: 'Cost/run', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
-            { key: 'solved', label: 'Cost per solved', num: true, html: true }, { key: 'last', label: 'Last run', html: true },
+            ...(entries.some((e) => e.cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []), ...(entries.some((e) => e.ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
+            ...(entries.some((e) => e.cost_per_solved != null) ? [{ key: 'solved', label: 'Cost per solved', num: true, html: true }] : []), { key: 'last', label: 'Last run', html: true },
         ],
         rows: entries.map((e) => ({
             model: modelLink(e.model), score: scoreCell(e.score), runs: e.runs,
@@ -817,7 +817,7 @@ function benchmarkPage(data = {}) {
     const latestTable = latestRows.length ? kit.table({
         caption: 'Latest runs', columns: [
             { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
+            ...(latestRows.some((r) => r.cost_usd != null) ? [{ key: 'cost', label: 'Cost', num: true, html: true }] : []), ...(latestRows.some((r) => r.ms != null) ? [{ key: 'speed', label: 'Time', num: true, html: true }] : []),
             { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
         ],
         rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),

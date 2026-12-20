@@ -890,6 +890,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
 
         const params = [ref.id, wanted];
         let sql = `SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
+        // Opted-out models (item 73) never appear in a ranking, whatever they ran.
+        sql += " AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)";
         if (!includeSubmitted) sql += " AND provenance = 'verified'";
         // Each filter takes the next placeholder: `since` alone is $3, not $4.
         if (harness) { params.push(String(harness)); sql += ` AND harness->>'name' = $${params.length}`; }
@@ -1259,6 +1261,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (verifiedOnly) where.push("provenance = 'verified'");
         // A listing across benchmarks (a model's page) shows the public benchmarks' runs only.
         if (publicOnly) where.push("benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')");
+        where.push("NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)");
         params.push(Math.min(100, Math.max(1, Number(limit) || 20)));
         const limitAt = params.length;
         params.push(Math.max(0, Number(offset) || 0));
@@ -1273,10 +1276,13 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
      * the spread between its best and worst run. The model page reads this.
      */
     async function modelSummary(model) {
+        const name = String(model || '');
+        const optedOut = new Set((await db.many('SELECT model FROM bench_model_optouts')).map((r) => r.model));
+        if (optedOut.has(name)) return { model: name, runs: 0, benchmarks: [] };
         const rows = await db.many(
             "SELECT benchmark_id, score, cost_usd, ms FROM bench_runs WHERE model = $1 AND provenance = 'verified'"
             + " AND benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')",
-            [String(model || '')]);
+            [name]);
         const byBenchmark = new Map();
         for (const row of rows) {
             if (!byBenchmark.has(row.benchmark_id)) byBenchmark.set(row.benchmark_id, []);
@@ -1305,7 +1311,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
             });
         }
         out.sort((a, b) => b.runs - a.runs || a.title.localeCompare(b.title));
-        return { model: String(model || ''), runs: rows.length, benchmarks: out };
+        return { model: name, runs: rows.length, benchmarks: out };
     }
 
     /**

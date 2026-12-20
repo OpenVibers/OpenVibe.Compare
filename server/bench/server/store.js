@@ -783,6 +783,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              JOIN bench_benchmarks b ON b.id = r.benchmark_id
              WHERE b.kind = $1 AND b.visibility = 'public' AND r.provenance = 'verified'
                AND r.score IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)
              ORDER BY b.created_at, b.id, r.model, r.created_at, r.id`,
             [kindId],
         );
@@ -847,6 +848,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              JOIN bench_benchmarks b ON b.id = r.benchmark_id
              WHERE b.kind = $1 AND b.visibility = 'public' AND r.provenance = 'verified'
                AND t.score IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)
              ORDER BY r.model, t.created_at, t.id`,
             [kindId],
         );
@@ -934,13 +936,14 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         if (!kind || isPrivateKind(kind.id)) return null;
         const adultKind = Boolean(kind.schema && kind.schema.adult === true);
         const wanted = type || (adultKind ? 'willing' : 'elo');
+        const optedOut = await modelOptOuts();
         if (wanted === 'willing') {
             if (!adultKind) return null;
             const data = await willingReader.read();
             return {
                 kind_id: kindId, category: CATEGORY_DEFAULT, period, type: 'willing', adult: true,
                 prompt_set: data.prompt_set, prompts: data.prompts, measured_on: data.measured_on,
-                rows: data.rows, abliteration: data.abliteration,
+                rows: (data.rows || []).filter((r) => !optedOut.has(r.subject)), abliteration: data.abliteration,
                 unavailable: data.unavailable, error: data.error, note: data.note,
                 voters: await voterCounts(kindId),
             };
@@ -950,7 +953,6 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const cost = await costStats(kindId);
         const pass = await passRate(kindId);
         const eloRows = await boardElo(kindId, cat);
-        const optedOut = await modelOptOuts();
 
         let rows;
         if (wanted === 'elo') {
@@ -1255,7 +1257,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              ORDER BY at DESC LIMIT $4`,
             [String(taskKind), category, since, Math.max(1, Math.min(200000, Number(limit) || 50000))],
         );
-        return rows.map((r) => r.body);
+        const optedOut = await modelOptOuts();
+        return rows.map((r) => r.body).filter((m) => !(m.slots || []).some((slot) => optedOut.has(slot.entrant)));
     }
 
     return {

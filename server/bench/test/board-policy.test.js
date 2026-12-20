@@ -39,5 +39,34 @@ const results = require('../server/views/results');
         assert.ok(!page.includes('>Cost / run<') && !page.includes('>Time<'), 'model page hides all-empty cost/time columns');
     });
 
+    await check('registry modelSummary is empty for an opted-out model (review #258)', async () => {
+        const { createRegistry } = require('../server/bench/registry');
+        const calls = [];
+        const db = {
+            many: async (sql) => { calls.push(String(sql)); return String(sql).includes('bench_model_optouts') ? [{ model: 'beta' }] : []; },
+            exec: async () => {},
+        };
+        const s = { db, now: () => Date.now(), iso: () => new Date().toISOString(), newId: (p) => `${p}_1`, tx: async (fn) => fn(s) };
+        const registry = createRegistry(s, { log: { warn() {}, error() {} } });
+        assert.deepStrictEqual(await registry.modelSummary('beta'), { model: 'beta', runs: 0, benchmarks: [] });
+        assert.ok(!calls.some((sql) => sql.includes('FROM bench_runs')), 'no runs are read for an opted-out model');
+        assert.deepStrictEqual(await registry.modelSummary('alpha'), { model: 'alpha', runs: 0, benchmarks: [] });
+    });
+
+    await check('ai-views suppress wholly empty cost/speed columns (review #258)', async () => {
+        const views = require('../../ai-views');
+        const entry = (cost) => ({ model: 'a', score: 1, runs: 1, max_score: 1, min_score: 1, cost_usd: cost, ms: cost, cost_per_solved: cost, last_run: '2026-01-01T00:00:00Z' });
+        const run = (cost) => ({ model: 'a', score: 1, cost_usd: cost, ms: cost, created_at: '2026-01-01T00:00:00Z', provenance: 'verified' });
+        const data = (cost) => ({
+            benchmark: { data: { benchmark: { id: 'b1', title: 'B One' }, definition: { tasks: [] }, version: { version: 1 } } },
+            rankings: { data: { rankings: { entries: [entry(cost)] } } },
+            runs: { data: { runs: [run(cost)] } },
+        });
+        const bare = String(views.benchmarkPage(data(null)));
+        assert.ok(!bare.includes('Cost/run') && !bare.includes('Speed/run') && !bare.includes('Cost per solved'), 'all-empty cost/speed columns are suppressed');
+        const priced = String(views.benchmarkPage(data(0.5)));
+        assert.ok(priced.includes('Cost/run'), 'a cost value earns the column back');
+    });
+
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

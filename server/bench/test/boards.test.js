@@ -227,6 +227,16 @@ const { boot, check, done } = require('./helpers/boot');
 
     await check('a model opted out of the boards disappears from elo and cost boards (item 73)', async () => {
         const optSvc = t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] });
+        for (const [id, other] of [['mtch_a', 'beta-2'], ['mtch_b', 'gamma-9']]) {
+            await t.store.db.exec(
+                `INSERT INTO bench_matches (id, source, task_kind, category, prompt_hash, recorded_by, body, at, created_at, updated_at)
+                 VALUES ($1, 'test', 'chat', NULL, 'h', 'tester', $2::jsonb, now(), now(), now())`,
+                [id, JSON.stringify({ slots: [{ slot: 'a', entrant: 'alpha-1', receipts: { length_chars: 10 } }, { slot: 'b', entrant: other, receipts: { length_chars: 10 } }], judgements: [{ winner: 'a' }] })]);
+        }
+        const factorsBefore = await t.get('/api/v1/factors?task_kind=chat');
+        assert.strictEqual(factorsBefore.json().games, 2, 'both seeded matches count before the opt-out');
+        const badBody = await t.get('/api/v1/models/beta-2/opt-out', { bearer: t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] }), json: {} });
+        assert.strictEqual(badBody.status, 400, badBody.text);
         const denied = await t.get('/api/v1/models/beta-2/opt-out', { as: alice, json: { opt_out: true } });
         assert.strictEqual(denied.status, 403, denied.text);
         const on = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: true } });
@@ -240,6 +250,8 @@ const { boot, check, done } = require('./helpers/boot');
         assert.deepStrictEqual(summary.json().ratings, [], 'no ratings are listed for an opted-out model');
         const votes = await require('../server/rating/board').loadVotes(t.ctx.s.db);
         assert.ok(!votes.some((v) => v.a.model === 'beta-2' || v.b.model === 'beta-2'), 'bootstrap votes touching the model are dropped');
+        const factorsAfter = await t.get('/api/v1/factors?task_kind=chat');
+        assert.strictEqual(factorsAfter.json().games, 1, 'the opted-out match game is dropped and the factor cache busts');
         const off = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: false } });
         assert.strictEqual(off.status, 200, off.text);
         const back = await t.get('/api/v1/boards/design.page?type=elo');
