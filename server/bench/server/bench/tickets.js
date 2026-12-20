@@ -309,7 +309,56 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
     return { metric: 'tickets', entries };
 }
 
+/**
+ * The quality gate over a scoreRuns table (AL8: required before a ladder, role default or harness part changes).
+ * The bar is the caller's, never invented here: at least one of min_pass_at_1, min_pass_at_k (each 0-1) or
+ * max_cost_per_solved (USD, >= 0) must be set, and every row must meet every set threshold. A row on fewer than
+ * TRIAL_MIN trials, or with a metric a set threshold needs unmeasured, is `insufficient` — never a pass, however
+ * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free.
+ */
+function evaluateGate(entries, thresholds = {}) {
+    const read = (key, lo, hi) => {
+        const v = thresholds[key];
+        if (v == null) return null;
+        if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`gate threshold ${key} must be a number ${lo}-${hi}`);
+        return v;
+    };
+    const minPass1 = read('min_pass_at_1', 0, 1);
+    const minPassK = read('min_pass_at_k', 0, 1);
+    const maxCost = read('max_cost_per_solved', 0, Infinity);
+    if (minPass1 == null && minPassK == null && maxCost == null) throw new Error('gate needs at least one threshold (min_pass_at_1, min_pass_at_k or max_cost_per_solved)');
+    const verdicts = (Array.isArray(entries) ? entries : []).map((e) => {
+        const reasons = [];
+        const insufficient = e.insufficient_trials === true || !(e.k >= TRIAL_MIN) || e.pass_at_1 == null || (minPassK != null && e.pass_at_k == null);
+        if (insufficient) {
+            reasons.push(`insufficient trials (k=${e.k == null ? '?' : e.k}, need at least ${TRIAL_MIN})`);
+            if (e.pass_at_1 == null) reasons.push('pass@1 unmeasured');
+            if (minPassK != null && e.pass_at_k == null) reasons.push('pass^k unmeasured');
+        } else {
+            if (minPass1 != null && e.pass_at_1 < minPass1) reasons.push(`pass@1 ${e.pass_at_1} below ${minPass1}`);
+            if (minPassK != null && e.pass_at_k < minPassK) reasons.push(`pass^k ${e.pass_at_k} below ${minPassK}`);
+            if (maxCost != null) {
+                if (e.cost_per_solved == null) reasons.push(`cost per solved unmeasured (limit $${maxCost})`);
+                else if (e.cost_per_solved > maxCost) reasons.push(`cost per solved $${e.cost_per_solved} above $${maxCost}`);
+            }
+        }
+        return {
+            model: e.model, effort: e.effort || null, k: e.k == null ? null : e.k,
+            pass_at_1: e.pass_at_1 == null ? null : e.pass_at_1,
+            pass_at_k: e.pass_at_k == null ? null : e.pass_at_k,
+            cost_per_solved: e.cost_per_solved == null ? null : e.cost_per_solved,
+            verdict: insufficient ? 'insufficient' : reasons.length ? 'fail' : 'pass',
+            reasons,
+        };
+    });
+    return {
+        ok: verdicts.length > 0 && verdicts.every((v) => v.verdict === 'pass'),
+        thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost },
+        verdicts,
+    };
+}
+
 module.exports = {
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate,
 };

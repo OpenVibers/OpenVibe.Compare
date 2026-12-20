@@ -11,7 +11,10 @@
  *     --models deepseek-flash --effort high \
  *     --publish https://bench.openvibe.services --token "$BENCH_SERVICE_TOKEN"
  *
- * There is no timer and no schedule: a suite runs when a person runs this command.
+ * There is no timer and no schedule: a suite runs when a person runs this command. Add `--gate-min-pass1`,
+ * `--gate-min-passk` and/or `--gate-max-cost` (USD per solved ticket) to judge the run's table against that bar:
+ * verdicts print per model and effort, land in the `--out` report as `gate`, and a failed or insufficient gate
+ * exits non-zero — the required evidence before a ladder, role default or harness part changes.
  *
  * The executor is a command that takes one JSON trial on stdin and answers one JSON result line (the default is
  * scripts/ticket-executor.js). `--benchmark bmk_…` reuses a frozen suite instead of creating a new one; a new run
@@ -43,6 +46,31 @@ function parseArgs(argv) {
 function list(value, fallback) {
     if (value == null || value === true) return fallback;
     return String(value).split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+/**
+ * The caller's gate bar from --gate-min-pass1 / --gate-min-passk / --gate-max-cost, or null when no gate flag is
+ * present. Bad numbers throw here, before a single trial is spent; evaluateGate re-validates the ranges.
+ */
+function gateThresholds(args) {
+    const keys = [['gate-min-pass1', 'min_pass_at_1'], ['gate-min-passk', 'min_pass_at_k'], ['gate-max-cost', 'max_cost_per_solved']];
+    if (args.gate == null && keys.every(([flag]) => args[flag] == null)) return null;
+    const out = {};
+    for (const [flag, key] of keys) {
+        if (args[flag] == null) continue;
+        const value = Number(args[flag]);
+        if (!Number.isFinite(value)) throw new Error(`--${flag} needs a number, got ${JSON.stringify(args[flag])}`);
+        out[key] = value;
+    }
+    if (!Object.keys(out).length) throw new Error('--gate needs at least one of --gate-min-pass1, --gate-min-passk or --gate-max-cost');
+    return out;
+}
+
+/** One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. */
+function gateLines(verdict) {
+    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}`);
+    lines.push(`gate: ${verdict.ok ? 'PASS' : 'FAIL'}`);
+    return lines;
 }
 
 /** A stable line the report quotes: pass@1, pass^k and cost per solved for each model and effort. */
@@ -118,6 +146,8 @@ async function main() {
     const models = list(args.models, suite.models || tickets.DEFAULT_MODELS);
     const trials = args.trials == null ? suite.trials : Number(args.trials);
     const effort = args.effort == null ? 'high' : String(args.effort);
+    const gate = gateThresholds(args);   // parsed (and range-checked by evaluateGate's contract) before any spend
+    if (gate) tickets.evaluateGate([], gate);
     const plan = runner.plan(suite, { models, trials, effort });
 
     process.stdout.write(`suite ${suite.suite}: ${plan.tickets.length} tickets × ${plan.models.join(', ')} × ${plan.trials} trials = ${plan.calls} calls, effort ${plan.effort}\n`);
@@ -161,13 +191,18 @@ async function main() {
         const read = await callJson(base, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmark.id + '@' + benchmark.version)}&metric=tickets&effort=${encodeURIComponent(effort)}`, { token });
         table = read.rankings.entries;
     }
-    const report = { suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials, runs: published, table };
+    const verdict = gate ? tickets.evaluateGate(table, gate) : null;
+    const report = { suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials, runs: published, table, ...(verdict ? { gate: verdict } : {}) };
     if (args.out) fs.writeFileSync(path.resolve(String(args.out)), JSON.stringify(report, null, 2));
     for (const line of tableLines(table)) process.stdout.write(line + '\n');
+    if (verdict) {
+        for (const line of gateLines(verdict)) process.stdout.write(line + '\n');
+        if (!verdict.ok) process.exitCode = 1;
+    }
 }
 
 if (require.main === module) {
     main().catch((err) => { process.stderr.write(`[ticket-suite] ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = { parseArgs, tableLines, ensureBenchmark, executeWith };
+module.exports = { parseArgs, tableLines, gateThresholds, gateLines, ensureBenchmark, executeWith };

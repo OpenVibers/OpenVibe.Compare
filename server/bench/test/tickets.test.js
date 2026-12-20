@@ -7,7 +7,9 @@
  */
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { boot, check, done } = require('./helpers/boot');
 const tickets = require('../server/bench/tickets');
 const runner = require('../server/bench/ticket-runner');
@@ -199,6 +201,44 @@ function kitchen(over = {}) {
         assert.strictEqual(other.json().rankings.entries[0].insufficient_trials, true, 'one trial is not a gate result');
         const wrong = await t.get(`/api/v1/rankings?benchmark=${encodeURIComponent(benchmark)}&metric=sideways`, { bearer: writer });
         assert.strictEqual(wrong.status, 400, wrong.text);
+    });
+
+    await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
+        const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
+        const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };
+        const pass = tickets.evaluateGate([row()], th);
+        assert.strictEqual(pass.ok, true);
+        assert.strictEqual(pass.verdicts[0].verdict, 'pass');
+        assert.strictEqual(tickets.evaluateGate([row({ pass_at_k: 0.2 })], th).verdicts[0].verdict, 'fail');
+        assert.strictEqual(tickets.evaluateGate([row({ pass_at_1: 0.2 })], th).ok, false);
+        const ins = tickets.evaluateGate([row({ k: 1, insufficient_trials: true, pass_at_1: 1, pass_at_k: 1 })], th);
+        assert.strictEqual(ins.verdicts[0].verdict, 'insufficient', 'a high score on too few trials is still not a gate result');
+        assert.strictEqual(ins.ok, false);
+        assert.strictEqual(tickets.evaluateGate([row({ cost_per_solved: null })], th).verdicts[0].verdict, 'fail', 'unmeasured cost is not free');
+        assert.strictEqual(tickets.evaluateGate([row({ cost_per_solved: 99 })], { min_pass_at_1: 0.5 }).ok, true, 'no cost limit set, cost does not gate');
+        assert.strictEqual(tickets.evaluateGate([], th).ok, false, 'no rows, no gate pass');
+        assert.throws(() => tickets.evaluateGate([row()], {}), /at least one/, 'a gate with no bar is not a gate');
+        assert.throws(() => tickets.evaluateGate([row()], { min_pass_at_1: 2 }), /min_pass_at_1/);
+    });
+
+    await check('the CLI gate passes a stub run that meets the bar and fails one that does not', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const stub = path.join(dir, 'stub-executor.js');
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{const t=JSON.parse(b);process.stdout.write(JSON.stringify({passed:t.ticket.id!=='beta'||t.trial<3,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            // alpha passes every trial, beta two of three: pass@1 5/6, pass^3 1/2, cost per solved $0.003.
+            const run = (extra) => spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'ticket-suite.js'), '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--out', path.join(dir, 'report.json'), ...extra], { encoding: 'utf8', timeout: 120000 });
+            const okRun = run(['--gate-min-pass1', '0.5', '--gate-min-passk', '0.4', '--gate-max-cost', '0.01']);
+            assert.strictEqual(okRun.status, 0, okRun.stdout + okRun.stderr);
+            const report = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+            assert.strictEqual(report.gate.ok, true, JSON.stringify(report.gate));
+            assert.strictEqual(report.gate.verdicts[0].verdict, 'pass');
+            const badRun = run(['--gate-min-pass1', '0.9']);
+            assert.strictEqual(badRun.status, 1, badRun.stdout + badRun.stderr);
+            assert.match(badRun.stdout, /gate:/);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
     await check('stop', async () => { await t.close(); });
