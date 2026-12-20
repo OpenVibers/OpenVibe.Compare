@@ -926,10 +926,10 @@ function changesPage(data = {}) {
         delta: `<span class="ai-cell"><b>${x.delta > 0 ? '+' : ''}${esc(String(x.delta))}</b></span>`,
     });
     const sections = !d ? '' : [
-        table(d.totals && d.totals.prevCovered ? 'New this month' : 'Active this month, nothing last month in this read', [
+        table('Active this month, nothing last month in this read', [
             { key: 'model', label: 'Model', html: true }, { key: 'first', label: 'First run in the read', html: true }, { key: 'this', label: 'Runs this month', html: true },
         ], d.newModels.map((x) => ({ model: modelLink(x.model), first: `<span class="ai-cell">${esc(dayOf(x.firstThis != null ? new Date(x.firstThis).toISOString() : null))}</span>`, this: `<span class="ai-cell">${esc(String(x.this))}</span>` })),
-            'No model first appears this month in the runs read.'),
+            'No model is active this month without a run last month in this read. (First-ever cannot be told from returning in a two-month read.)'),
         table('Running more', countCols, d.gainers.map(countRow), 'No model ran more this month than last.'),
         table('Running less', countCols, d.quieter.map(countRow), 'No model ran less this month than last.'),
         table('Most active this month', countCols, d.mostActive.map(countRow), 'No public runs this month in the runs read.'),

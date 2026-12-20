@@ -98,6 +98,19 @@ const clock = () => CLOCK;
         }
     });
 
+    await check('a ballot already issued for a daily round can neither be read nor voted (FIX round 2)', async () => {
+        const daily = await t.ctx.s.db.maybe("SELECT round_id, kind_id FROM bench_daily_rounds WHERE day = '2026-11-01' AND round_id IS NOT NULL ORDER BY kind_id LIMIT 1");
+        const entries = await t.ctx.s.db.many('SELECT id FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 2', [daily.round_id]);
+        assert.strictEqual(entries.length, 2);
+        const battleId = 'bbs_01J8Z3Q4R5S6T7V8W9X0Y1Z2A9';
+        await t.ctx.s.db.exec(
+            'INSERT INTO bench_battle_seen (id, subject, pair_key, round_id, kind_id, a_entry, b_entry, net_hash, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)',
+            [battleId, 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B2', [entries[0].id, entries[1].id].sort().join('|'), daily.round_id, daily.kind_id, entries[0].id, entries[1].id, null, new Date(CLOCK).toISOString()]);
+        assert.strictEqual(await t.ctx.battles.battleOf(battleId, 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B2'), null, 'the issued daily ballot reads as gone');
+        const vote = await t.ctx.battles.recordVote({ subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2B2', battleId, outcome: 'A' });
+        assert.deepStrictEqual([vote.ok, vote.status], [false, 404], 'and cannot be voted: ' + JSON.stringify(vote));
+    });
+
     await check('a day with no rounds says not_run per kind, prompts still curated', async () => {
         const r = await t.get('/api/v1/daily?date=2026-11-02');
         assert.strictEqual(r.status, 200, r.text);
@@ -112,7 +125,7 @@ const clock = () => CLOCK;
     });
 
     await check('a bad date is a 400 problem, never a guessed day', async () => {
-        for (const q of ['date=2026-13-01', 'date=garbage', 'date=2026-02-30', '']) {
+        for (const q of ['date=2026-13-01', 'date=garbage', 'date=2026-02-30', '', 'date=2026-11-01junk', 'date=2026-11-01T00:00:00Z', 'date=2026-11-01%20']) {
             const r = await t.get('/api/v1/daily' + (q ? '?' + q : ''));
             assert.strictEqual(r.status, 400, q + ': ' + r.text);
             assert.strictEqual(r.json().code, 'bench.daily_bad_date', q);

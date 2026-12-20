@@ -219,11 +219,13 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     const byModel = new Map();
     const byBenchmark = new Map();
     let thisCount = 0, prevCount = 0;
+    let malformedRows = 0;
     let readFrom = null;
     for (const run of runs) {
-        const at = Date.parse(run && run.created_at);
-        if (Number.isFinite(at)) readFrom = readFrom == null ? at : Math.min(readFrom, at);
-        if (!Number.isFinite(at) || at < prevStart || at >= nextStart) continue;
+        const at = run && typeof run === 'object' ? Date.parse(run.created_at) : NaN;
+        if (!Number.isFinite(at)) { malformedRows += 1; continue; }
+        readFrom = readFrom == null ? at : Math.min(readFrom, at);
+        if (at < prevStart || at >= nextStart) continue;
         const cur = at >= start;
         if (cur) thisCount += 1; else prevCount += 1;
         const model = String((run && run.model) || '');
@@ -252,7 +254,7 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     const benchmarks = [...byBenchmark.values()].sort((a, b) => b.this - a.this || a.benchmark.localeCompare(b.benchmark));
     return {
         month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1),
-        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated), prevCovered },
+        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated), prevCovered, malformedRows },
         readFrom: readFrom == null ? null : new Date(readFrom).toISOString(),
         newModels, gainers, quieter, mostActive,
         newBenchmarks: benchmarks.filter((b) => b.this > 0 && b.prev === 0),
@@ -448,8 +450,13 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         let truncated = false;
         let malformed = false;
         let firstRead = true;
-        for (let offset = 0; offset < 500; offset += 100) {
-            const read = await benchClient.runs({ limit: 100, offset });
+        // Cursor paging, not offsets (FIX round 2): each next page asks for runs strictly older than the
+        // last row of the page before, so inserts between pages cannot shift a run across a boundary and
+        // silently skip it. Dedupe remains as a guard for cached/overlapping pages.
+        let before = null;
+        let fetched = 0;
+        for (; fetched < 500;) {
+            const read = await benchClient.runs(before ? { limit: 100, before } : { limit: 100 });
             if (!read) {
                 if (firstRead) return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack: Boolean(query.month) && !normaliseMonth(query.month), digest: null, unavailable: true, stale: null };
                 truncated = true;
@@ -478,10 +485,19 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
                 }
                 runs.push(run);
             }
-            const oldest = page.length ? Date.parse(page[page.length - 1].created_at) : NaN;
+            fetched += page.length;
+            let oldest = NaN;
+            let oldestRow = null;
+            for (let i = page.length - 1; i >= 0; i--) {
+                const row = page[i];
+                const at = row && typeof row === 'object' ? Date.parse(row.created_at) : NaN;
+                if (Number.isFinite(at)) { oldest = at; oldestRow = row; break; }
+            }
             if (page.length < 100) break;
             if (Number.isFinite(oldest) && oldest < prevStart) break;
-            if (offset === 400) truncated = Number.isFinite(oldest) && oldest >= prevStart;
+            if (fetched >= 500) truncated = Number.isFinite(oldest) && oldest >= prevStart;
+            if (!oldestRow || oldestRow.id == null) { truncated = true; break; }
+            before = { ts: oldestRow.created_at, id: String(oldestRow.id) };
         }
         const fellBack = Boolean(query.month) && !normaliseMonth(query.month);
         return {

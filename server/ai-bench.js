@@ -164,7 +164,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(results, `rankings:${benchmarkId}:${metric}`, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmarkId)}&metric=${metric}`, `bench rankings (${benchmarkId}, ${metric})`, 500);
     }
 
-    async function runs({ benchmark = null, model = null, kind = null, limit = 20, offset = 0 } = {}) {
+    async function runs({ benchmark = null, model = null, kind = null, limit = 20, offset = 0, before = null } = {}) {
         if (benchmark != null && !isBenchmarkId(benchmark)) return null;
         if (model != null && !isModelName(model)) return null;
         if (kind != null && !isKindId(kind)) return null;
@@ -175,6 +175,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         params.set('limit', String(normaliseLimit(limit)));
         const off = Math.max(0, Math.floor(Number(offset) || 0));
         if (off) params.set('offset', String(off));
+        if (before && before.ts != null && before.id != null) { params.set('before_ts', String(before.ts)); params.set('before_id', String(before.id)); }
         const query = params.toString();
         return read(results, `runs:${query}`, `/api/v1/runs?${query}`, `bench runs (${query})`, 500);
     }

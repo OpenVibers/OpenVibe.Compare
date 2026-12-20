@@ -27,10 +27,11 @@ const day = {
 };
 
 function fakeBench({ dailyRead, runPages = [] } = {}) {
+    let calls = 0;
     return {
         daily: async (date) => { assert.strictEqual(date.slice(0, 4), '2026'); return dailyRead; },
-        runs: async ({ limit, offset }) => {
-            const page = runPages[offset / 100];
+        runs: async () => {
+            const page = runPages[calls++];
             if (!page) return null;
             return { data: { runs: page }, at: '2026-11-15T11:00:00.000Z', stale: false };
         },
@@ -38,7 +39,8 @@ function fakeBench({ dailyRead, runPages = [] } = {}) {
     };
 }
 
-const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created_at, score: 1, provenance: 'verified' });
+let runSeq = 0;
+const run = (model, benchmark_id, created_at) => ({ id: `run_${++runSeq}`, model, benchmark_id, created_at, score: 1, provenance: 'verified' });
 
 (async () => {
     // ── normalisers ──
@@ -100,7 +102,7 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
         run('future', 'bench.a', '2026-12-01T00:00:00.000Z'),     // after this month: ignored
     ];
     const digest = buildChanges({ runs, month: '2026-11', truncated: false });
-    assert.deepStrictEqual(digest.totals, { this: 6, prev: 5, read: 13, truncated: false, prevCovered: true });
+    assert.deepStrictEqual(digest.totals, { this: 6, prev: 5, read: 13, truncated: false, prevCovered: true, malformedRows: 0 });
     assert.strictEqual(digest.readFrom, '2026-09-30T00:00:00.000Z');
     assert.deepStrictEqual(digest.newModels.map((m) => m.model), ['new-one']);
     assert.strictEqual(digest.gainers[0].model, 'riser');
@@ -113,7 +115,8 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
 
     html = views.changesPage({ month: '2026-11', prevMonth: '2026-10', nextMonth: '2026-12', digest, fellBack: false, stale: null, unavailable: false });
     assert.match(html, /What changed in November 2026/);
-    assert.match(html, /New this month/);
+    assert.match(html, /Active this month, nothing last month in this read/);
+    assert.ok(!html.includes('New this month'), 'a two-month read never labels a returning model new');
     assert.match(html, /new-one/);
     assert.match(html, /6 public runs in November 2026 against 5 in October 2026/);
 
@@ -151,7 +154,7 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
     // FIX Compare#252 regressions: overlapping pages do not double-count; a malformed page is not zero.
     const runId = (id, model, at) => ({ id, model, benchmark_id: 'bench.a', created_at: at });
     const overlap = createAi({
-        bench: { runs: async ({ offset }) => ({ data: { runs: offset === 0
+        bench: { runs: async ({ before }) => ({ data: { runs: before == null
             ? Array.from({ length: 100 }, (_, i) => runId(`r${i}`, 'm', '2026-11-10T00:00:00.000Z'))
             : [runId('r99', 'm', '2026-11-10T00:00:00.000Z'), runId('r100', 'm', '2026-10-05T00:00:00.000Z')] }, at: '2026-11-15T11:00:00.000Z', stale: false }),
             daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
@@ -170,7 +173,7 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
     assert.strictEqual(mf.digest, null);
 
     const malformedSecond = createAi({
-        bench: { runs: async ({ offset }) => offset === 0
+        bench: { runs: async ({ before }) => before == null
             ? { data: { runs: pageOf(100, '2026-11-10T00:00:00.000Z') }, at: '2026-11-15T11:00:00.000Z', stale: false }
             : { data: { nope: true }, at: '2026-11-15T11:00:00.000Z', stale: false },
             daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
@@ -187,6 +190,25 @@ const run = (model, benchmark_id, created_at) => ({ model, benchmark_id, created
     assert.ok(!html.includes('href="/ai/models/bench.'), 'benchmarks never link to model pages');
     assert.match(html, /href="\/ai\/bench\.a"/, 'benchmark links open the benchmark page');
 
+
+    // FIX round 2: malformed rows are counted and skipped, never zeroed or fatal; a null tail row
+    // in a page does not crash the paging loop.
+    const mixed = buildChanges({ runs: [null, 'junk', { created_at: 'not-a-date' }, { model: 'no-date' }, run('ok', 'bench.a', '2026-11-05T00:00:00.000Z')], month: '2026-11', truncated: false });
+    assert.strictEqual(mixed.totals.malformedRows, 4);
+    assert.strictEqual(mixed.totals.this, 1);
+
+    const nullTail = createAi({
+        bench: { runs: async ({ before }) => before == null
+            ? { data: { runs: [...pageOf(99, '2026-11-10T00:00:00.000Z'), null] }, at: '2026-11-15T11:00:00.000Z', stale: false }
+            : { data: { runs: [run('old', 'bench.a', '2026-10-05T00:00:00.000Z')] }, at: '2026-11-15T11:00:00.000Z', stale: false },
+            daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    const nt = await nullTail.changes({ month: '2026-11' });
+    assert.strictEqual(nt.unavailable, false, 'a null row in a page is skipped, not fatal');
+    assert.strictEqual(nt.digest.totals.malformedRows, 1);
+    assert.strictEqual(nt.digest.totals.this, 99);
+    assert.strictEqual(nt.digest.totals.prev, 1, 'cursor paging reached the older page past the null');
 
     // Bench never read: unavailable, not an empty digest.
     const downAi = createAi({ bench: fakeBench({ runPages: [] }), now: NOW, log: { warn() {} } });
