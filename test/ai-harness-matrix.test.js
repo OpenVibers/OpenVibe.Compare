@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { createApp } = require('../server/app');
 const { createAi } = require('../server/ai-data');
+const { build } = require('../server/data');
 const { gapParts } = require('../public/ai-factors');
 
 const at = '2026-11-13T00:00:00.000Z';
@@ -47,33 +48,57 @@ const emptyFit = { task_kind: 'code', category: null, days: 90, matches: 0, game
 
 const json = (body) => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(body), json: async () => body });
 
-function stub({ down = false, empty = false } = {}) {
+function stub({ down = false, empty = false } = {}, seen = []) {
+    const bench = new URL(process.env.OV_BENCH_INTERNAL_URL || 'https://openvibe.compare').origin;
+    const ai = new URL(process.env.OV_AI_INTERNAL_URL || 'https://api.openvibe.exchange').origin;
     return async (url) => {
         const u = new URL(url);
         const p = u.pathname;
-        if (p === '/api/v1/factors') {
-            if (down) throw Error('offline');
+        let reply;
+        if (u.origin === bench && p === '/api/v1/factors') {
             const days = Number(u.searchParams.get('days')) || 90;
             const task_kind = u.searchParams.get('task_kind') || 'code';
-            return json(empty ? { ...emptyFit, task_kind, days } : { ...fit, task_kind, days });
+            reply = empty ? { ...emptyFit, task_kind, days } : { ...fit, task_kind, days };
+        } else if (u.origin === bench && p === '/api/v1/kinds') reply = { count: KINDS.length, kinds: KINDS };
+        else if (u.origin === bench && p.startsWith('/api/v1/ratings/') && p.split('/').length === 5) reply = { board: { kind_id: p.split('/').at(-1), rows: [] } };
+        else if (u.origin === bench && p.startsWith('/api/v1/boards/') && p.split('/').length === 5) reply = { board: { kind_id: p.split('/').at(-1), type: 'elo', rows: [] } };
+        else if (u.origin === ai && p === '/api/v1/exchange/catalog') reply = catalogue;
+        else if (u.origin === ai && p === '/api/v1/exchange/market') reply = market;
+        else if (u.origin === 'https://openvibe.report' && p === '/api/v1/ai/performance') reply = perf;
+        // Classify first: the outage must not disguise a missing fixture as an expected failure.
+        if (reply === undefined) {
+            seen.push(u.origin + p);
+            throw new Error('unexpected fixture request');
         }
-        if (down) throw Error('offline');
-        if (p === '/api/v1/exchange/catalog') return json(catalogue);
-        if (p === '/api/v1/exchange/market') return json(market);
-        if (p === '/api/v1/ai/performance') return json(perf);
-        if (p === '/api/v1/kinds') return json({ count: KINDS.length, kinds: KINDS });
-        if (p.startsWith('/api/v1/ratings/')) return json({ board: { kind_id: p.split('/').at(-1), rows: [] } });
-        if (p.startsWith('/api/v1/boards/')) return json({ board: { kind_id: p.split('/').at(-1), type: 'elo', rows: [] } });
-        return json(null);
+        if (down) throw new Error('offline');
+        return json(reply);
     };
 }
 
 async function withServer(opts, fn) {
-    const ai = createAi({ fetchImpl: stub(opts), log: { warn() {} } });
-    const server = createApp({ ai }).listen(0, '127.0.0.1');
+    const seen = [];
+    const outboundStart = (globalThis.__outboundAttempts || []).length;
+    const fixtureFetch = stub(opts, seen);
+    const ai = createAi({ fetchImpl: fixtureFetch, log: { warn() {} } });
+    const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
+    const compute = {
+        source: 'https://openvibe.exchange/compute', page: 'https://openvibe.exchange/compute',
+        checked_at: at, checked_days_ago: 0, retrieved_at: at, offers: [], cheapest: {}, expired_count: 0, expired_at: null,
+    };
+    // Every default client stubbed (getData/getCompute/ways fetch production Exchange/Actor by
+    // default; the sitemap and home routes reach them). Any other upstream path is recorded and
+    // fails the test below instead of being silently swallowed.
+    const server = createApp({
+        ai,
+        getData: async () => build(fixture, at),
+        getCompute: async () => compute,
+        ways: { board: async () => ({}) },
+    }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-        await fn(`http://127.0.0.1:${server.address().port}`);
+        await fn(`http://127.0.0.1:${server.address().port}`, fixtureFetch);
+        assert.deepEqual(seen, [], `unexpected upstream fetches: ${seen.join(', ')}`);
+        assert.deepEqual((globalThis.__outboundAttempts || []).slice(outboundStart), [], 'no outbound fetch attempts (even caught ones)');
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
@@ -179,4 +204,30 @@ test('gapParts hands OVMetrics.split a size per part and keeps the sign', () => 
     const parts = gapParts({ model: 20, harness: 60, interaction: -55 });
     assert.deepEqual(parts.map((p) => [p.key, p.value, p.signed, p.tone]), [['model', 20, 20, 1], ['harness', 60, 60, 2], ['interaction', 55, -55, 3]]);
     assert.equal(gapParts({ model: null, harness: null, interaction: null }).length, 0);
+});
+
+test('home HTML and both Markdown forms, sitemap and llms are hermetic on a cold normal or outage boot', async () => {
+    for (const opts of [{}, { down: true }]) {
+        for (const [path, type, accept] of [
+            ['/', 'text/html'],
+            ['/index.md', 'text/markdown'],
+            ['/', 'text/markdown', 'text/markdown'],
+            ['/sitemap.xml', 'application/xml'],
+            ['/llms.txt', 'text/plain'],
+        ]) {
+            await withServer(opts, async (base) => {
+                const r = await fetch(base + path, { headers: accept ? { Accept: accept } : {} });
+                assert.equal(r.status, 200, `${path} status in ${JSON.stringify(opts)}`);
+                assert.equal(r.headers.get('content-type').split(';')[0], type, path);
+                assert.ok((await r.text()).length > 0, path);
+            });
+        }
+    }
+});
+
+test('outage fixture records an unexpected URL even when the consumer catches its failure', async () => {
+    await assert.rejects(withServer({ down: true }, async (_base, fixtureFetch) => {
+        // An ordinary known path on a fixture-only origin is still an unexpected URL.
+        try { await fixtureFetch('https://unexpected.invalid/api/v1/factors'); } catch { /* expected consumer behavior */ }
+    }), (err) => err.message.includes('unexpected upstream fetches: https://unexpected.invalid/api/v1/factors'));
 });

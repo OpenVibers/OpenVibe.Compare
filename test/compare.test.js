@@ -33,7 +33,7 @@ test('cache coalesces requests, lasts ten minutes, and expires without fabricati
  const fail=createData({fetchImpl:async()=>{throw Error('offline');}});assert((await fail()).every(c=>c.results.length===0&&c.availability.length));
 });
 test('API, phone/table markup, URL weights, Markdown, Dataset, discovery and CORS',async()=>{
- const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   let r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network'}});assert.equal(r.status,200);assert.equal(r.headers.get('access-control-allow-origin'),'https://openvibe.network');assert.equal((await r.json()).comparisons.length,4);
   r=await fetch(base+'/api/v1/comparisons',{headers:{Origin:'https://openvibe.network.evil.com'}});assert.equal(r.headers.get('access-control-allow-origin'),null);
@@ -203,7 +203,7 @@ test('malformed later Directory page keeps the first page and labels the feed pa
 });
 
 test('each /ai page answers 200 from stubbed sources, measured columns sit beside prices',async()=>{
- const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   const paths=['/ai','/ai/leaderboard','/ai/providers','/ai/models/maker%2Falpha','/ai/compare','/ai/compare/maker%2Falpha-vs-maker%2Fbeta','/ai/method','/ai/feed.xml','/ai/chat.arena',`/ai/${BMK}`];
   for(const path of paths)assert.equal((await fetch(base+path)).status,200,path);
@@ -215,7 +215,7 @@ test('each /ai page answers 200 from stubbed sources, measured columns sit besid
 });
 test('providers and a model over a window: 24 h first, the week by default, each column labelled (?window=)',async()=>{
  // The owner, 11-16: "maybe 30 days, 7 days … all time … be transparent".
- const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   const week=await (await fetch(base+'/ai/providers')).text();
   assert.match(week,/aria-label="Measured over"/);
@@ -233,7 +233,7 @@ test('providers and a model over a window: 24 h first, the week by default, each
  }finally{await new Promise(r=>server.close(r));}
 });
 test('a source down still answers 200 with words; the pair and old AI URLs 301',async()=>{
- const {createApp}=require('../server/app');const ai=await makeAi({benchDown:true,perfDown:true,marketDown:true});const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi({benchDown:true,perfDown:true,marketDown:true});const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   const hub=await fetch(base+'/ai');assert.equal(hub.status,200);const hubHtml=await hub.text();assert.match(hubHtml,/OpenVibe.Bench is unavailable/);assert.match(hubHtml,/measured AI performance is unavailable/);
   const board=await fetch(base+'/ai/chat.arena');assert.equal(board.status,200);assert.match(await board.text(),/Bench is unavailable/);
@@ -246,7 +246,7 @@ test('a source down still answers 200 with words; the pair and old AI URLs 301',
  }finally{await new Promise(r=>server.close(r));}
 });
 test('the sitemap, robots and llms.txt name the Compare AI pages',async()=>{
- const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   const sitemap=await (await fetch(base+'/sitemap.xml')).text();for(const path of ['/ai','/ai/leaderboard','/ai/providers','/ai/method','/ai/detect','/ai/models/maker%2Falpha','/ai/chat.arena'])assert(sitemap.includes(`https://openvibe.compare${path}`),path);assert.doesNotMatch(sitemap,/openvibe\.compare\/arena</,'the arena is noindex: never in the sitemap');assert.doesNotMatch(sitemap,/\/comparisons\/ai-models/);assert.doesNotMatch(sitemap,/\/things\/maker%2Fm1/);
   const robots=await (await fetch(base+'/robots.txt')).text();assert.match(robots,/Allow: \/ai/);assert.match(robots,/https:\/\/openvibe\.compare\/sitemap\.xml/);
@@ -259,7 +259,7 @@ test('the sitemap, robots and llms.txt name the Compare AI pages',async()=>{
 });
 
 test('the public AI pages link to Bench\'s owner page, so a person finds their own evaluations (A16)',async()=>{
- const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+ const {createApp}=require('../server/app');const ai=await makeAi();const server=createApp({getData:async()=>data,getCompute:async()=>({offers:[],cheapest:{},expired_count:0}),ways:{board:async()=>({})},ai}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
  try {
   const paths=['/ai','/ai/leaderboard','/ai/models/maker%2Falpha','/ai/compare/maker%2Falpha-vs-maker%2Fbeta','/ai/chat.arena',`/ai/${BMK}`];
   for(const path of paths){
