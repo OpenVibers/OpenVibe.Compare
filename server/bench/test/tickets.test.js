@@ -9,7 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { boot, check, done } = require('./helpers/boot');
 const tickets = require('../server/bench/tickets');
 const runner = require('../server/bench/ticket-runner');
@@ -238,6 +238,93 @@ function kitchen(over = {}) {
             const badRun = run(['--gate-min-pass1', '0.9']);
             assert.strictEqual(badRun.status, 1, badRun.stdout + badRun.stderr);
             assert.match(badRun.stdout, /gate:/);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    await check('gate flags are validated before any trial: bare, empty, misspelled and = forms', async () => {
+        assert.deepStrictEqual(cli.gateThresholds(cli.parseArgs(['--gate-min-pass1=0.5'])), { min_pass_at_1: 0.5 });
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass1'])), /gate-min-pass1 needs a number/, 'a bare flag is not the number 1');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass1='])), /needs a number/, 'an empty value is not the number 0');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass', '0.5'])), /unknown gate flag/, 'a misspelled gate flag must not silently disable the gate');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-max-cost', 'abc'])), /needs a number/);
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate'])), /at least one/);
+    });
+
+    await check('unknown executor cost stays unknown, measured zero stays zero', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        const noCost = await runner.runSuite({ ...base, execute: async () => ({ passed: true, ms: 1, tokens: 1 }) });
+        assert.strictEqual(noCost.runs[0].cost_usd, null, 'a missing cost is unknown, not free');
+        assert.strictEqual(noCost.runs[0].tasks[0].cost_usd, null);
+        assert.strictEqual(noCost.table[0].cost_per_solved, null);
+        const zero = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        assert.strictEqual(zero.runs[0].cost_usd, 0, 'a measured zero stays zero');
+        assert.strictEqual(zero.table[0].cost_per_solved, 0);
+    });
+
+    await check('the executor passes the requested effort to Codes and reports unknown cost as unknown', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-executor-'));
+        const prev = { codes: process.env.OPENVIBE_CODES_DIR, out: process.env.FAKE_RUN_OPTS, cost: process.env.FAKE_COST };
+        try {
+            fs.mkdirSync(path.join(dir, 'codes'), { recursive: true });
+            const optsFile = path.join(dir, 'opts.json');
+            fs.writeFileSync(path.join(dir, 'codes', 'harness.js'), `'use strict';const fs=require('fs');module.exports={createHarness:()=>({run:(opts)=>{fs.writeFileSync(process.env.FAKE_RUN_OPTS,JSON.stringify({effort:opts.effort??null}));const cost=process.env.FAKE_COST;const ev=cost==='missing'?{type:'result',usage:{input_tokens:3}}:{type:'result',usage:{input_tokens:3},total_cost_usd:Number(cost)};const gen=(async function*(){yield ev;})();gen.cancel=()=>{};return gen;}})};\n`);
+            process.env.OPENVIBE_CODES_DIR = path.join(dir, 'codes');
+            process.env.FAKE_RUN_OPTS = optsFile;
+            const input = { model: 'deepseek-flash', effort: 'low', workspace: dir, ticket: kitchen().tickets[0] };
+            process.env.FAKE_COST = 'missing';
+            let r = await executor.runAgent(input, dir);
+            assert.strictEqual(r.cost_usd, null, 'no measured cost is unknown, not $0');
+            assert.strictEqual(JSON.parse(fs.readFileSync(optsFile, 'utf8')).effort, 'low', 'the requested effort reaches Codes');
+            process.env.FAKE_COST = '0';
+            r = await executor.runAgent(input, dir);
+            assert.strictEqual(r.cost_usd, 0, 'a measured zero stays zero');
+            process.env.FAKE_COST = '0.25';
+            r = await executor.runAgent(input, dir);
+            assert.strictEqual(r.cost_usd, 0.25);
+        } finally {
+            for (const [k, v] of [['OPENVIBE_CODES_DIR', prev.codes], ['FAKE_RUN_OPTS', prev.out], ['FAKE_COST', prev.cost]]) { if (v == null) delete process.env[k]; else process.env[k] = v; }
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    await check('a published gate judges this session only, not historical runs on the benchmark', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-publish-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const stub = path.join(dir, 'stub-all-pass.js');
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            const writer2 = t.network.serviceToken({ sub: 'svc:codes', audience: 'openvibe.bench', cap: ['bench.benchmark.write', 'bench.run.publish'] });
+            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+            // Async spawn: the server under test lives in this process, so a synchronous spawn would starve it.
+            const spawnCli = (extra, outName) => new Promise((resolve) => {
+                const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--publish', t.base, '--token', writer2, '--out', path.join(dir, outName), ...extra]);
+                let stdout = '', stderr = '';
+                const timer = setTimeout(() => ch.kill('SIGKILL'), 180000);
+                ch.stdout.on('data', (d) => { stdout += d; });
+                ch.stderr.on('data', (d) => { stderr += d; });
+                ch.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
+                ch.on('error', (err) => { clearTimeout(timer); resolve({ status: -1, stdout, stderr: String(err) }); });
+            });
+            const first = await spawnCli([], 'report1.json');
+            assert.strictEqual(first.status, 0, first.stdout + first.stderr);
+            const report1 = JSON.parse(fs.readFileSync(path.join(dir, 'report1.json'), 'utf8'));
+            const benchmark = `${report1.benchmark.id}@${report1.benchmark.version}`;
+            const historical = {
+                benchmark, model: 'deepseek-flash', provider: 'deepseek',
+                route: { requested: 'deepseek-flash', ran: 'deepseek-flash', effort: 'high' },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' },
+                executor: { kind: 'codes', id: 'test' }, session: 'historical-failure',
+                tasks: [['alpha', 0], ['beta', 0]].map(([task_id, score]) => ({ task_id, score, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [] })),
+                score: 0, cost_usd: 0.002, ms: 200, tokens: 20,
+            };
+            const made = await t.get('/api/v1/runs', { bearer: writer2, json: historical });
+            assert.strictEqual(made.status, 201, made.text);
+            const second = await spawnCli(['--benchmark', report1.benchmark.id, '--gate-min-pass1', '0.9'], 'report2.json');
+            assert.strictEqual(second.status, 0, `this session passes; historical rows must not judge it: ${second.stdout} ${second.stderr}`);
+            const report2 = JSON.parse(fs.readFileSync(path.join(dir, 'report2.json'), 'utf8'));
+            assert.strictEqual(report2.gate.ok, true, JSON.stringify(report2.gate));
+            assert.deepStrictEqual(report2.gate.verdicts.map((v) => v.model), ['local'], 'only this session\'s model is judged');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 

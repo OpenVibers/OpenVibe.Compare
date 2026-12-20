@@ -35,6 +35,8 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (!arg.startsWith('--')) { out._.push(arg); continue; }
+        const eq = arg.indexOf('=');
+        if (eq > 2) { out[arg.slice(2, eq)] = arg.slice(eq + 1); continue; }
         const key = arg.slice(2);
         const next = argv[i + 1];
         if (next == null || next.startsWith('--')) out[key] = true;
@@ -54,13 +56,19 @@ function list(value, fallback) {
  */
 function gateThresholds(args) {
     const keys = [['gate-min-pass1', 'min_pass_at_1'], ['gate-min-passk', 'min_pass_at_k'], ['gate-max-cost', 'max_cost_per_solved']];
+    const known = new Set(['gate', ...keys.map(([flag]) => flag)]);
+    for (const key of Object.keys(args)) {
+        if (key.startsWith('gate-') && !known.has(key)) throw new Error(`unknown gate flag --${key} (known: --gate-min-pass1, --gate-min-passk, --gate-max-cost)`);
+    }
     if (args.gate == null && keys.every(([flag]) => args[flag] == null)) return null;
     const out = {};
     for (const [flag, key] of keys) {
         if (args[flag] == null) continue;
-        const value = Number(args[flag]);
-        if (!Number.isFinite(value)) throw new Error(`--${flag} needs a number, got ${JSON.stringify(args[flag])}`);
-        out[key] = value;
+        const raw = args[flag];
+        // A bare flag parses to true and an empty = to '': neither is a number, and Number(true)===1 / Number('')===0
+        // must never silently become a bar. Only a non-blank numeric string counts.
+        if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(Number(raw))) throw new Error(`--${flag} needs a number, got ${JSON.stringify(raw)}`);
+        out[key] = Number(raw);
     }
     if (!Object.keys(out).length) throw new Error('--gate needs at least one of --gate-min-pass1, --gate-min-passk or --gate-max-cost');
     return out;
@@ -130,9 +138,9 @@ function executeWith(command, input, logPath) {
             for (let i = lines.length - 1; i >= 0; i--) {
                 try { return resolve(JSON.parse(lines[i])); } catch { /* earlier lines are not the result */ }
             }
-            resolve({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: `the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}` });
+            resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: `the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}` });
         });
-        child.on('error', (error) => { clearTimeout(timer); resolve({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: error.message }); });
+        child.on('error', (error) => { clearTimeout(timer); resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: error.message }); });
     });
 }
 
@@ -191,7 +199,9 @@ async function main() {
         const read = await callJson(base, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmark.id + '@' + benchmark.version)}&metric=tickets&effort=${encodeURIComponent(effort)}`, { token });
         table = read.rankings.entries;
     }
-    const verdict = gate ? tickets.evaluateGate(table, gate) : null;
+    // The gate judges this session's completed trials only (out.table), never the published readback above:
+    // historical runs on a reused benchmark, and models this session did not run, must not pass or fail it.
+    const verdict = gate ? tickets.evaluateGate(out.table, gate) : null;
     const report = { suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials, runs: published, table, ...(verdict ? { gate: verdict } : {}) };
     if (args.out) fs.writeFileSync(path.resolve(String(args.out)), JSON.stringify(report, null, 2));
     for (const line of tableLines(table)) process.stdout.write(line + '\n');

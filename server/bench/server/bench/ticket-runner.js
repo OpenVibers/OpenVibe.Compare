@@ -64,20 +64,22 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 try {
                     out = await execute({ ticket, model, effort: thePlan.effort, trial, session: sessionId });
                 } catch (err) {
-                    out = { passed: false, error: (err && err.message) || String(err), cost_usd: 0, ms: 0, tokens: 0, check_output: '' };
+                    out = { passed: false, error: (err && err.message) || String(err), cost_usd: null, ms: 0, tokens: 0, check_output: '' };
                 }
                 out = out && typeof out === 'object' ? out : { passed: false };
                 results.push({
                     task_id: ticket.id,
                     score: out.passed === true ? 100 : 0,
-                    cost_usd: Number.isFinite(Number(out.cost_usd)) ? Number(out.cost_usd) : 0,
+                    // Missing or invalid cost stays unknown (null), never $0: a measured zero is a number the
+                    // executor reported; anything else under a cost cap must fail the gate, not look free.
+                    cost_usd: Number.isFinite(out.cost_usd) ? out.cost_usd : null,
                     ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
                     tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
                     artifacts: [{ kind: 'check', passed: out.passed === true, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
                     ...(out.transcript_url ? { transcript_url: String(out.transcript_url).slice(0, 500) } : {}),
                 });
             }
-            const cost = results.reduce((n, r) => n + r.cost_usd, 0);
+            const cost = results.every((r) => r.cost_usd != null) ? results.reduce((n, r) => n + r.cost_usd, 0) : null;
             const ms = results.reduce((n, r) => n + r.ms, 0);
             const tokens = results.reduce((n, r) => n + r.tokens, 0);
             const score = results.length ? results.reduce((n, r) => n + r.score, 0) / results.length : 0;
@@ -91,7 +93,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 session: sessionId,
                 tasks: results,
                 score: Math.round(score * 1000) / 1000,
-                cost_usd: Math.round(cost * 1e6) / 1e6,
+                cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
                 ms,
                 tokens,
                 created_at: now().toISOString(),

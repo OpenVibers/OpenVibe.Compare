@@ -115,6 +115,7 @@ async function runAgent(input, workspace) {
         prompt: promptFor(input),
         agent,
         model: modelName,
+        effort: input.effort || null,
         cwd: workspace,
         permission: 'full',
         handoff: false,
@@ -132,8 +133,11 @@ async function runAgent(input, workspace) {
             if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
         }
         const usage = (result && result.usage) || {};
+        // Cost is measured only when the result carries a finite total; a missing result or total is unknown
+        // (null), never $0 — under a cost cap the gate must fail it, while a reported 0 stays a measured zero.
+        const measured = result && result.total_cost_usd != null && Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null;
         return {
-            cost_usd: result ? Number(result.total_cost_usd) || 0 : 0,
+            cost_usd: measured,
             tokens: (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0),
             turns: result ? Number(result.num_turns) || 0 : 0,
             ok: Boolean(result && !result.is_error),
@@ -146,7 +150,7 @@ async function runAgent(input, workspace) {
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return { cost_usd: 0, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
+        return { cost_usd: null, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
     }
     return agentResult;
 }
@@ -171,12 +175,12 @@ async function main(raw) {
     const { workspace } = await prepare(input);
     let agent;
     try { agent = await runAgent(input, workspace); }
-    catch (err) { agent = { cost_usd: 0, tokens: 0, turns: 0, ok: false, text: err.message }; }
+    catch (err) { agent = { cost_usd: null, tokens: 0, turns: 0, ok: false, text: err.message }; }
     // A test command (a URL check and a rubric are graded by a person, not this executor) still needs a workspace.
     const graded = input.ticket.check.kind === 'command' ? await grade(input, workspace) : { passed: false, check_output: `a ${input.ticket.check.kind} check is not graded by the local executor` };
     return {
         passed: graded.passed,
-        cost_usd: Math.round(agent.cost_usd * 1e6) / 1e6,
+        cost_usd: agent.cost_usd == null ? null : Math.round(agent.cost_usd * 1e6) / 1e6,
         ms: Date.now() - started,
         tokens: agent.tokens,
         turns: agent.turns,
@@ -199,10 +203,10 @@ if (require.main === module) {
             // A timed-out agent may leave a child holding a pipe: the result is out, so the process may stop.
             setTimeout(() => process.exit(0), 250).unref();
         }, (err) => {
-            process.stdout.write(JSON.stringify({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
+            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
             setTimeout(() => process.exit(1), 250).unref();
         });
     });
 }
 
-module.exports = { main, prepare, promptFor, grade, cachedRepo };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo };
