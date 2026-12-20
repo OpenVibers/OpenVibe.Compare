@@ -379,6 +379,9 @@ function fitRatings(games, {
 
     const counts = new Map();
     for (const g of weighted) {
+        // Only eligible games qualify a model for a rank (review #258 (3)): both_bad and undecided
+        // games count for neither side, so they cannot push a thin model over the k>=20 bar.
+        if (g.outcome === 'both_bad' || g.outcome == null) continue;
         counts.set(g.a, (counts.get(g.a) || 0) + 1);
         counts.set(g.b, (counts.get(g.b) || 0) + 1);
     }

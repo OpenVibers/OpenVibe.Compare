@@ -46,10 +46,16 @@ const { boot, check, done } = require('./helpers/boot');
         const board = (await t.get('/api/v1/boards/design.page?type=elo')).json().board;
         assert.ok(board.rows.length >= 2);
         for (const row of board.rows) {
-            assert.ok(Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= board.rows.length, `${row.subject} rank`);
-            assert.ok(Number.isInteger(row.rank_lo) && row.rank_lo >= 1, `${row.subject} rank_lo`);
-            assert.ok(Number.isInteger(row.rank_hi) && row.rank_hi <= board.rows.length, `${row.subject} rank_hi`);
-            assert.ok(row.rank_lo <= row.rank_hi, `${row.subject} interval is ordered`);
+            if (row.games >= 20) {
+                assert.ok(Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= board.rows.length, `${row.subject} rank`);
+                assert.ok(Number.isInteger(row.rank_lo) && row.rank_lo >= 1, `${row.subject} rank_lo`);
+                assert.ok(Number.isInteger(row.rank_hi) && row.rank_hi <= board.rows.length, `${row.subject} rank_hi`);
+                assert.ok(row.rank_lo <= row.rank_hi, `${row.subject} interval is ordered`);
+            } else {
+                assert.strictEqual(row.rank, null, `${row.subject} carries no fitted rank below twenty eligible games`);
+                assert.strictEqual(row.rank_lo, null, `${row.subject} rank_lo`);
+                assert.strictEqual(row.rank_hi, null, `${row.subject} rank_hi`);
+            }
             assert.ok(row.ci_lower != null && row.ci_upper != null, `${row.subject} rating interval`);
         }
         const exported = (await t.get('/api/v1/datasets/design.page.jsonl')).text.trim().split('\n').map(JSON.parse);
@@ -255,7 +261,15 @@ const { boot, check, done } = require('./helpers/boot');
         const off = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: false } });
         assert.strictEqual(off.status, 200, off.text);
         const back = await t.get('/api/v1/boards/design.page?type=elo');
-        assert.ok(back.json().board.rows.some((r) => r.subject === 'beta-2'), 'opting back in restores the board rows');
+        const backRow = back.json().board.rows.find((r) => r.subject === 'beta-2');
+        assert.ok(backRow, 'opting back in restores the board rows');
+        assert.ok(back.json().board.rows.every((row) => row.rank === null || row.games >= 20), 'no fitted rank without twenty eligible games (review #258 (3))');
+        const costBack = await t.get('/api/v1/boards/design.page?type=cost');
+        const costRow = costBack.json().board.rows.find((r) => r.subject === 'beta-2');
+        if (costRow) {
+            const dbSum = await t.store.db.value("SELECT SUM(cost_usd)::numeric AS n FROM bench_entries WHERE model = 'beta-2'");
+            assert.strictEqual(costRow.total_cost_usd, dbSum == null ? null : Number(dbSum), 'unknown cost stays null and measured $0 stays $0 (review #258 (4))');
+        }
     });
 
     await check('stop', async () => { await t.close(); });

@@ -730,7 +730,7 @@ function boardPage(data = {}) {
     const registryRows = [...byModel.values()].map((x) => ({ model: x.model, score: median(x.scores), cost: median(x.costs), speed: median(x.times), runs: x.runs, last_run: x.last_run })).sort((a, b) => (b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score) || a.model.localeCompare(b.model));
     const registryTable = registryRows.length ? kit.table({ caption: 'Published runs on this kind', columns: [
         { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Median score', num: true, html: true },
-        { key: 'runs', label: 'Runs', num: true, fmt: 'int' }, ...(registryRows.some((r) => r.cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []),
+        { key: 'runs', label: 'Runs', num: true, fmt: 'int' }, ...(registryRows.some((r) => r.cost != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []),
         ...(registryRows.some((r) => r.speed != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []), { key: 'last', label: 'Last run', html: true },
     ], rows: registryRows.map((r) => ({ model: modelLink(r.model), score: scoreText(r.score), runs: r.runs, cost: moneyCell(r.cost), speed: benchSpeedCell(r.speed), last: r.last_run ? esc(dayTime(r.last_run)) : '—' })) }) : '';
     let content;

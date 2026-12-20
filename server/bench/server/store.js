@@ -681,7 +681,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
      */
     async function pairwiseFit(kindId, category) {
         const games = await pairwiseGames(kindId, category);
-        const key = `${kindId}:${category}:${games.length}:${games.length ? games[games.length - 1].id : '-'}`;
+        const optedSig = [...await modelOptOuts()].sort().join(',');
+        const key = `${kindId}:${category}:${games.length}:${games.length ? games[games.length - 1].id : '-'}:${optedSig}`;
         const hit = boardFits.get(key);
         if (hit && Date.now() - hit.at < BOARD_FIT_TTL_MS) return hit.fit;
         const fit = ratingLib.bradleyTerry(games, { bootstrap: BOARD_BOOTSTRAP, seed: 1 });
@@ -727,9 +728,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 win_rate: games ? Math.round(((r.wins + r.ties * 0.5) / games) * 10000) / 10000 : 0,
                 ci_lower: r ? Math.round(r.ci_lower * 100) / 100 : null,
                 ci_upper: r ? Math.round(r.ci_upper * 100) / 100 : null,
-                rank: r ? r.rank : null,
-                rank_lo: r ? r.rank_lo : null,
-                rank_hi: r ? r.rank_hi : null,
+                rank: r && games >= 20 ? r.rank : null,
+                rank_lo: r && games >= 20 ? r.rank_lo : null,
+                rank_hi: r && games >= 20 ? r.rank_hi : null,
                 provisional: games < 10,
             };
         });
@@ -874,7 +875,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const rows = await db.many(
             `SELECT e.model,
                     COUNT(*)::int AS entries,
-                    COALESCE(SUM(e.cost_usd), 0)::numeric AS total_cost,
+                    SUM(e.cost_usd)::numeric AS total_cost,
                     COUNT(*) FILTER (WHERE e.error IS NULL)::int AS usable,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY e.cost_usd) AS median_cost,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY e.ms) AS median_ms
@@ -956,28 +957,28 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
         let rows;
         if (wanted === 'elo') {
-            rows = eloRows.map((r) => ({ ...r, median_cost_usd: num(cost.get(r.subject)?.median_cost), median_ms: num(cost.get(r.subject)?.median_ms) }));
+            rows = eloRows.map((r) => ({ ...r, median_cost_usd: cost.get(r.subject)?.median_cost == null ? null : num(cost.get(r.subject)?.median_cost), median_ms: cost.get(r.subject)?.median_ms == null ? null : num(cost.get(r.subject)?.median_ms) }));
         } else if (wanted === 'pareto') {
             const subjects = await subjectsFor(kindId);
             rows = subjects.map((subject) => {
                 const e = eloRows.find((x) => x.subject === subject) || {};
                 const p = pass.get(subject);
                 const quality = p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : (num(e.win_rate) || 0);
-                const medianCost = num(cost.get(subject)?.median_cost);
-                return { subject, quality, win_rate: num(e.win_rate) || 0, pass_rate: p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : 0, cost: medianCost, median_cost_usd: medianCost, median_ms: num(cost.get(subject)?.median_ms), provisional: num(e.games) < 10 };
+                const medianCost = cost.get(subject)?.median_cost == null ? null : num(cost.get(subject)?.median_cost);
+                return { subject, quality, win_rate: num(e.win_rate) || 0, pass_rate: p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : 0, cost: medianCost, median_cost_usd: medianCost, median_ms: cost.get(subject)?.median_ms == null ? null : num(cost.get(subject)?.median_ms), provisional: num(e.games) < 10 };
             });
             rows = ratingLib.pareto(rows, { x: 'quality', y: 'cost' });
         } else if (wanted === 'cost') {
             rows = [...cost.values()].filter((r) => !optedOut.has(r.model)).map((r) => {
                 const solved = num(pass.get(r.model)?.passed) || num(r.usable) || 0;
-                const totalCost = num(r.total_cost);
+                const totalCost = r.total_cost == null ? null : num(r.total_cost);
                 return {
                     subject: r.model, entries: num(r.entries), usable: num(r.usable),
-                    total_cost_usd: Math.round(totalCost * 1e6) / 1e6,
+                    total_cost_usd: totalCost == null ? null : Math.round(totalCost * 1e6) / 1e6,
                     solved,
-                    cost_per_solved: solved ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                    median_cost_usd: num(r.median_cost),
-                    median_ms: num(r.median_ms),
+                    cost_per_solved: solved && totalCost != null ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
+                    median_cost_usd: r.median_cost == null ? null : num(r.median_cost),
+                    median_ms: r.median_ms == null ? null : num(r.median_ms),
                 };
             });
             rows.sort((a, b) => (a.cost_per_solved == null ? Infinity : a.cost_per_solved) - (b.cost_per_solved == null ? Infinity : b.cost_per_solved) || a.subject.localeCompare(b.subject));
@@ -1005,17 +1006,19 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
      * another model beats on both score and cost: the pick works out the frontier itself.
      */
     async function valueRows(kindId) {
+        const optedOut = await modelOptOuts();
         const cost = await costStats(kindId);
         const pass = await passRate(kindId);
         const eloRows = await boardElo(kindId);
         const rows = [];
         for (const [model, c] of cost) {
+            if (optedOut.has(model)) continue;
             const p = pass.get(model);
             const e = eloRows.find((x) => x.subject === model) || {};
             const trials = num(p && p.trials);
             const passed = num(p && p.passed);
             const quality = trials ? passed / trials : (num(e.win_rate) || 0);
-            const totalCost = num(c.total_cost);
+            const totalCost = c.total_cost == null ? null : num(c.total_cost);
             const solved = passed || num(c.usable);
             rows.push({
                 subject: model,
@@ -1026,9 +1029,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 runs: num(c.usable),
                 entries: num(c.entries),
                 solved,
-                cost_per_solved: solved ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                median_cost_usd: num(c.median_cost),
-                median_ms: num(c.median_ms),
+                cost_per_solved: solved && totalCost != null ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
+                median_cost_usd: c.median_cost == null ? null : num(c.median_cost),
+                median_ms: c.median_ms == null ? null : num(c.median_ms),
             });
         }
         rows.sort((a, b) => (b.score - a.score)
@@ -1065,8 +1068,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             `SELECT e.*, r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 ORDER BY e.created_at DESC LIMIT 100`,
             [name],
         )).map((e) => ({ ...wireEntry(e), kind_id: e.kind_id }));
-        const cost = num(await db.value('SELECT COALESCE(SUM(cost_usd), 0)::numeric AS n FROM bench_entries WHERE model = $1', [name]));
-        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: Math.round(cost * 1e6) / 1e6 };
+        const rawCost = await db.value('SELECT SUM(cost_usd)::numeric AS n FROM bench_entries WHERE model = $1', [name]);
+        const cost = rawCost == null ? null : num(rawCost);
+        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6 };
     }
 
     // ── Dataset (open, no voter ids) ─────────────────────────

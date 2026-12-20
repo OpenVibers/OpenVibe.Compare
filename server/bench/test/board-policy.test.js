@@ -68,5 +68,22 @@ const results = require('../server/views/results');
         assert.ok(priced.includes('Cost/run'), 'a cost value earns the column back');
     });
 
+    await check('only eligible games qualify a model for the k>=20 gate (review #258 (3))', async () => {
+        const style = require('../server/rating/style');
+        const games = [];
+        for (let i = 0; i < 19; i++) games.push({ id: 'ab' + i, a: 'alpha', b: 'beta', outcome: 'a', fa: { length: 1, markup: 0 }, fb: { length: 1, markup: 0 } });
+        for (let i = 0; i < 4; i++) games.push({ id: 'bb' + i, a: 'alpha', b: 'beta', outcome: 'both_bad', fa: { length: 1, markup: 0 }, fb: { length: 1, markup: 0 } });
+        for (let i = 0; i < 21; i++) games.push({ id: 'ag' + i, a: 'alpha', b: 'gamma', outcome: 'a', fa: { length: 1, markup: 0 }, fb: { length: 1, markup: 0 } });
+        const gated = style.fitRatings(games, { bootstrap: 0, minGames: 20 });
+        assert.deepStrictEqual(gated.models.map((m) => m.model), ['alpha', 'gamma'], 'beta has 19 eligible games; its both_bad games do not qualify it');
+    });
+
+    await check('pareto treats unknown cost as worst, never as measured zero (review #258 (4))', async () => {
+        const { pareto } = require('../server/rating/lib');
+        const rows = pareto([{ subject: 'a', quality: 0.9, cost: null }, { subject: 'b', quality: 0.8, cost: 0.01 }], { x: 'quality', y: 'cost' });
+        assert.strictEqual(rows.find((r) => r.subject === 'a').frontier, false, 'an unmeasured cost cannot sit on the frontier');
+        assert.strictEqual(rows.find((r) => r.subject === 'b').frontier, true);
+    });
+
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

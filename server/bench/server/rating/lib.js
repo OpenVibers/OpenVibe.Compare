@@ -172,11 +172,14 @@ function wilson(successes, n, z = 1.96) {
 }
 
 function pareto(rows, { x, y, lowerX = true, higherY = true }) {
+  // Unknown (null) is the worst value on either axis, never a measured zero (review #258 (4)).
+  const xv = (v) => (v == null ? (lowerX ? Infinity : -Infinity) : v);
+  const yv = (v) => (v == null ? (higherY ? -Infinity : Infinity) : v);
   return rows.map((row, i) => ({ ...row, frontier: !rows.some((other, j) => {
     if (i === j) return false;
-    const xBetter = lowerX ? other[x] <= row[x] : other[x] >= row[x];
-    const yBetter = higherY ? other[y] >= row[y] : other[y] <= row[y];
-    const strictlyBetter = other[x] !== row[x] || other[y] !== row[y];
+    const xBetter = lowerX ? xv(other[x]) <= xv(row[x]) : xv(other[x]) >= xv(row[x]);
+    const yBetter = higherY ? yv(other[y]) >= yv(row[y]) : yv(other[y]) <= yv(row[y]);
+    const strictlyBetter = xv(other[x]) !== xv(row[x]) || yv(other[y]) !== yv(row[y]);
     return xBetter && yBetter && strictlyBetter;
   }) }));
 }
