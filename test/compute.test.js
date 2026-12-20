@@ -133,7 +133,7 @@ test('the cache coalesces, lasts ten minutes, and a failed feed is not cached in
 
 test('API, page, phone/table markup, filters, Markdown, discovery and CORS', async () => {
     require('./helpers/netguard');
-const { createApp } = require('../server/app');
+    const { createApp } = require('../server/app');
     const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
     const data = build(fixture, at);
     const server = createApp({
