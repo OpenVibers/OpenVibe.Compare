@@ -214,6 +214,7 @@ test('home HTML and both Markdown forms, sitemap and llms are hermetic on a cold
             ['/', 'text/markdown', 'text/markdown'],
             ['/sitemap.xml', 'application/xml'],
             ['/llms.txt', 'text/plain'],
+            ['/llms-full.txt', 'text/plain'],
         ]) {
             await withServer(opts, async (base) => {
                 const r = await fetch(base + path, { headers: accept ? { Accept: accept } : {} });
