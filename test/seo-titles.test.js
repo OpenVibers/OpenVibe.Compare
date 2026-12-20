@@ -28,11 +28,25 @@ test('page() default description names what Compare compares, within 160 charact
   assert.notEqual(desc, 'Compare things with dated sources, transparent methods and your own priorities.');
 });
 
-test('home keeps its searched description and WebSite SearchAction; unknown comparisons stay 404', async () => {
+test('served routes carry their own descriptions, with every upstream client stubbed', async () => {
   const at = '2026-11-10T00:00:00.000Z';
   const fixture = { market: { offers: [1, 2, 3].map(n => ({ model: `maker/m${n}`, name: `Model ${n}`, kind: 'chat', price: { in: n, out: n * 2, currency: 'USD', per: '1M tokens' }, price_source: 'https://example.com/prices', price_checked_at: at })) }, harnesses: { harnesses: [{ id: 'codex', name: 'Codex', provider: 'openai' }] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
+  const data = build(fixture, at);
+  // Every default client is stubbed: the real ones fetch production Exchange/Bench, which must never
+  // be touched by a test (hosted logs showed those requests returning 429).
+  const compute = {
+    source: 'https://openvibe.exchange/compute', page: 'https://openvibe.exchange/compute',
+    checked_at: at, checked_days_ago: 0, retrieved_at: at,
+    offers: [{ id: 'gpu-1', provider: 'ExampleCloud', gpu: 'RTX 4090', kind: 'gpu', region: 'us', hourly: 0.5, hourly_per_gpu_gb: 0.02, monthly_24_7: 360, interruptible: false }],
+    cheapest: { gpu: 'gpu-1' }, expired_count: 0, expired_at: null,
+  };
   const { createApp } = require('../server/app');
-  const server = createApp({ getData: async () => build(fixture, at) }).listen(0, '127.0.0.1');
+  const server = createApp({
+    getData: async () => data,
+    getCompute: async () => compute,
+    ai: { comparison: async () => null },
+    ways: { board: async () => ({}) },
+  }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -40,6 +54,15 @@ test('home keeps its searched description and WebSite SearchAction; unknown comp
     assert.match(metaOf(home, 'description'), /Compare AI models/);
     const site = ldOf(home).find((x) => x['@type'] === 'WebSite');
     assert.ok(site && site.potentialAction && site.potentialAction['@type'] === 'SearchAction', 'home WebSite SearchAction stays');
+
+    const computePage = await (await fetch(`${base}/compute`)).text();
+    assert.equal(metaOf(computePage, 'description'), 'What an hour of a GPU or a computer costs at each reviewed provider, from OpenVibe.Exchange.', 'served /compute description is its Dataset summary');
+
+    const legacy = data.find((c) => c.slug !== 'ai-models');
+    assert.ok(legacy, 'fixture has a legacy comparison');
+    const legacyPage = await (await fetch(`${base}/comparisons/${legacy.slug}`)).text();
+    assert.equal(metaOf(legacyPage, 'description'), legacy.summary.replace(/"/g, '&quot;'), 'served legacy comparison description is its own summary');
+
     assert.equal((await fetch(`${base}/comparisons/nope`)).status, 404);
   } finally { await new Promise((r) => server.close(r)); }
 });
