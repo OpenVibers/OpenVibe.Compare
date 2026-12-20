@@ -492,6 +492,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              WHERE j.kind_id = $1
                AND j.method IN ('human_pairwise', 'game_outcome', 'audience_poll')
                AND j.pair IS NOT NULL AND j.outcome IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model IN (l.model, e.model))
                AND ($2::text <> 'people' OR COALESCE(j.voter_kind, 'person') = 'person')
                AND ($2::text <> 'anon' OR j.voter_kind = 'anon')
                AND ($2::text IN ('all', 'people', 'anon') OR t.task_class = $2)
@@ -665,7 +666,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     async function subjectsFor(kindId) {
         const rows = await db.many(
             `SELECT DISTINCT e.model FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id
-             WHERE r.kind_id = $1 AND e.error IS NULL ORDER BY e.model`,
+             WHERE r.kind_id = $1 AND e.error IS NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = e.model)
+             ORDER BY e.model`,
             [kindId],
         );
         return rows.map((r) => r.model);
@@ -690,15 +693,30 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         return fit;
     }
 
+    /** Models that opted out of every board (item 73): excluded from boards, ratings lists and dumps alike. */
+    async function modelOptOuts() {
+        const rows = await db.many('SELECT model FROM bench_model_optouts');
+        return new Set(rows.map((r) => r.model));
+    }
+
+    async function setModelOptOut(model, on) {
+        const name = String(model || '');
+        if (!name || name.length > 200) throw new BenchError(400, 'bench.invalid', 'A model name is required.');
+        if (on) await db.exec('INSERT INTO bench_model_optouts (model) VALUES ($1) ON CONFLICT (model) DO NOTHING', [name]);
+        else await db.exec('DELETE FROM bench_model_optouts WHERE model = $1', [name]);
+        return { model: name, opt_out: !!on };
+    }
+
     async function boardElo(kindId, category = CATEGORY_DEFAULT) {
         const subjects = await subjectsFor(kindId);
         const fit = await pairwiseFit(kindId, category);
+        const optedOut = await modelOptOuts();
         const by = new Map(fit.map((r) => [r.subject, r]));
         // A task category only lists the models that played in it: a model with no game in this kind of
         // work has no place on its board, rather than a baseline score it never earned.
         const taskCategory = ![CATEGORY_DEFAULT, CATEGORY_PEOPLE, CATEGORY_ANON].includes(category);
         const listed = new Set(taskCategory ? subjects.filter((subject) => by.has(subject)) : subjects);
-        for (const r of fit) listed.add(r.subject);
+        for (const r of fit) if (!optedOut.has(r.subject)) listed.add(r.subject);
         const rows = [...listed].map((subject) => {
             const r = by.get(subject);
             const games = r ? r.games : 0;
@@ -735,6 +753,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              WHERE j.kind_id = $1
                AND j.method IN ('human_pairwise', 'game_outcome', 'audience_poll')
                AND j.pair IS NOT NULL AND j.outcome IS NOT NULL AND j.outcome <> 'both_bad'
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model IN (l.model, e.model))
                AND t.task_class IS NOT NULL
                AND t.task_class NOT IN ('all', 'people', 'anon')
              GROUP BY t.task_class
@@ -931,6 +950,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const cost = await costStats(kindId);
         const pass = await passRate(kindId);
         const eloRows = await boardElo(kindId, cat);
+        const optedOut = await modelOptOuts();
 
         let rows;
         if (wanted === 'elo') {
@@ -946,7 +966,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             });
             rows = ratingLib.pareto(rows, { x: 'quality', y: 'cost' });
         } else if (wanted === 'cost') {
-            rows = [...cost.values()].map((r) => {
+            rows = [...cost.values()].filter((r) => !optedOut.has(r.model)).map((r) => {
                 const solved = num(pass.get(r.model)?.passed) || num(r.usable) || 0;
                 const totalCost = num(r.total_cost);
                 return {
@@ -1244,7 +1264,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         createTask, getTask,
         createRound, createArenaRound, getRound, addEntry, maybeReady, finishRound, clipPolicies,
         nextJudgement, castJudgement, pairwiseGames, recordMatch, matchesFor,
-        board, ratings, valueRows, modelSummary, dataset, datasetJsonl,
+        board, ratings, valueRows, modelSummary, dataset, datasetJsonl, modelOptOuts, setModelOptOut,
         createEval, getEval, runEval, evalResults, evalDailyCount,
         KINDS, JUDGES, WINNERS, BASE_ELO, CATEGORY_DEFAULT, shuffle,
     };

@@ -337,6 +337,19 @@ function createApi(ctx) {
         } catch (err) { return failed(res, err); }
     });
 
+    // A model opting out of every board (item 73): service tokens only — a person must not be able to
+    // erase another model from the boards. The model's entries stay published; its ratings vanish.
+    r.post('/models/:model/opt-out', async (req, res) => {
+        try {
+            const p = req.principal;
+            if (!p || p.kind !== 'app' || !p.hasCapability('bench.model.optout')) {
+                return problem(res, 403, 'bench.capability_denied', 'Opting a model out of the boards needs a service token with bench.model.optout.');
+            }
+            const out = await bench.setModelOptOut(String(req.params.model || ''), !!(req.body && req.body.opt_out));
+            return res.json(out);
+        } catch (err) { return failed(res, err); }
+    });
+
     // The open data for the benchmark registry (B11): public benchmarks, their visible tasks and every run under
     // them. Private and unlisted rows are never read here, and no person id appears in a line.
     r.get('/datasets/benchmarks.jsonl', async (req, res) => {

@@ -225,6 +225,27 @@ const { boot, check, done } = require('./helpers/boot');
         }
     });
 
+    await check('a model opted out of the boards disappears from elo and cost boards (item 73)', async () => {
+        const optSvc = t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] });
+        const denied = await t.get('/api/v1/models/beta-2/opt-out', { as: alice, json: { opt_out: true } });
+        assert.strictEqual(denied.status, 403, denied.text);
+        const on = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: true } });
+        assert.strictEqual(on.status, 200, on.text);
+        assert.deepStrictEqual(on.json(), { model: 'beta-2', opt_out: true });
+        const elo = await t.get('/api/v1/boards/design.page?type=elo');
+        assert.ok(!elo.json().board.rows.some((r) => r.subject === 'beta-2'), 'the elo board respects the opt-out');
+        const cost = await t.get('/api/v1/boards/design.page?type=cost');
+        assert.ok(!cost.json().board.rows.some((r) => r.subject === 'beta-2'), 'the cost board respects the opt-out');
+        const summary = await t.get('/api/v1/models/beta-2');
+        assert.deepStrictEqual(summary.json().ratings, [], 'no ratings are listed for an opted-out model');
+        const votes = await require('../server/rating/board').loadVotes(t.ctx.s.db);
+        assert.ok(!votes.some((v) => v.a.model === 'beta-2' || v.b.model === 'beta-2'), 'bootstrap votes touching the model are dropped');
+        const off = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: false } });
+        assert.strictEqual(off.status, 200, off.text);
+        const back = await t.get('/api/v1/boards/design.page?type=elo');
+        assert.ok(back.json().board.rows.some((r) => r.subject === 'beta-2'), 'opting back in restores the board rows');
+    });
+
     await check('stop', async () => { await t.close(); });
 
     done();

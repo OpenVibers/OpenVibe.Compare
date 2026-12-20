@@ -100,7 +100,7 @@ async function loadRound(ctx, id, subject) {
 async function loadStats(ctx) {
     const db = ctx.s.db;
     const ratings = await db.many(
-        "SELECT kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper, median_cost_usd, median_ms FROM bench_ratings WHERE category = 'all' ORDER BY kind_id, elo DESC");
+        "SELECT kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper, median_cost_usd, median_ms FROM bench_ratings WHERE category = 'all' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_ratings.subject) ORDER BY kind_id, elo DESC");
     const costs = await db.many(
         "SELECT r.kind_id AS kind_id, e.model AS model, COUNT(*)::int AS entries,"
         + " COALESCE(SUM(e.cost_usd), 0)::numeric AS total_cost,"

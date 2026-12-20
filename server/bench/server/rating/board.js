@@ -16,6 +16,8 @@
 const style = require('./style');
 // Private kinds' votes (live.clip) are never in the open vote dump or the public ratings.
 const { PRIVATE_KIND_IDS } = require('../kinds');
+// k>=20 (item 73): the bootstrap board ranks only models with at least this many votes.
+const MIN_GAMES = 20;
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 
@@ -30,8 +32,11 @@ async function loadVotes(db) {
           JOIN bench_entries r ON r.id = (j.pair->>'right')
           WHERE j.judge = 'human_pairwise' AND j.outcome IS NOT NULL AND NOT (j.kind_id = ANY($1::text[]))
           ORDER BY j.at, j.id`, [PRIVATE_KIND_IDS]);
+    // Opted-out models (item 73) take every vote they touch out of the board and the open dump.
+    const optedOut = new Set((await db.many('SELECT model FROM bench_model_optouts')).map((r) => r.model));
     const out = [];
     for (const row of rows) {
+        if (optedOut.has(row.left_model) || optedOut.has(row.right_model)) continue;
         const left = styleOf(row.left_payload, row.left_length, row.left_markup);
         const right = styleOf(row.right_payload, row.right_length, row.right_markup);
         out.push({
@@ -79,7 +84,7 @@ async function board(ctx, { bootstrap = style.BOOTSTRAP, force = false } = {}) {
     const key = votes.length + ':' + (votes.length ? votes[votes.length - 1].id : '') + ':' + num(bootstrap);
     if (!force && cached && cached.key === key && Date.now() - cached.at < 5 * 60_000) return cached.value;
     const games = gamesOf(votes);
-    const fit = style.fitRatings(games, { bootstrap });
+    const fit = style.fitRatings(games, { bootstrap, minGames: MIN_GAMES });
     const weights = new Map((fit.vote_weights || []).map((w) => [w.id, w.weight]));
     const enriched = votes.map((v) => ({ ...v, weight: weights.has(v.id) ? weights.get(v.id) : 1 }));
     const value = { fit, votes: enriched, generated_at: new Date().toISOString() };
@@ -102,7 +107,7 @@ async function boardForKind(ctx, kindId, { bootstrap = style.BOOTSTRAP, force = 
     const key = String(kindId) + ':' + kindVotes.length + ':' + (kindVotes.length ? kindVotes[kindVotes.length - 1].id : '') + ':' + num(bootstrap);
     const hit = kindCache.get(String(kindId));
     if (!force && hit && hit.key === key && Date.now() - hit.at < 5 * 60_000) return hit.value;
-    const fit = style.fitRatings(gamesOf(kindVotes), { bootstrap });
+    const fit = style.fitRatings(gamesOf(kindVotes), { bootstrap, minGames: MIN_GAMES });
     const value = { fit, votes: kindVotes, generated_at: new Date().toISOString() };
     kindCache.set(String(kindId), { key, at: Date.now(), value });
     return value;
@@ -139,9 +144,10 @@ function boardView(result) {
         voters: fit.voters,
         votes: fit.votes,
         bootstrap: fit.bootstrap,
+        min_games: fit.min_games || 0,
         seed: fit.seed,
         generated_at: result.generated_at,
     };
 }
 
-module.exports = { loadVotes, gamesOf, board, boardForKind, dumpJsonl, boardView, styleOf };
+module.exports = { loadVotes, gamesOf, board, boardForKind, dumpJsonl, boardView, styleOf, MIN_GAMES };

@@ -351,10 +351,14 @@ function fitRatings(games, {
     betaRidge = 0.002,
     covariates = COVARIATES,
     minVotes = 10,
+    minGames = 0,
     disagreeAt = 0.5,
     voteWeights = null,
 } = {}) {
     const list = (Array.isArray(games) ? games : []).filter((g) => g && g.a && g.b);
+    // k>=20 gate (item 73): models under the bar are not ranked or banded at all. Off by default;
+    // the board passes 20. The votes themselves (and their weights) are untouched either way.
+    const gate = Math.max(0, Math.floor(Number(minGames) || 0));
     const empty = { models: [], bands: { raw: [], controlled: [] }, effects: {}, voters: { total: 0, downweighted: 0 }, votes: 0, bootstrap: 0, seed };
     if (!list.length) return empty;
 
@@ -442,14 +446,15 @@ function fitRatings(games, {
             },
         };
     }).sort((x, y) => y.raw.rating - x.raw.rating || x.model.localeCompare(y.model));
+    const ranked = gate > 0 ? rows.filter((r) => (counts.get(r.model) || 0) >= gate) : rows;
 
-    const rawBands = rankBands(rows.map((r) => ({ model: r.model, rating: r.raw.rating, ci_lower: r.raw.ci_lower, ci_upper: r.raw.ci_upper })));
-    const ctrlBands = rankBands(rows.map((r) => ({ model: r.model, rating: r.controlled.rating, ci_lower: r.controlled.ci_lower, ci_upper: r.controlled.ci_upper })));
+    const rawBands = rankBands(ranked.map((r) => ({ model: r.model, rating: r.raw.rating, ci_lower: r.raw.ci_lower, ci_upper: r.raw.ci_upper })));
+    const ctrlBands = rankBands(ranked.map((r) => ({ model: r.model, rating: r.controlled.rating, ci_lower: r.controlled.ci_lower, ci_upper: r.controlled.ci_upper })));
     const bandOf = (bands, model) => {
         const band = bands.find((b) => b.models.includes(model));
         return band ? band.label : null;
     };
-    for (const row of rows) {
+    for (const row of ranked) {
         row.raw.band = bandOf(rawBands, row.model);
         row.controlled.band = bandOf(ctrlBands, row.model);
     }
@@ -476,7 +481,8 @@ function fitRatings(games, {
     // The weight each vote carries, so the open dump can re-derive the same board from the file alone.
     const perVoteWeights = weighted.map((g) => ({ id: g.id == null ? null : String(g.id), weight: g.weight }));
     return {
-        models: rows,
+        models: ranked,
+        min_games: gate,
         vote_weights: perVoteWeights,
         bands: { raw: rawBands, controlled: ctrlBands },
         effects,
