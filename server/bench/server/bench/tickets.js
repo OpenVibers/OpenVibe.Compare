@@ -70,6 +70,25 @@ function sumMeasured(values) {
     return total;
 }
 
+/** A quartile of a sorted list, linearly interpolated (the R-7 rule spreadsheets use). */
+function quantile(sorted, q) {
+    const at = (sorted.length - 1) * q;
+    const lo = Math.floor(at);
+    return sorted[lo] + (sorted[Math.min(lo + 1, sorted.length - 1)] - sorted[lo]) * (at - lo);
+}
+
+/**
+ * The spread of trial times: how many were measured, how many were not, and the median and quartiles. Fewer than
+ * TRIAL_MIN measured times give no median and no IQR (null), so one lucky trial is never a latency.
+ */
+function timeSpread(values) {
+    const known = values.filter((v) => v != null).sort((a, b) => a - b);
+    const enough = known.length >= TRIAL_MIN;
+    const q1 = enough ? Math.round(quantile(known, 0.25)) : null;
+    const q3 = enough ? Math.round(quantile(known, 0.75)) : null;
+    return { n: known.length, unmeasured: values.length - known.length, median: enough ? Math.round(quantile(known, 0.5)) : null, q1, q3, iqr: enough ? q3 - q1 : null };
+}
+
 class Problems {
     constructor() { this.list = []; }
     add(path, message) { this.list.push({ path, message }); return this; }
@@ -237,8 +256,9 @@ function scoreTicket(trials) {
  */
 function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
     const groups = new Map();
-    for (const run of runs) {
-        if (!run) continue;
+    const when = (run) => { const t = run.created_at == null ? NaN : new Date(run.created_at).getTime(); return Number.isFinite(t) ? t : 0; };
+    const ordered = (Array.isArray(runs) ? runs : []).filter(Boolean).sort((a, b) => when(a) - when(b));
+    for (const run of ordered) {
         const runEffort = run.settings && run.settings.effort != null ? String(run.settings.effort) : null;
         if (effort != null && String(effort) !== (runEffort == null ? 'default' : runEffort)) continue;
         const key = `${String(run.model)}\u0000${runEffort == null ? 'default' : runEffort}`;
@@ -255,7 +275,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
                 score: num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
-                tokens: numOrNull(task.tokens), run: run.id,
+                tokens: numOrNull(task.tokens), run: run.id, failed: typeof task.failed === 'boolean' ? task.failed : null,
             });
         }
     }
@@ -271,6 +291,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const cost = sumMeasured(group.costs);
         const ms = sumMeasured(group.times);
         const tokens = sumMeasured(group.tokenCounts);
+        // Trials arrive in run order, so a ticket's first trial is its cold start (a fresh checkout, a model not yet
+        // loaded) and the rest are warm. A failed attempt is counted only where the trial says whether it failed:
+        // stored runs read back without that mark give null (not recorded), never 0.
+        const allTrials = [...group.trialsByTicket.values()];
+        const marked = allTrials.flat().filter((t) => t.failed != null);
         entries.push({
             model: group.model,
             effort: group.effort,
@@ -290,6 +315,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             tokens: tokens == null ? null : Math.round(tokens),
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
             insufficient_trials: kk < TRIAL_MIN,
+            failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
+            latency: {
+                cold: timeSpread(allTrials.map((list) => list[0].ms)),
+                warm: timeSpread(allTrials.flatMap((list) => list.slice(1).map((t) => t.ms))),
+            },
             per_ticket: perTicket.map((t) => ({
                 task_id: t.task_id,
                 trials: t.trials,
@@ -311,5 +341,5 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
 
 module.exports = {
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, sumMeasured, timeSpread,
 };

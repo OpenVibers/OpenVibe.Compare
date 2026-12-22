@@ -59,13 +59,21 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "cost_usd": 0.31, "solved": 3,
       "cost_per_solved": 0.103333,  // every trial's cost ÷ the tickets solved at least once
       "insufficient_trials": false,
+      "failed_attempts": null,      // attempts that crashed or gave no result; null when the runs do not record it
+      "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
+        "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
+        "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
+      },
       "per_ticket": [{ "task_id": "…", "trials": 3, "passes": 3, "pass_at_1": 1, "pass_at_k": true, "cost_usd": 0.1 }]
     }]
   }
 }
 ```
 
-A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. The suite file
+A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
+token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
+median and IQR need three measured times. The runner records the model the executor says actually ran as
+`route.ran` (null when it does not say), and counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
 scheduled.

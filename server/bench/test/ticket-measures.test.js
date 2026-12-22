@@ -1,0 +1,88 @@
+'use strict';
+
+/**
+ * CMP-02: what a completed ticket cost and took, measured honestly over repeated trials. An executor that crashes or
+ * reports nothing leaves cost and time unknown (null), never 0; a failed attempt is counted apart; the model that
+ * actually ran is recorded only when the executor says so; and time is split into a cold first trial and warm
+ * repeats with a median and IQR that need at least three measured trials.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const tickets = require('../server/bench/tickets');
+const runner = require('../server/bench/ticket-runner');
+const cli = require('../scripts/ticket-suite');
+
+function ticketDoc(id) {
+    return {
+        id, goal: 'The example test passes.', check: { kind: 'command', value: `node test/${id}.test.js` },
+        fixture: { repo: 'https://github.com/OpenVibers/OpenVibe.Bench', ref: '0'.repeat(40), check_patch: 'diff --git a/test/x b/test/x\n' },
+        source: { repository: 'OpenVibers/OpenVibe.Bench', pull_request: 1, merge_commit: '0'.repeat(40) },
+    };
+}
+
+const suite = { format: tickets.FORMAT, suite: 'measure-suite', title: 'Measure suite', models: ['local'], trials: 3, tickets: ['alpha', 'beta', 'gamma'].map(ticketDoc) };
+
+test('a crashed or silent attempt is a failed attempt with unknown cost and time, never 0', async () => {
+    const out = await runner.runSuite({
+        suite, run: true, trials: 3, models: ['local'],
+        execute: ({ ticket, trial }) => {
+            if (ticket.id === 'beta' && trial === 2) throw new Error('the harness died');
+            if (ticket.id === 'gamma' && trial === 3) return { passed: true, failed: true };
+            return { passed: true, cost_usd: 0.002, ms: trial === 1 ? 9000 : 1000 + trial * 100, tokens: 50, resolved_model: 'qwen3-coder-30b-q4' };
+        },
+    });
+    assert.equal(out.ok, true);
+    const crashed = out.runs[1].tasks.find((t) => t.task_id === 'beta');
+    assert.equal(crashed.score, 0, 'a crash is not a solve');
+    assert.equal(crashed.cost_usd, null, 'unknown cost is null');
+    assert.equal(crashed.ms, null, 'unknown time is null');
+    assert.equal(crashed.tokens, null, 'unknown tokens are null');
+    assert.equal(out.runs[1].cost_usd, null, 'a trial with an unknown part has no total cost');
+    assert.equal(out.runs[2].tasks.find((t) => t.task_id === 'gamma').score, 0, 'an attempt marked failed never passes');
+    assert.equal(out.runs[0].cost_usd, 0.006, 'a fully measured trial keeps its total');
+
+    const row = out.table[0];
+    assert.equal(row.failed_attempts, 2);
+    assert.equal(row.cost_usd, null, 'no spurious total over unknown costs');
+    assert.equal(row.cost_per_solved, null, 'no spurious cost per solved');
+    assert.equal(row.cost_n, 1, 'one of three trials has a known cost');
+    assert.match(cli.tableLines(out.table)[0], /failed attempts 2/);
+});
+
+test('route.ran is the model the executor says ran, and unknown when it does not say', async () => {
+    const said = await runner.runSuite({ suite, run: true, models: ['local'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1, resolved_model: 'qwen3-coder-30b-q4' }) });
+    assert.equal(said.runs[0].route.requested, 'local');
+    assert.equal(said.runs[0].route.ran, 'qwen3-coder-30b-q4');
+    assert.equal(said.runs[0].cost_usd, 0, 'a measured 0 stays 0');
+    const silent = await runner.runSuite({ suite, run: true, models: ['local'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1 }) });
+    assert.equal(silent.runs[0].route.ran, null, 'the requested alias is not assumed to be what ran');
+    const mixed = await runner.runSuite({ suite, run: true, models: ['local'], execute: ({ ticket }) => ({ passed: true, ms: 5, resolved_model: ticket.id === 'alpha' ? 'a' : 'b' }) });
+    assert.equal(mixed.runs[0].route.ran, null, 'two different models in one trial is not one model');
+    assert.equal(silent.table[0].failed_attempts, 0, 'every attempt recorded and none failed');
+});
+
+test('cold and warm times have their own median and IQR, and need three measured trials', async () => {
+    const out = await runner.runSuite({
+        suite, run: true, trials: 3, models: ['local'],
+        execute: ({ ticket, trial }) => ({ passed: true, cost_usd: 0.001, tokens: 10, ms: trial === 1 ? { alpha: 9000, beta: 10000, gamma: 12000 }[ticket.id] : { alpha: 1000, beta: 1200, gamma: 1400 }[ticket.id] + (trial - 2) * 100 }),
+    });
+    const { cold, warm } = out.table[0].latency;
+    assert.deepEqual(cold, { n: 3, unmeasured: 0, median: 10000, q1: 9500, q3: 11000, iqr: 1500 });
+    assert.equal(warm.n, 6);
+    assert.equal(warm.median, 1250);
+    assert.equal(warm.iqr, warm.q3 - warm.q1);
+    assert.ok(warm.median < cold.median, 'the cold start is not hidden in one average');
+
+    const two = tickets.timeSpread([800, null, 900]);
+    assert.deepEqual(two, { n: 2, unmeasured: 1, median: null, q1: null, q3: null, iqr: null }, 'two times are not a sample');
+});
+
+test('runs read back without an attempt mark give no failed-attempt count, not 0', () => {
+    const runs = [1, 2, 3].map((i) => ({ id: `r${i}`, model: 'local', settings: { effort: 'high' }, cost_usd: 0.001, ms: 10, tokens: 1, created_at: `2026-12-2${i}T00:00:00Z` }));
+    const tasksByRun = new Map(runs.map((r) => [r.id, [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms: r.id === 'r1' ? 50 : 10, tokens: 1 }]]));
+    const row = tickets.scoreRuns([...runs].reverse(), tasksByRun).entries[0];
+    assert.equal(row.failed_attempts, null);
+    assert.equal(row.latency.cold.n, 1, 'the oldest run is the cold trial, whatever order the rows came in');
+    assert.equal(row.latency.cold.median, null);
+    assert.equal(row.latency.warm.n, 2);
+});

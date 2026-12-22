@@ -47,7 +47,7 @@ function list(value, fallback) {
 
 /** A stable line the report quotes: pass@1, pass^k and cost per solved for each model and effort. */
 function tableLines(entries) {
-    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + e.cost_per_solved.toFixed(4)}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
+    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + e.cost_per_solved.toFixed(4)}${e.failed_attempts ? ` · failed attempts ${e.failed_attempts}` : ''}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
 async function callJson(base, pathname, { method = 'GET', body, token } = {}) {
@@ -102,9 +102,10 @@ function executeWith(command, input, logPath) {
             for (let i = lines.length - 1; i >= 0; i--) {
                 try { return resolve(JSON.parse(lines[i])); } catch { /* earlier lines are not the result */ }
             }
-            resolve({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: `the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}` });
+            // No result line: a failed attempt whose cost and time are unknown (null), never a free, instant trial.
+            resolve({ passed: false, failed: true, check_output: `the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}` });
         });
-        child.on('error', (error) => { clearTimeout(timer); resolve({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: error.message }); });
+        child.on('error', (error) => { clearTimeout(timer); resolve({ passed: false, failed: true, check_output: error.message }); });
     });
 }
 
