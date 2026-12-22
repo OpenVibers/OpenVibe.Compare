@@ -513,13 +513,15 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         return out;
     }
 
-    /** A ready round this person has not judged and did not start, with two entries shuffled and identities hidden. */
+    /** A ready round this person has not judged and did not start, with two entries shuffled and identities hidden.
+     *  A daily round never: its answers are named on the public daily page, so it cannot be judged blind (FIX Compare#252). */
     async function nextJudgement({ kind, subject, random: rng = random, extraCreators = [] } = {}) {
         const creators = (extraCreators || []).filter(Boolean);
         const row = await db.maybe(
             `SELECT r.* FROM bench_rounds r
              WHERE r.kind_id = $1 AND r.status = 'finished' AND r.created_by <> $2
                AND NOT (r.created_by = ANY($3::text[]))
+               AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)
                AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2
                AND NOT EXISTS (SELECT 1 FROM bench_judgements j WHERE j.round_id = r.id AND j.subject = $2)
              ORDER BY r.created_at, r.id LIMIT 1`,
@@ -552,6 +554,11 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 let left = null;
                 let right = null;
                 if (judge === 'human_pairwise' || judge === 'game_outcome' || judge === 'audience_poll') {
+                    // A daily round's answers are named on the public daily page: a pairwise vote on one is not
+                    // blind, so no path (signed-in, guest, relay, MCP, Showcase, Arena, /battle) may record one.
+                    if (await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) {
+                        throw new BenchError(409, 'bench.daily_round_not_votable', 'This round is shown by name on the daily page, so it cannot be judged blind.');
+                    }
                     // A voter never judges a round they started: a person never judges their own, and the
                     // service that relays an anonymous vote never judges a round it started itself.
                     const extra = (extraCreators || []).filter(Boolean);

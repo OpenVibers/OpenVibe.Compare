@@ -111,6 +111,61 @@ const clock = () => CLOCK;
         assert.deepStrictEqual([vote.ok, vote.status], [false, 404], 'and cannot be voted: ' + JSON.stringify(vote));
     });
 
+    await check('no voting path offers or records a daily round: signed-in, guest, relay, MCP, Showcase (FIX round 3)', async () => {
+        const dailyRows = await t.ctx.s.db.many("SELECT round_id, kind_id FROM bench_daily_rounds WHERE day = '2026-11-01' AND round_id IS NOT NULL ORDER BY kind_id");
+        const dailyIds = new Set(dailyRows.map((x) => x.round_id));
+        assert.ok(dailyIds.size >= 2, 'the day has rounds to guard');
+        const target = dailyRows.find((x) => x.kind_id === 'design.page');
+        const [left, right] = (await t.ctx.s.db.many('SELECT id FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 2', [target.round_id])).map((e) => e.id);
+        const votes = async () => Number(await t.ctx.s.db.value('SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = ANY($1::text[])', [[...dailyIds]]));
+        const carol = t.network.addUser('carol');
+        const relay = t.network.serviceToken({ sub: 'svc:design', audience: 'openvibe.bench', cap: ['bench.judgement.cast'] });
+
+        // The store itself: no blind pair is a daily round, for anyone.
+        for (const kind of ['design.page', 'design.ui', 'design.svg']) {
+            const pair = await t.ctx.bench.nextJudgement({ kind, subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2C3' });
+            assert.ok(!pair || !dailyIds.has(pair.round.id), kind + ': nextJudgement offered a daily round');
+        }
+        // Signed in.
+        const signed = await t.get('/api/v1/judgements/next?kind=design.page', { as: carol });
+        assert.strictEqual(signed.status, 200, signed.text);
+        assert.ok(!signed.json().pair && !(signed.json().round && dailyIds.has(signed.json().round.id)), 'signed-in next pair is a daily round: ' + signed.text);
+        const signedVote = await t.get('/api/v1/rounds/' + target.round_id + '/judgements', { as: carol, json: { pair: { left, right }, outcome: 'left' } });
+        assert.strictEqual(signedVote.status, 409, signedVote.text);
+        assert.strictEqual(signedVote.json().code, 'bench.daily_round_not_votable', signedVote.text);
+        // A guest (Bench's own cookie).
+        const guest = await t.get('/api/v1/judgements/next?kind=design.page');
+        assert.strictEqual(guest.status, 204, 'a guest gets no daily round: ' + guest.text);
+        // A relayed anonymous voter: neither the next pair nor the vote.
+        const relayNext = await t.get('/api/v1/judgements/next?kind=design.page', { bearer: relay, headers: { 'x-ov-voter': 'anon:daily-visitor' } });
+        assert.strictEqual(relayNext.status, 204, relayNext.text);
+        const relayVote = await t.get('/api/v1/rounds/' + target.round_id + '/judgements', {
+            bearer: relay, headers: { 'x-ov-voter': 'anon:daily-visitor' }, json: { pair: { left, right }, outcome: 'left' },
+        });
+        assert.strictEqual(relayVote.status, 409, relayVote.text);
+        assert.strictEqual(relayVote.json().code, 'bench.daily_round_not_votable', relayVote.text);
+        // MCP.
+        const mcpNext = await t.get('/mcp', { as: carol, json: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bench.next_pair', arguments: { kind: 'design.page' } } } });
+        assert.ok(![...dailyIds].some((id) => mcpNext.text.includes(id)), 'MCP next_pair offered a daily round: ' + mcpNext.text);
+        await t.get('/mcp', { as: carol, json: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bench.cast_judgement', arguments: { round: target.round_id, kind: 'design.page', left, right, outcome: 'left' } } } });
+        // Showcase: not in the gallery, not a round to open, not a vote, as a page or through the API.
+        const pairs = await t.get('/api/v1/showcase/pairs?limit=100');
+        assert.strictEqual(pairs.status, 200, pairs.text);
+        assert.ok(!pairs.json().pairs.some((x) => dailyIds.has(x.id)), 'the showcase gallery lists a daily round');
+        // (The showcase pages' GETs are 301s to Compare here; the API and the page's form post still answer.)
+        assert.strictEqual((await t.get('/api/v1/showcase/rounds/' + target.round_id)).status, 404);
+        const scVote = await t.get('/api/v1/showcase/rounds/' + target.round_id + '/vote', { method: 'POST', as: carol, json: { outcome: 'A' } });
+        assert.strictEqual(scVote.status, 404, scVote.text);
+        const scGuest = await t.get('/api/v1/showcase/rounds/' + target.round_id + '/vote', { method: 'POST', json: { outcome: 'A' }, secFetchSite: 'same-origin' });
+        assert.strictEqual(scGuest.status, 404, scGuest.text);
+        const formVote = await t.get('/showcase/round/' + target.round_id, { method: 'POST', as: carol, body: 'outcome=A', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+        assert.strictEqual(formVote.status, 302, formVote.text);
+        assert.strictEqual(formVote.headers.get('location'), '/showcase', 'the page form treats a daily round as no such round');
+        // Whatever the path, nothing was recorded.
+        assert.strictEqual(await votes(), 0, 'a vote on a daily round was recorded');
+        await assert.rejects(t.ctx.bench.castJudgement({ roundId: target.round_id, judge: 'human_pairwise', pair: { left, right }, outcome: 'left', subject: 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2C3' }), (e) => e.code === 'bench.daily_round_not_votable');
+    });
+
     await check('a day with no rounds says not_run per kind, prompts still curated', async () => {
         const r = await t.get('/api/v1/daily?date=2026-11-02');
         assert.strictEqual(r.status, 200, r.text);

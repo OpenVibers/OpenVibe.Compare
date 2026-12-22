@@ -8,6 +8,7 @@
 const assert = require('assert');
 const { createAi, buildChanges, normaliseDay, normaliseMonth } = require('../server/ai-data');
 const views = require('../server/ai-views');
+const { createApp } = require('../server/app');
 
 const NOW = () => '2026-11-15T12:00:00.000Z';
 const day = {
@@ -216,6 +217,91 @@ const run = (model, benchmark_id, created_at) => ({ id: `run_${++runSeq}`, model
     assert.strictEqual(none.unavailable, true);
     assert.strictEqual(none.digest, null);
     assert.strictEqual(none.month, '2026-11', 'bad month falls back to the clock month');
+
+    // ── FIX round 3 (review of 34cf7571) ──
+    // The copy never calls a model new when a two-month read cannot tell first-seen from returning.
+    html = views.changesPage({ month: '2026-11', prevMonth: '2026-10', nextMonth: '2026-12', digest, fellBack: false, stale: null, unavailable: false });
+    assert.ok(!/first appear/.test(html), 'the lede does not say models first appear');
+    assert.ok(!/new models/i.test(html), 'the description does not say new models');
+    assert.match(html, /first seen or returning/);
+    const benchDigest = buildChanges({ runs: [run('x', 'bench.z', '2026-11-03T00:00:00.000Z'), run('x', 'bench.a', '2026-10-03T00:00:00.000Z')], month: '2026-11' });
+    html = views.changesPage({ month: '2026-11', prevMonth: '2026-10', nextMonth: '2026-12', digest: benchDigest, fellBack: false, stale: null, unavailable: false });
+    assert.ok(!/First run this month/.test(html), 'a benchmark back after a quiet month is not called a first run');
+    assert.match(html, /Active this month with no runs last month \(in the runs read\): bench\.z/);
+
+    // Rows read but none of them a run: unavailable, never a month of zero runs.
+    const junkOnly = createAi({
+        bench: { runs: async () => ({ data: { runs: [null, 'junk', { created_at: 'not-a-date', model: 'm' }] }, at: '2026-11-15T11:00:00.000Z', stale: false }), daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    const jo = await junkOnly.changes({ month: '2026-11' });
+    assert.strictEqual(jo.unavailable, true, 'malformed-only rows are a failed read');
+    assert.strictEqual(jo.digest, null);
+    html = views.changesPage(jo);
+    assert.match(html, /could not be read just now/);
+    assert.ok(!/0 public runs/.test(html), 'no real-looking zero');
+    // A full page of junk (the paging stops on it) is no different.
+    const junkPage = createAi({
+        bench: { runs: async () => ({ data: { runs: Array.from({ length: 100 }, () => ({ created_at: 'nope' })) }, at: '2026-11-15T11:00:00.000Z', stale: false }), daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    assert.strictEqual((await junkPage.changes({ month: '2026-11' })).unavailable, true);
+    // Some rows unreadable: the counts are shown as a floor, and a page that failed later is said.
+    html = views.changesPage({ month: '2026-11', prevMonth: '2026-10', nextMonth: '2026-12', digest: mixed, fellBack: false, stale: null, unavailable: false });
+    assert.match(html, /4 rows read could not be understood and are not counted, so these counts are a floor/);
+    html = views.changesPage(ms);
+    assert.match(html, /A later page of runs could not be read/);
+    // A truly empty read is Bench saying there are none: a real zero.
+    const emptyRead = createAi({
+        bench: { runs: async () => ({ data: { runs: [] }, at: '2026-11-15T11:00:00.000Z', stale: false }), daily: async () => null, isKindId: () => true, isBenchmarkId: () => true, isModelName: () => true, normaliseTab: (t) => t },
+        now: NOW, log: { warn() {} },
+    });
+    assert.strictEqual((await emptyRead.changes({ month: '2026-11' })).unavailable, false);
+
+    // Malformed daily kinds are dropped and counted, never a 503; a read with no usable kind is unavailable.
+    const junkDay = {
+        date: '2026-11-01',
+        kinds: [
+            null, 'junk', 7, [], { prompt: 'no kind id' }, { kind_id: { x: 1 } },
+            { kind_id: 'design.ui', prompt: { not: 'text' }, status: 'weird', reason: '<b>internal</b>', errored: 'lots', entries: [null, 'x', { model: { a: 1 }, provider: 3, ms: 'slow', cost_usd: 'NaN', tokens: true, render_url: 'javascript:alert(1)' }] },
+            day.kinds[0],
+        ],
+    };
+    const junkDayAi = createAi({ bench: fakeBench({ dailyRead: { data: junkDay, at: '2026-11-15T11:00:00.000Z', stale: false } }), now: NOW, log: { warn() {} } });
+    const jd = await junkDayAi.daily({ date: '2026-11-01' });
+    assert.strictEqual(jd.unavailable, false);
+    assert.deepStrictEqual(jd.day.kinds.map((k) => k.kind_id), ['design.ui', 'design.page']);
+    assert.strictEqual(jd.day.unreadable, 6);
+    const ui = jd.day.kinds[0];
+    assert.deepStrictEqual([ui.prompt, ui.status, ui.reason, ui.errored, ui.entries.length], [null, null, null, 0, 1]);
+    assert.deepStrictEqual(ui.entries[0], { id: null, provider: null, model: null, ms: null, cost_usd: null, tokens: null, render_url: null });
+    html = views.dailyPage(jd);
+    assert.match(html, /6 of the day's prompts could not be read and are left out/);
+    assert.match(html, /The prompt could not be read\./);
+    assert.match(html, /This prompt's round could not be read\./, 'an unknown status is not dressed up as "no round ran"');
+    assert.ok(!html.includes('javascript:') && !html.includes('&lt;b&gt;internal'), 'junk never reaches the page');
+    const allJunk = createAi({ bench: fakeBench({ dailyRead: { data: { date: '2026-11-01', kinds: [null, { kind_id: '' }] }, at: '2026-11-15T11:00:00.000Z', stale: false } }), now: NOW, log: { warn() {} } });
+    const aj = await allJunk.daily({ date: '2026-11-01' });
+    assert.strictEqual(aj.unavailable, true, 'no usable kind is a failed read, not an empty day');
+    assert.strictEqual(aj.day, null);
+
+    // Through the app: the daily page answers 200 on junk kinds, and /llms.txt never calls a returning model new.
+    const app = createApp({
+        getData: async () => [],
+        getCompute: async () => ({ checked_at: null, offers: [], unavailable: 'none' }),
+        ai: { ...junkDayAi, comparison: async () => ({ rows: [], tasks: [], updated_at: '2026-11-15T12:00:00.000Z' }) },
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const pageRes = await fetch(base + '/ai/daily?date=2026-11-01');
+        assert.strictEqual(pageRes.status, 200, 'malformed daily kinds never give a 503');
+        assert.match(await pageRes.text(), /A landing page for a fictional seed library\./);
+        const llms = await (await fetch(base + '/llms.txt')).text();
+        assert.match(llms, /\[What changed\]\(https:\/\/openvibe\.compare\/ai\/changes\): [^\n]*first seen or returning/);
+        assert.ok(!/ai\/changes\)[^\n]*new models/.test(llms), 'llms.txt does not call returning models new');
+    } finally { await new Promise((r) => server.close(r)); }
 
     console.log('ai-daily-changes: daily prompts and answers (sandboxed, named, errored counted), monthly digest paging and truncation, fallbacks flagged, hub links');
 })().catch((e) => { console.error(e); process.exit(1); });

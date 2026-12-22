@@ -188,6 +188,32 @@ function normaliseDay(value) {
     return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== d ? null : d;
 }
 
+/**
+ * One kind of a Bench daily read, kept only in the shape the page can draw (FIX round 3): a row that is
+ * not an object or has no kind id is dropped (the caller counts it), and every field is reduced to what
+ * it is allowed to be, so a malformed row can never throw the page into a 503 or print raw junk.
+ */
+const DAILY_STATUS = new Set(['created', 'skipped', 'failed', 'pending', 'not_run']);
+const finiteOrNull = (v) => (v == null || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Number(v));
+const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v : null);
+function dailyKind(k) {
+    if (!k || typeof k !== 'object' || Array.isArray(k) || !textOrNull(k.kind_id)) return null;
+    const errored = finiteOrNull(k.errored);
+    return {
+        kind_id: k.kind_id,
+        prompt: textOrNull(k.prompt),
+        status: DAILY_STATUS.has(k.status) ? k.status : null,
+        reason: k.reason === 'no_models' || k.reason === 'budget' ? k.reason : null,
+        round_id: textOrNull(k.round_id),
+        errored: errored != null && errored > 0 ? Math.floor(errored) : 0,
+        entries: (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e)).map((e) => ({
+            id: textOrNull(e.id), provider: textOrNull(e.provider), model: textOrNull(e.model),
+            ms: finiteOrNull(e.ms), cost_usd: finiteOrNull(e.cost_usd), tokens: finiteOrNull(e.tokens),
+            render_url: typeof e.render_url === 'string' && /^https:\/\//.test(e.render_url) ? e.render_url : null,
+        })),
+    };
+}
+
 /** A YYYY-MM month or null. */
 function normaliseMonth(value) {
     const m = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')) ? String(value) : null;
@@ -425,11 +451,15 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const wanted = normaliseDay(query.date);
         const date = wanted || today;
         const read = await benchClient.daily(date);
-        const kinds = read && read.data && Array.isArray(read.data.kinds) ? read.data.kinds : null;
+        const raw = read && read.data && Array.isArray(read.data.kinds) ? read.data.kinds : null;
+        // Rows that cannot be drawn are left out and counted; a read with rows but none usable is a failed
+        // read, never an empty day.
+        const kept = raw ? raw.map(dailyKind).filter(Boolean) : null;
+        const kinds = kept && (kept.length || !raw.length) ? kept : null;
         return {
             date, prev: dayShift(date, -1), next: dayShift(date, 1),
             fellBack: Boolean(query.date) && !wanted,
-            day: kinds ? { date: (read.data && read.data.date) || date, kinds } : null,
+            day: kinds ? { date, kinds, unreadable: raw.length - kinds.length } : null,
             unavailable: !kinds,
             stale: read && read.stale ? read.at : null,
         };
@@ -500,10 +530,16 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             before = { ts: oldestRow.created_at, id: String(oldestRow.id) };
         }
         const fellBack = Boolean(query.month) && !normaliseMonth(query.month);
+        const digest = buildChanges({ runs, month, truncated });
+        if (malformed) digest.totals.malformed = true;
+        // Rows were read but not one of them was a run (FIX round 3): that is a failed read, not a month of
+        // zero runs. A read that returned no rows at all is Bench saying there are none, and stays a zero.
+        if (digest.totals.read > 0 && digest.totals.malformedRows === digest.totals.read) {
+            return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack, digest: null, unavailable: true, stale };
+        }
         return {
             month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack,
-            digest: (() => { const d = buildChanges({ runs, month, truncated }); if (malformed && d && d.totals) d.totals.malformed = true; return d; })(),
-            unavailable: false, stale,
+            digest, unavailable: false, stale,
         };
     }
 
