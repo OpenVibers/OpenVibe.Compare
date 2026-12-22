@@ -4,9 +4,12 @@
 
 - **The ticket executor reports what ran, and what it does not know (CMP-02).** `scripts/ticket-executor.js` now
   prints `resolved_model`, the exact model the OpenVibe.Codes harness says answered (its result event's
-  `resolved_model`, else its init event's; null when it did not say). An agent that timed out, could not start or
-  ended without a result prints `failed: true` with null `cost_usd`, `ms`, `tokens` and `turns` instead of 0, so a
-  failed attempt no longer reads as free and instant.
+  `resolved_model`, else its init event's; null when it did not say). A label that is not a non-blank string is
+  unknown: it never prints as `[object Object]` and never overrides a valid one. An agent that timed out, could not
+  start, ended without a result or ended in an error (`is_error`, or any subtype but success) prints `failed: true`
+  with null `ms`, `tokens` and `turns` instead of 0, and a null `cost_usd` unless every call's cost was measured, so
+  a failed attempt no longer reads as free and instant. The ticket runner keeps a failed or unmeasured trial's time
+  and tokens null (and its run's totals with them) instead of turning them into 0.
 - **The matchmaker for battles.** A battle no longer takes a random finished round and always puts its first entry on
   side A. Every pair of every candidate round is now scored by what the vote is worth — `p(1-p) × (wA + wB)`, where
   `p = 1 / (1 + 10^((rB - rA) / 400))` is the chance the board gives the first side and `w` the width of each

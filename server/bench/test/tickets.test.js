@@ -308,6 +308,25 @@ function kitchen(over = {}) {
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });
 
+    await check('a failed or unmeasured trial keeps its time and tokens unknown, never an instant 0', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        const verified = (model) => ({ status: 'verified', actual_models: [model] });
+        const out = await runner.runSuite({ ...base, execute: async ({ model, ticket, trial }) => (
+            trial === 1 ? { model_evidence: verified(model), passed: false, failed: true, cost_usd: null, ms: null, tokens: null }
+                : trial === 2 && ticket.id === base.suite.tickets[0].id ? { model_evidence: verified(model), passed: false, failed: true, ms: 4000, tokens: 9 }
+                    : { model_evidence: verified(model), passed: true, cost_usd: 0.001, ms: 5, tokens: 7 }) });
+        for (const run of out.runs.slice(0, 2)) {
+            assert.strictEqual(run.tasks[0].ms, null, 'a failed trial is not timed');
+            assert.strictEqual(run.tasks[0].tokens, null);
+            assert.deepStrictEqual([run.ms, run.tokens], [null, null], 'a run with an unknown part has an unknown total');
+        }
+        assert.deepStrictEqual([out.runs[2].ms, out.runs[2].tokens], [5 * out.runs[2].tasks.length, 7 * out.runs[2].tasks.length]);
+        assert.strictEqual(out.table[0].ms, null, 'the gate does not read failed attempts as instant ones');
+        assert.strictEqual(out.table[0].ms_n, 1);
+        const thrown = await runner.runSuite({ ...base, execute: async () => { throw new Error('executor gone'); } });
+        assert.deepStrictEqual([thrown.runs[0].tasks[0].ms, thrown.runs[0].tasks[0].tokens, thrown.runs[0].ms], [null, null, null]);
+    });
+
     await check('a published gate judges this session only, not historical runs on the benchmark', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-publish-'));
         try {

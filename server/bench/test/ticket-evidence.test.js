@@ -290,6 +290,7 @@ check('early stdin failure cannot turn an unexecuted task into a passing trial',
     assert.strictEqual(result.passed, false);
     assert.strictEqual(result.cost_usd, null);
     assert.match(result.check_output, /input could not be delivered/);
+    assert.deepStrictEqual([result.failed, result.ms, result.tokens], [true, null, null], 'an unexecuted trial is failed and untimed, not instant');
 });
 
 check('model inputs, verified model attribution, and exact decimal equality are fail closed', async () => {

@@ -207,7 +207,7 @@ function executeWith(command, input, logPath) {
     return new Promise((resolve) => {
         const child = spawn('bash', ['-lc', command], { stdio: ['pipe', 'pipe', 'pipe'] });
         let out = '', err = '', stdinError = null;
-        const fail = (check_output) => resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output });
+        const fail = (check_output) => resolve({ passed: false, failed: true, cost_usd: null, ms: null, tokens: null, check_output });
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
         child.stdout.on('data', (d) => { out += d; });

@@ -15,8 +15,10 @@
  *
  * `resolved_model` is the exact model the Codes harness says answered (its result event's `resolved_model`, else
  * its init event's), and null when the harness did not say: a requested alias is never reported as what ran.
- * When the agent timed out, could not start or ended without a result, `failed` is true and cost, time, tokens
- * and turns are null (unknown), never 0, so a failed attempt cannot read as a free, instant one.
+ * A label that is not a non-blank string is unknown: it never overrides a valid one and is never printed. When the
+ * agent timed out, could not start, ended without a result or ended in an error, `failed` is true and time, tokens
+ * and turns are null (unknown), never 0, so a failed attempt cannot read as a free, instant one; its cost is null
+ * too unless every model call's cost was measured.
  *
  * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
  * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`) for the local model;
@@ -216,11 +218,24 @@ function completionCosts(fetch) {
     };
 }
 
-const resolvedOf = (event) => (event && event.resolved_model ? String(event.resolved_model).slice(0, 300) : null);
+/** A model label, or null (unknown): only a non-blank string without control characters names a model. */
+function modelLabel(value) {
+    if (typeof value !== 'string') return null;
+    const label = value.trim();
+    return label && !/[\u0000-\u001f\u007f]/.test(label) ? label.slice(0, 300) : null;
+}
+const resolvedOf = (event) => (event ? modelLabel(event.resolved_model) : null);
 
-/** An agent that timed out, could not start or left no result: what it spent and how long it took are unknown. */
-function failedAgent(text) {
-    return { failed: true, cost_usd: null, cost_usd_atoms: null, tokens: null, turns: null, ok: false, text: String(text || ''), resolved_model: null };
+/**
+ * An agent that timed out, could not start, left no result or ended in an error: how long it took, its tokens and
+ * its turns are unknown, and so is its spend unless every call's cost was measured (`atoms`, kept, never hidden).
+ */
+function failedAgent(text, { atoms = null, resolved_model = null, model_evidence = undefined } = {}) {
+    const cost = atoms == null ? null : usdOf(atoms);
+    return {
+        failed: true, cost_usd: cost, cost_usd_atoms: cost == null ? null : String(atoms), tokens: null, turns: null, ok: false,
+        text: String(text || ''), resolved_model: modelLabel(resolved_model), ...(model_evidence ? { model_evidence } : {}),
+    };
 }
 
 /**
@@ -263,19 +278,27 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs
             if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
         }
         if (!result) return failedAgent('the agent ended without a result');
+        const resolved = resolvedOf(result) || resolvedOf(init);
+        // A terminal error (the harness's `is_error`, or any subtype but success) is a failed attempt, not a
+        // comparable one: its time, tokens and turns are unknown; a fully measured spend stays.
+        if (result.is_error || (result.subtype != null && result.subtype !== 'success')) {
+            return failedAgent(String(result.result || 'the agent ended in an error'), {
+                atoms: costs.atoms(result.num_turns), resolved_model: resolved, model_evidence: costs.attribution(result.num_turns, modelName, false),
+            });
+        }
         const usage = result.usage || {};
         const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
         const amount = costs.atoms(result?.num_turns);
         const cost = usdOf(amount);
         return {
             failed: false,
-            resolved_model: resolvedOf(result) || resolvedOf(init),
-            model_evidence: costs.attribution(result.num_turns, modelName, !result.is_error),
+            resolved_model: resolved,
+            model_evidence: costs.attribution(result.num_turns, modelName, true),
             cost_usd: cost,
             cost_usd_atoms: cost == null ? null : String(amount),
             tokens,
             turns: Number(result.num_turns) || 0,
-            ok: !result.is_error,
+            ok: true,
             text: String(result.result || ''),
         };
     })();
@@ -316,22 +339,26 @@ async function main(raw) {
     return report(input, agent, graded, { ms: Date.now() - started, workspace });
 }
 
-/** The one line a trial prints. A failed agent's cost and time are null: the check still ran, the spend is unknown. */
+/**
+ * The one line a trial prints. Only an agent that says it finished cleanly (`failed: false` and `ok: true`) is
+ * comparable; any other is failed, with null time, tokens and turns: the check still ran.
+ */
 function report(input, agent, graded, { ms, workspace }) {
+    const failed = !(agent.failed === false && agent.ok === true);
     return {
         passed: graded.passed,
-        failed: agent.failed === true,
+        failed,
         cost_usd: agent.cost_usd,
         cost_usd_atoms: agent.cost_usd_atoms ?? null,
         model_evidence: agent.model_evidence || { status: 'unknown', actual_models: [] },
-        ms: agent.failed === true ? null : ms,
-        tokens: agent.tokens,
-        turns: agent.turns,
+        ms: failed ? null : ms,
+        tokens: failed ? null : agent.tokens,
+        turns: failed ? null : agent.turns,
         agent_ok: agent.ok,
-        agent_text: agent.text.slice(0, 2000),
+        agent_text: String(agent.text || '').slice(0, 2000),
         check_output: String(graded.check_output || '').slice(-MAX_OUTPUT),
         model: input.model,
-        resolved_model: agent.resolved_model || null,
+        resolved_model: modelLabel(agent.resolved_model),
         effort: input.effort,
         workspace,
     };
@@ -358,4 +385,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, failedAgent, report, failure };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, failedAgent, report, failure, modelLabel };

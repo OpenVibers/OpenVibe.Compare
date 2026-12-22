@@ -12,7 +12,10 @@
  *
  * The executor is injected. It receives one ticket trial and answers with what the check said:
  *
- *   execute({ ticket, model, effort, trial, session }) → { passed, cost_usd, model_evidence, ms, tokens, check_output }
+ *   execute({ ticket, model, effort, trial, session }) → { passed, failed, cost_usd, model_evidence, ms, tokens, check_output }
+ *
+ * A trial with `failed: true`, or without a measured time or token count, keeps that value null (unknown), and so
+ * does its run's total: an attempt that failed or was not measured never reads as an instant one.
  *
  * `scripts/ticket-executor.js` is the local implementation (an OpenVibe.Codes agent in a fresh checkout); a Codes
  * benchmark runner can implement the same shape. Because the check patch is applied by the executor after the
@@ -69,7 +72,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 try {
                     out = await execute({ ticket, model, effort: thePlan.effort, trial, session: sessionId });
                 } catch (err) {
-                    out = { passed: false, error: (err && err.message) || String(err), cost_usd: null, ms: 0, tokens: 0, check_output: '' };
+                    out = { passed: false, failed: true, error: (err && err.message) || String(err), cost_usd: null, ms: null, tokens: null, check_output: '' };
                 }
                 out = out && typeof out === 'object' ? out : { passed: false };
                 const expected = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
@@ -82,6 +85,9 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 const passed = out.passed === true && modelStatus === 'verified';
                 const evidence = { requested: model, expected, actual_models: actualModels, status: modelStatus };
                 const cost = Number.isFinite(out.cost_usd) && out.cost_usd >= 0 ? out.cost_usd : null;
+                // A failed trial's time and tokens, and any the executor did not measure, stay unknown (null), never
+                // 0: a failed or unmeasured attempt must not read as an instant one.
+                const measured = (v) => (out.failed === true || v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
                 results.push({
                     task_id: ticket.id,
                     score: passed ? 100 : 0,
@@ -90,8 +96,8 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                     // cost cap must fail the gate, not look free.
                     cost_usd: cost,
                     [tickets.USD_ATOMS]: tickets.measuredUsdAtoms(cost, out.cost_usd_atoms),
-                    ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
-                    tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
+                    ms: measured(out.ms),
+                    tokens: measured(out.tokens),
                     artifacts: [{ kind: 'check', passed, graded_passed: out.passed === true, model_evidence: evidence, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
                     ...(out.transcript_url ? { transcript_url: String(out.transcript_url).slice(0, 500) } : {}),
                 });
@@ -101,8 +107,9 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
             const evidence = results.map((r) => ({ task_id: r.task_id, ...r.artifacts[0].model_evidence }));
             const actual = [...new Set(evidence.flatMap((m) => m.actual_models))];
             const modelsVerified = evidence.every((m) => m.status === 'verified');
-            const ms = results.reduce((n, r) => n + r.ms, 0);
-            const tokens = results.reduce((n, r) => n + r.tokens, 0);
+            const total = (key) => (results.some((r) => r[key] == null) ? null : results.reduce((n, r) => n + r[key], 0));
+            const ms = total('ms');
+            const tokens = total('tokens');
             const score = results.length ? results.reduce((n, r) => n + r.score, 0) / results.length : 0;
             const runDoc = {
                 model,
