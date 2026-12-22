@@ -24,7 +24,15 @@ const VERIFIED = new Set(['matched', 'substituted', 'unpinned']);
 const PLACEHOLDER_MODELS = new Set(['', 'unknown', 'none', 'null', 'undefined', 'ai', 'auto', 'default', 'openvibe', 'router', 'stub', 'synthetic', 'economy', 'balanced', 'fast', 'private', 'cheapest', 'fastest']);
 const PLACEHOLDER_PROVIDERS = new Set(['', 'unknown', 'none', 'null', 'undefined', 'ai', 'auto', 'default', 'openvibe', 'router', 'stub', 'synthetic']);
 
-const clean = (v, n) => (v == null || typeof v === 'object' || String(v).trim() === '' ? null : String(v).trim().slice(0, n));
+/**
+ * Labels a router puts on a model id to say how it routed the call, not which model answered (openrouter's dummy:free and
+ * dummy:nitro, an OpenVibe tier as dummy@economy or "dummy (fast)"): one model under two labels is one model.
+ */
+const ROUTE_LABELS = new Set(['free', 'nitro', 'floor', 'online', 'extended', 'thinking', 'beta', 'exacto', 'economy', 'balanced', 'fast', 'private', 'cheapest', 'fastest', 'auto', 'default']);
+const LABELLED = /^(.+?)(?:\s*[:@]\s*([a-z]+)|\s*[([]\s*([a-z]+)\s*[)\]])$/;
+
+/** A name as text, or null: only a non-empty string names anything (a boolean, a number or an object is no identity). */
+const clean = (v, n) => (typeof v !== 'string' || v.trim() === '' ? null : v.trim().slice(0, n));
 
 /** A provider's canonical key: lower case, or null for a placeholder. */
 function canonProvider(p) {
@@ -35,16 +43,18 @@ function canonProvider(p) {
 }
 
 /**
- * A model's canonical key: lower case, without the vendor path a router puts before it (openai/gpt-4o → gpt-4o), or
- * null for a placeholder or one of OpenVibe.AI's routing aliases (openvibe/auto, openvibe/economy, …).
+ * A model's canonical key: lower case, without the vendor path a router puts before it (openai/gpt-4o → gpt-4o) and
+ * without the route labels after it (gpt-4o:free → gpt-4o), or null for a placeholder or one of OpenVibe.AI's routing
+ * aliases (openvibe/auto, openvibe/economy, …).
  */
 function canonModel(m) {
     const v = clean(m, 120);
     if (!v) return null;
     const k = v.toLowerCase().replace(/\s+/g, ' ');
     if (k === 'openvibe' || k.startsWith('openvibe/')) return null;
-    const bare = k.slice(k.lastIndexOf('/') + 1);
-    return PLACEHOLDER_MODELS.has(bare) ? null : bare;
+    let bare = k.slice(k.lastIndexOf('/') + 1).trim();
+    for (let m = bare.match(LABELLED); m && ROUTE_LABELS.has(m[2] || m[3]); m = bare.match(LABELLED)) bare = m[1].trim();
+    return PLACEHOLDER_MODELS.has(bare) || ROUTE_LABELS.has(bare) ? null : bare;
 }
 
 /** The model a canonical key names, without a dated snapshot or a "latest" tag: two snapshots are one model. */

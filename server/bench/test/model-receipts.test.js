@@ -157,6 +157,52 @@ function revealOf(round) {
         assert.deepStrictEqual({ models: unknown.models_verified, unverified: unknown.unverified, plural: unknown.verified_plural }, { models: 1, unverified: 2, plural: false });
     });
 
+    await check('verified-source-and-alias: one model under two route labels is one model, not a panel of two', async () => {
+        // A router's labels (dummy:free, dummy:nitro, dummy@economy, "dummy (fast)") say how a call was routed, not which model answered.
+        const labelled = panelOf([
+            { route: { ran: { provider: 'dummy', model: 'dummy:free' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'openrouter', model: 'openrouter/dummy:nitro' }, receipt: 'substituted' } },
+            { route: { ran: { provider: 'dummy', model: 'dummy@economy' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'dummy', model: 'Dummy (fast)' }, receipt: 'matched' } },
+        ]);
+        assert.deepStrictEqual({ models: labelled.models_verified, plural: labelled.verified_plural }, { models: 1, plural: false });
+        assert.match(panelWarning(labelled), /Not a comparison of different models/);
+        assert.strictEqual(receiptOf({ provider: 'dummy', model: 'dummy' }, { provider: 'dummy', model: 'dummy:nitro' }).receipt, 'matched');
+        // A label alone is no model, and a size tag is not a route label: qwen:7b and qwen:72b stay two models.
+        assert.strictEqual(receiptOf({ provider: 'dummy', model: 'dummy' }, { provider: 'dummy', model: 'free' }).receipt, 'unreported');
+        const sizes = panelOf([
+            { route: { ran: { provider: 'local', model: 'qwen:7b' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'local', model: 'qwen:72b' }, receipt: 'matched' } },
+        ]);
+        assert.strictEqual(sizes.verified_plural, true);
+        // The round and its reveal: OpenVibe.AI reports the one model under a different route label for each slot.
+        let n = 0;
+        const round = await roundWith({ runPatch: () => ({ provenance: { provider: 'dummy', model: ['dummy:free', 'dummy:nitro', 'dummy@economy'][n++ % 3] } }) });
+        assert.deepStrictEqual({ models: round.panel.models_verified, plural: round.panel.verified_plural }, { models: 1, plural: false });
+        assert.match(revealOf(round), /data-panel-warning="1">Not a comparison of different models/);
+    });
+
+    await check('typed-identity: only a name in text is a model or a provider; a boolean, a number or an object is Unknown', async () => {
+        const slot = { provider: 'beta', model: 'beta-2' };
+        for (const reported of [{ provider: 'beta', model: true }, { provider: true, model: 'beta-2' }, { provider: 'beta', model: 42 }, { provider: 'beta', model: ['beta-2'] }, { provider: 'beta', model: false }]) {
+            const r = receiptOf(slot, reported);
+            assert.deepStrictEqual({ receipt: r.receipt, ran: r.ran }, { receipt: 'unreported', ran: null }, JSON.stringify(reported));
+        }
+        // A stored row with such a label proves nothing either.
+        const odd = panelOf([
+            { route: { ran: { provider: 'acme', model: true }, receipt: 'matched' } },
+            { route: { ran: { provider: 'beta', model: 'beta-2' }, receipt: 'matched' } },
+        ]);
+        assert.deepStrictEqual({ models: odd.models_verified, unverified: odd.unverified, plural: odd.verified_plural }, { models: 1, unverified: 1, plural: false });
+        // Through the job: OpenVibe.AI's provenance carries a boolean model label; the entry says unknown, not "true".
+        const round = await roundWith({ runPatch: (body, pick) => ({ provenance: { provider: pick.provider, model: true } }) });
+        for (const e of round.entries) {
+            assert.deepStrictEqual([e.model, e.provider, e.route.receipt, e.route.ran], ['unknown', 'ai', 'unreported', null], JSON.stringify(e.route));
+        }
+        assert.deepStrictEqual({ models: round.panel.models_verified, plural: round.panel.verified_plural }, { models: 0, plural: false });
+        assert.match(revealOf(round), /<dt>Model<\/dt><dd>unknown<\/dd>/);
+    });
+
     await check('verified-source-and-alias: an echo of the request, a partial or a synthetic run is never the model that answered', async () => {
         // The run echoes the model it was asked for, but its provenance names nothing: the request is no proof.
         const echoed = await roundWith({ runPatch: (body) => ({ provenance: {}, model: body.route ? body.route.model : null, provider: body.route ? body.route.provider : null, output: { text: '<p>hi</p>', model: body.route ? body.route.model : null } }) });
