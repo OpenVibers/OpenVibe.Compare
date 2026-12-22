@@ -27,7 +27,7 @@ const { validateBenchmark, validateRun } = require('../bench/validate');
 const { canViewBenchmark } = require('../bench/registry');
 
 function createRegistryApi(ctx) {
-    const { config, principal, registry, sharing } = ctx;
+    const { config, principal, registry, sharing, daily } = ctx;
     const r = asyncRouter();
 
     r.use(express.json({ limit: '16mb' }));
@@ -308,9 +308,33 @@ function createRegistryApi(ctx) {
             }
             const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
             const offset = Math.max(0, Number(req.query.offset) || 0);
-            const runs = await registry.listRuns({ benchmark, model, kind, publicOnly: true, limit, offset });
+            let before = null;
+            if (req.query.before_ts != null || req.query.before_id != null) {
+                const ts = String(req.query.before_ts || '');
+                const bid = String(req.query.before_id || '');
+                if (!bid || bid.length > 64 || Number.isNaN(Date.parse(ts))) return problem(res, 400, 'bench.runs_bad_cursor', 'A cursor is wanted as ?before_ts=<instant>&before_id=<run id>.');
+                before = { ts, id: bid };
+            }
+            const runs = await registry.listRuns({ benchmark, model, kind, publicOnly: true, limit, offset, before });
             res.set('Cache-Control', 'public, max-age=60');
             return res.json({ count: runs.length, offset, runs, last_run: runs.length ? runs[0].created_at : null });
+        } catch (err) { return failed(res, err); }
+    });
+
+    // The daily prompts page's data: one day's prompt per design kind and the answers its round produced.
+    // Public like /runs; a day with no round yet still answers, with each kind 'not_run'.
+    r.get('/daily', async (req, res) => {
+        try {
+            const rawDate = String(req.query.date || '');
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return problem(res, 400, 'bench.daily_bad_date', 'A date is wanted as YYYY-MM-DD.');
+            const date = rawDate;
+            const dayMs = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00.000Z`) : NaN;
+            if (Number.isNaN(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== date) {
+                return problem(res, 400, 'bench.daily_bad_date', 'A date is wanted as YYYY-MM-DD.');
+            }
+            if (!daily || typeof daily.dailyFor !== 'function') return problem(res, 503, 'bench.daily_unavailable', 'The daily rounds are not available.');
+            res.set('Cache-Control', 'public, max-age=60');
+            return res.json(await daily.dailyFor(date));
         } catch (err) { return failed(res, err); }
     });
 

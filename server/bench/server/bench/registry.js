@@ -1252,7 +1252,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         return new Map(rows.map((r) => [r.benchmark_id, num(r.n)]));
     }
 
-    async function listRuns({ benchmark = null, model = null, kind = null, createdBy = null, verifiedOnly = false, publicOnly = false, limit = 20, offset = 0 } = {}) {
+    async function listRuns({ benchmark = null, model = null, kind = null, createdBy = null, verifiedOnly = false, publicOnly = false, limit = 20, offset = 0, before = null } = {}) {
         const where = [];
         const params = [];
         const add = (clause, value) => { params.push(value); where.push(clause.replace('?', `$${params.length}`)); };
@@ -1268,6 +1268,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (verifiedOnly) where.push("provenance = 'verified'");
         // A listing across benchmarks (a model's page) shows the public benchmarks' runs only.
         if (publicOnly) where.push("benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')");
+        if (before && before.ts != null && before.id != null) {
+            params.push(String(before.ts), String(before.id));
+            where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
+        }
         params.push(Math.min(100, Math.max(1, Number(limit) || 20)));
         const limitAt = params.length;
         params.push(Math.max(0, Number(offset) || 0));

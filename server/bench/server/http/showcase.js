@@ -55,7 +55,7 @@ async function loadPairs(ctx, opts) {
     const kinds = kind && kind !== 'all' ? (isPrivateKind(kind) ? [] : [kind]) : SHOWCASE_KIND_IDS;
     const limit = Math.min(100, Math.max(1, num(opts && opts.limit, 24)));
     const rows = await db.many(
-        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) ORDER BY r.created_at DESC, r.id LIMIT $2",
+        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id) ORDER BY r.created_at DESC, r.id LIMIT $2",
         [kinds, limit]);
     const out = [];
     for (const r of rows) {
@@ -76,7 +76,8 @@ async function loadRound(ctx, id, subject) {
     const r = await db.maybe(
         "SELECT r.*, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.id = $1",
         [String(id || '')]);
-    if (!r) return null;
+    // A daily round is named on the public daily page: the showcase is a blind vote, so it is not one of its pairs.
+    if (!r || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
     const entries = await entriesOf(db, r.id);
     if (entries.length < 2) {
         return { id: r.id, kind_id: r.kind_id, kind_name: r.kind_id, prompt: r.prompt, task_class: r.task_class, created_at: r.created_at, votes: 0, voted: false, revealed: false, ready: false, mode: 'script', limit_ms: renderLib.DEFAULT_LIMIT_MS, is_game: r.kind_id === 'games.play', slots: [] };

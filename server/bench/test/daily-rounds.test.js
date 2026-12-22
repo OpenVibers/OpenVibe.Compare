@@ -85,7 +85,7 @@ const clock = () => CLOCK;
         assert.strictEqual(rows[0].n, 9);
     });
 
-    await check('the rounds are real rounds: two entries each, and something to judge', async () => {
+    await check('the rounds are real rounds: two entries each, never offered blind (their answers are named on the daily page)', async () => {
         // The worker takes one queued round per pass, and there are nine of them.
         for (let i = 0; i < 12; i++) await t.tick();
         const rounds = await t.ctx.s.db.many("SELECT id, status FROM bench_rounds WHERE created_by = 'service:bench-daily'");
@@ -93,10 +93,13 @@ const clock = () => CLOCK;
         for (const round of rounds) {
             assert.strictEqual(round.status, 'finished', 'the round is ready to judge');
         }
+        for (const round of rounds) {
+            const usable = await t.ctx.s.db.value('SELECT COUNT(*)::int AS n FROM bench_entries WHERE round_id = $1 AND error IS NULL', [round.id]);
+            assert.ok(Number(usable) >= 2, 'two usable entries: ' + round.id);
+        }
+        // FIX Compare#252: a daily round's answers are public by name, so it is never a blind pair.
         const next = await t.get('/api/v1/judgements/next?kind=design.ui');
-        assert.strictEqual(next.status, 200, next.text);
-        assert.ok(next.json().left && next.json().right, 'there is something to judge');
-        assert.strictEqual(next.json().left.model, undefined, 'the pair is blind');
+        assert.strictEqual(next.status, 204, 'no daily round is handed out to judge blind: ' + next.text);
     });
 
     await check('what the day spent is written down', async () => {

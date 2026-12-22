@@ -178,6 +178,116 @@ function splitOf(fit, a, b, taskKind) {
     };
 }
 
+
+/** A YYYY-MM-DD day (real calendar date) or null; the daily page falls back to today on anything else. */
+function normaliseDay(value) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null;
+    if (!d) return null;
+    const t = Date.parse(`${d}T00:00:00.000Z`);
+    // Date.parse rolls 2026-02-30 over to March; only a date that round-trips is a real day.
+    return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== d ? null : d;
+}
+
+/**
+ * One kind of a Bench daily read, kept only in the shape the page can draw (FIX round 3): a row that is
+ * not an object or has no kind id is dropped (the caller counts it), and every field is reduced to what
+ * it is allowed to be, so a malformed row can never throw the page into a 503 or print raw junk.
+ */
+const DAILY_STATUS = new Set(['created', 'skipped', 'failed', 'pending', 'not_run']);
+const finiteOrNull = (v) => (v == null || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Number(v));
+const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v : null);
+function dailyKind(k) {
+    if (!k || typeof k !== 'object' || Array.isArray(k) || !textOrNull(k.kind_id)) return null;
+    const errored = finiteOrNull(k.errored);
+    return {
+        kind_id: k.kind_id,
+        prompt: textOrNull(k.prompt),
+        status: DAILY_STATUS.has(k.status) ? k.status : null,
+        reason: k.reason === 'no_models' || k.reason === 'budget' ? k.reason : null,
+        round_id: textOrNull(k.round_id),
+        errored: errored != null && errored > 0 ? Math.floor(errored) : 0,
+        entries: (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e)).map((e) => ({
+            id: textOrNull(e.id), provider: textOrNull(e.provider), model: textOrNull(e.model),
+            ms: finiteOrNull(e.ms), cost_usd: finiteOrNull(e.cost_usd), tokens: finiteOrNull(e.tokens),
+            render_url: typeof e.render_url === 'string' && /^https:\/\//.test(e.render_url) ? e.render_url : null,
+        })),
+    };
+}
+
+/** A YYYY-MM month or null. */
+function normaliseMonth(value) {
+    const m = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')) ? String(value) : null;
+    return m;
+}
+
+const dayShift = (day, days) => {
+    const t = new Date(`${day}T00:00:00.000Z`);
+    t.setUTCDate(t.getUTCDate() + days);
+    return t.toISOString().slice(0, 10);
+};
+const monthShift = (month, months) => {
+    const [y, m] = month.split('-').map(Number);
+    const t = new Date(Date.UTC(y, m - 1 + months, 1));
+    return t.toISOString().slice(0, 7);
+};
+
+/**
+ * The monthly digest from public runs, newest first as read: per model and per benchmark, this month's
+ * run count against the month before's. "New" means no runs in the month before *in the runs read* —
+ * the caller says how many were read and whether the read reached the month before's start, so a
+ * truncated read can never dress itself up as a complete month.
+ */
+function buildChanges({ runs = [], month, truncated = false } = {}) {
+    const [ry, rm] = String(month).split('-').map(Number);
+    const start = Date.UTC(ry, rm - 1, 1);
+    const prevStart = Date.UTC(ry, rm - 2, 1);
+    const nextStart = Date.UTC(ry, rm, 1);
+    const byModel = new Map();
+    const byBenchmark = new Map();
+    let thisCount = 0, prevCount = 0;
+    let malformedRows = 0;
+    let readFrom = null;
+    for (const run of runs) {
+        const at = run && typeof run === 'object' ? Date.parse(run.created_at) : NaN;
+        if (!Number.isFinite(at)) { malformedRows += 1; continue; }
+        readFrom = readFrom == null ? at : Math.min(readFrom, at);
+        if (at < prevStart || at >= nextStart) continue;
+        const cur = at >= start;
+        if (cur) thisCount += 1; else prevCount += 1;
+        const model = String((run && run.model) || '');
+        if (model) {
+            const m = byModel.get(model) || { model, this: 0, prev: 0, firstThis: null, lastThis: null };
+            if (cur) { m.this += 1; m.firstThis = m.firstThis == null ? at : Math.min(m.firstThis, at); m.lastThis = m.lastThis == null ? at : Math.max(m.lastThis, at); }
+            else m.prev += 1;
+            byModel.set(model, m);
+        }
+        const benchId = String((run && run.benchmark_id) || '');
+        if (benchId) {
+            const b = byBenchmark.get(benchId) || { benchmark: benchId, this: 0, prev: 0 };
+            if (cur) b.this += 1; else b.prev += 1;
+            byBenchmark.set(benchId, b);
+        }
+    }
+    const models = [...byModel.values()].map((m) => ({ ...m, delta: m.this - m.prev }));
+    const byDelta = (a, b) => b.delta - a.delta || b.this - a.this || a.model.localeCompare(b.model);
+    // "New" is only provable when the read actually covers all of last month; otherwise a model that
+    // merely ran before the read window (or in the unread part of last month) would be mislabeled.
+    const prevCovered = !truncated && readFrom != null && readFrom <= prevStart;
+    const newModels = models.filter((m) => m.this > 0 && m.prev === 0).sort((a, b) => a.firstThis - b.firstThis);
+    const gainers = models.filter((m) => m.delta > 0).sort(byDelta).slice(0, 8);
+    const quieter = models.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta || b.prev - a.prev).slice(0, 8);
+    const mostActive = models.filter((m) => m.this > 0).sort((a, b) => b.this - a.this || a.model.localeCompare(b.model)).slice(0, 10);
+    const benchmarks = [...byBenchmark.values()].sort((a, b) => b.this - a.this || a.benchmark.localeCompare(b.benchmark));
+    return {
+        month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1),
+        totals: { this: thisCount, prev: prevCount, read: runs.length, truncated: Boolean(truncated), prevCovered, malformedRows },
+        readFrom: readFrom == null ? null : new Date(readFrom).toISOString(),
+        newModels, gainers, quieter, mostActive,
+        newBenchmarks: benchmarks.filter((b) => b.this > 0 && b.prev === 0),
+        topBenchmarks: benchmarks.filter((b) => b.this > 0).slice(0, 10),
+    };
+}
+
 function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new Date().toISOString(), ttl = TTL_MS, bench = null, catalogue = null } = {}) {
     const clock = typeof now === 'function' ? now : () => new Date().toISOString();
     const benchClient = bench || createBenchClient({ fetchImpl, log, now: () => Date.parse(clock()) || Date.now() });
@@ -334,11 +444,110 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         return { rows, filters: query, availability: data.availability, stale: data.stale, measured_at: data.measured_at };
     }
 
+
+    /** One day's prompts and answers (the daily page). An unusable date falls back to today, flagged. */
+    async function daily(query = {}) {
+        const today = clock().slice(0, 10);
+        const wanted = normaliseDay(query.date);
+        const date = wanted || today;
+        const read = await benchClient.daily(date);
+        const raw = read && read.data && Array.isArray(read.data.kinds) ? read.data.kinds : null;
+        // Rows that cannot be drawn are left out and counted; a read with rows but none usable is a failed
+        // read, never an empty day.
+        const kept = raw ? raw.map(dailyKind).filter(Boolean) : null;
+        const kinds = kept && (kept.length || !raw.length) ? kept : null;
+        return {
+            date, prev: dayShift(date, -1), next: dayShift(date, 1),
+            fellBack: Boolean(query.date) && !wanted,
+            day: kinds ? { date, kinds, unreadable: raw.length - kinds.length } : null,
+            unavailable: !kinds,
+            stale: read && read.stale ? read.at : null,
+        };
+    }
+
+    /**
+     * The monthly digest (the what-changed page): public runs read newest-first in pages of 100, up to
+     * 500, stopping once the read reaches past the month before's start. `truncated` says the cap was
+     * hit before that, so "no runs last month" below is only ever as strong as the read behind it.
+     */
+    async function changes(query = {}) {
+        const month = normaliseMonth(query.month) || clock().slice(0, 7);
+        const [ry, rm] = month.split('-').map(Number);
+        const prevStart = Date.UTC(ry, rm - 2, 1);
+        const runs = [];
+        const seenRun = new Set();
+        let stale = null;
+        let truncated = false;
+        let malformed = false;
+        let firstRead = true;
+        // Cursor paging, not offsets (FIX round 2): each next page asks for runs strictly older than the
+        // last row of the page before, so inserts between pages cannot shift a run across a boundary and
+        // silently skip it. Dedupe remains as a guard for cached/overlapping pages.
+        let before = null;
+        let fetched = 0;
+        for (; fetched < 500;) {
+            const read = await benchClient.runs(before ? { limit: 100, before } : { limit: 100 });
+            if (!read) {
+                if (firstRead) return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack: Boolean(query.month) && !normaliseMonth(query.month), digest: null, unavailable: true, stale: null };
+                truncated = true;
+                break;
+            }
+            // A malformed page is a failed read, not an empty one: presenting it as zero runs would
+            // fabricate a month with no activity (FIX Compare#252).
+            if (!read.data || !Array.isArray(read.data.runs)) {
+                if (firstRead) return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack: Boolean(query.month) && !normaliseMonth(query.month), digest: null, unavailable: true, stale: null };
+                truncated = true;
+                malformed = true;
+                break;
+            }
+            firstRead = false;
+            if (read.stale && !stale) stale = read.at;
+            const page = read.data.runs;
+            // Offset paging over a list that moves between pages can serve the same run twice; dedupe by
+            // id so no model is double-counted (runs without an id fall back to their full identity).
+            for (const run of page) {
+                // Real runs carry an id; an id-less record has no safe identity to dedupe on, so it passes
+                // through (the digest's own shape checks still apply downstream).
+                if (run && run.id != null) {
+                    const key = `id:${run.id}`;
+                    if (seenRun.has(key)) continue;
+                    seenRun.add(key);
+                }
+                runs.push(run);
+            }
+            fetched += page.length;
+            let oldest = NaN;
+            let oldestRow = null;
+            for (let i = page.length - 1; i >= 0; i--) {
+                const row = page[i];
+                const at = row && typeof row === 'object' ? Date.parse(row.created_at) : NaN;
+                if (Number.isFinite(at)) { oldest = at; oldestRow = row; break; }
+            }
+            if (page.length < 100) break;
+            if (Number.isFinite(oldest) && oldest < prevStart) break;
+            if (fetched >= 500) truncated = Number.isFinite(oldest) && oldest >= prevStart;
+            if (!oldestRow || oldestRow.id == null) { truncated = true; break; }
+            before = { ts: oldestRow.created_at, id: String(oldestRow.id) };
+        }
+        const fellBack = Boolean(query.month) && !normaliseMonth(query.month);
+        const digest = buildChanges({ runs, month, truncated });
+        if (malformed) digest.totals.malformed = true;
+        // Rows were read but not one of them was a run (FIX round 3): that is a failed read, not a month of
+        // zero runs. A read that returned no rows at all is Bench saying there are none, and stays a zero.
+        if (digest.totals.read > 0 && digest.totals.malformedRows === digest.totals.read) {
+            return { month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack, digest: null, unavailable: true, stale };
+        }
+        return {
+            month, prevMonth: monthShift(month, -1), nextMonth: monthShift(month, 1), fellBack,
+            digest, unavailable: false, stale,
+        };
+    }
+
     return {
-        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit,
+        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit, daily, changes,
         bench: benchClient, catalogue: catClient, readRows, ttlMs: ttl,
         isKindId: benchClient.isKindId, isBenchmarkId: benchClient.isBenchmarkId, isModelName: benchClient.isModelName, normaliseTab: benchClient.normaliseTab,
     };
 }
 
-module.exports = { createAi, buildComparison, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
+module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
