@@ -140,4 +140,4 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
     return { ok: true, ran: true, session: sessionId, plan: thePlan, runs, table: scored.entries };
 }
 
-module.exports = { PROVIDERS, measured, plan, runSuite };
+module.exports = { PROVIDERS, ATTEMPT_FAILED, measured, plan, runSuite };
