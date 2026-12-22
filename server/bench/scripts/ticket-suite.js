@@ -101,12 +101,17 @@ function tableLines(entries) {
     return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + e.cost_per_solved.toFixed(4)}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
-function rankingsTable(body) {
-    const entries = body?.rankings?.entries;
+function rankingsTable(body, benchmark, effort) {
+    const rankings = body?.rankings;
+    if (rankings?.benchmark !== benchmark.id || rankings.benchmark_version !== benchmark.version
+        || rankings.metric !== 'tickets' || rankings.effort !== effort) {
+        throw new Error('rankings did not match the requested benchmark version, metric and effort');
+    }
+    const entries = rankings.entries;
     const metric = (value, max = Infinity) => value === null || (Number.isFinite(value) && value >= 0 && value <= max);
     if (!Array.isArray(entries) || !entries.length || !entries.every((row) => row
         && typeof row.model === 'string' && row.model.trim()
-        && (row.effort === null || typeof row.effort === 'string')
+        && (row.effort ?? 'default') === effort && (row.effort === null || typeof row.effort === 'string')
         && Number.isSafeInteger(row.k) && row.k >= 0
         && metric(row.pass_at_1, 1) && metric(row.pass_at_k, 1) && metric(row.cost_per_solved)
         && typeof row.insufficient_trials === 'boolean')) {
@@ -171,9 +176,12 @@ function executeWith(command, input, logPath) {
         child.stderr.on('data', (d) => { err += d.toString(); });
         child.stdin.end(JSON.stringify(input));
         const timer = setTimeout(() => child.kill('SIGKILL'), 30 * 60 * 1000);
-        child.on('close', () => {
+        child.on('close', (code, signal) => {
             clearTimeout(timer);
             if (logPath) fs.writeFileSync(logPath, err.slice(-20000));
+            if (code !== 0 || signal) {
+                return resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: `executor stopped (${signal || 'exit ' + code})` });
+            }
             const lines = out.trim().split('\n').filter(Boolean);
             for (let i = lines.length - 1; i >= 0; i--) {
                 try { return resolve(JSON.parse(lines[i])); } catch { /* earlier lines are not the result */ }
@@ -239,10 +247,17 @@ async function main() {
     if (base) {
         const key = benchmark.id + '@' + benchmark.version;
         try {
+            const { ulid } = require('openvibe-sdk/core');
             for (const run of out.runs) {
-                const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body: { ...run, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version } });
-                const id = made?.run?.id;
-                if (typeof id !== 'string' || !id.trim()) throw new Error('publication did not return a run ID');
+                const id = 'brn_' + ulid();
+                const body = { ...run, id, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version };
+                const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body });
+                const ack = made?.run;
+                if (ack?.id !== id || report.runs.includes(id) || ack.benchmark !== key
+                    || ack.benchmark_id !== benchmark.id || ack.benchmark_version !== benchmark.version
+                    || ack.session !== run.session || ack.model !== run.model || ack.settings?.effort !== effort) {
+                    throw new Error('publication receipt did not confirm this trial');
+                }
                 report.runs.push(id);
             }
             log('published ' + report.runs.length + ' runs on ' + key);
@@ -254,7 +269,7 @@ async function main() {
         if (!publicationFailed) {
             try {
                 const query = new URLSearchParams({ benchmark: key, metric: 'tickets', effort });
-                report.table = rankingsTable(await callJson(base, '/api/v1/rankings?' + query, { token }));
+                report.table = rankingsTable(await callJson(base, '/api/v1/rankings?' + query, { token }), benchmark, effort);
             } catch (err) {
                 log('rankings readback unavailable (' + err.message + '); gate and report use this session’s table');
             }

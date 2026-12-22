@@ -139,7 +139,7 @@ function kitchen(over = {}) {
         const row = out.table.find((e) => e.model === 'deepseek-flash' && e.effort === 'high');
         assert.ok(row, 'the table has the model and effort');
         assert.strictEqual(row.k, 3);
-        assert.strictEqual(row.pass_at_1, 0.666667);
+        assert.strictEqual(row.pass_at_1, 2 / 3);
         assert.strictEqual(row.pass_at_k, 0.5);
         assert.strictEqual(row.cost_usd, 0.006);
         assert.strictEqual(row.cost_per_solved, 0.003);
@@ -297,6 +297,7 @@ function kitchen(over = {}) {
             const second = await spawnCli(['--benchmark', report1.benchmark.id, '--gate-min-pass1', '0.9'], 'report2.json');
             assert.strictEqual(second.status, 0, `this session passes; historical rows must not judge it: ${second.stdout} ${second.stderr}`);
             const report2 = JSON.parse(fs.readFileSync(path.join(dir, 'report2.json'), 'utf8'));
+            assert.ok(report2.table.some((row) => row.model === 'deepseek-flash'), 'the matching historical table reads back from the real API');
             assert.strictEqual(report2.gate.ok, true, JSON.stringify(report2.gate));
             assert.deepStrictEqual(report2.gate.verdicts.map((v) => v.model), ['local'], 'only this session\'s model is judged');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }

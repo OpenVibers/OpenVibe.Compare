@@ -94,7 +94,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 session: sessionId,
                 tasks: results,
                 score: Math.round(score * 1000) / 1000,
-                cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
+                cost_usd: Number.isFinite(cost) ? cost : null,
                 ms,
                 tokens,
                 created_at: now().toISOString(),
@@ -103,7 +103,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
             runs.push(runDoc);
         }
     }
-    // The table is computed from the same shape the database will store, so a published run reads back identically.
+    // Judge the session from its original measurements, before publication or display rounding.
     const scored = require('./tickets').scoreRuns(runs.map((r, i) => ({ ...r, id: `trial-${i + 1}`, created_at: now().toISOString() })), tasksByRun, { effort: thePlan.effort });
     return { ok: true, ran: true, session: sessionId, plan: thePlan, runs, table: scored.entries };
 }

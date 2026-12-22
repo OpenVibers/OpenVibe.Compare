@@ -100,6 +100,22 @@ function promptFor(input) {
     ].filter((line) => line !== '').join('\n');
 }
 
+// A routed completion's top-level price can cover just the answering provider. Only an
+// itemized receipt can account for earlier attempts, including attempts that failed.
+function completionCost(body) {
+    const receipt = body?.x_openvibe;
+    if (receipt?.synthetic !== false || !Array.isArray(receipt.attempts) || !receipt.attempts.length) return null;
+    if (body.usage?.attempts !== undefined && body.usage.attempts !== receipt.attempts.length) return null;
+    if (receipt.fallback_used === true && receipt.attempts.length < 2) return null;
+    let total = 0;
+    for (const attempt of receipt.attempts) {
+        if (!attempt || attempt.synthetic || !Number.isFinite(attempt.cost_usd) || attempt.cost_usd < 0) return null;
+        total += attempt.cost_usd;
+    }
+    if (Number.isFinite(receipt.cost_usd) && receipt.cost_usd > total) return null;
+    return Number.isFinite(total) ? total : null;
+}
+
 /**
  * Codes' result can be a price estimate or the sum of only some responses. Both selected API adapters use
  * the injected transport for completions, summaries and retries. A dispatch with no explicit USD cost may
@@ -116,8 +132,7 @@ function completionCosts(fetch) {
                 const pathname = new URL(request?.url || request).pathname;
                 if (method === 'POST' && /\/chat\/completions\/?$/.test(pathname) && response.ok && !response.redirected) {
                     const body = await response.clone().json();
-                    const cost = body?.x_openvibe?.cost_usd;
-                    if (Number.isFinite(cost) && cost >= 0) calls[index] = cost;
+                    calls[index] = completionCost(body);
                 }
             } catch { /* telemetry must not change what the adapter receives */ }
             return response;
@@ -209,7 +224,7 @@ async function main(raw) {
     const graded = input.ticket.check.kind === 'command' ? await grade(input, workspace) : { passed: false, check_output: `a ${input.ticket.check.kind} check is not graded by the local executor` };
     return {
         passed: graded.passed,
-        cost_usd: agent.cost_usd == null ? null : Math.round(agent.cost_usd * 1e6) / 1e6,
+        cost_usd: agent.cost_usd,
         ms: Date.now() - started,
         tokens: agent.tokens,
         turns: agent.turns,

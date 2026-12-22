@@ -67,7 +67,7 @@ function sumMeasured(values) {
         if (n == null) return null;
         total += n;
     }
-    return total;
+    return Number.isFinite(total) ? total : null;
 }
 
 class Problems {
@@ -213,7 +213,7 @@ function scoreTicket(trials) {
         passes,
         pass_at_1: n ? passes / n : null,
         pass_at_k: n ? passes === n : false,
-        cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
+        cost_usd: cost,
         cost_n: list.filter((t) => numOrNull(t.cost_usd) != null).length,
         ms: ms == null ? null : Math.round(ms),
         ms_n: list.filter((t) => numOrNull(t.ms) != null).length,
@@ -279,12 +279,12 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             task_trials: totalPairs,
             tickets: perTicket.length,
             k: kk,
-            pass_at_1: totalPairs ? Math.round((passedPairs / totalPairs) * 1e6) / 1e6 : null,
-            pass_at_k: perTicket.length ? Math.round((fullyPassed / perTicket.length) * 1e6) / 1e6 : null,
+            pass_at_1: totalPairs ? passedPairs / totalPairs : null,
+            pass_at_k: perTicket.length ? fullyPassed / perTicket.length : null,
             solved,
-            cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
+            cost_usd: cost,
             cost_n: group.costs.filter((v) => v != null).length,
-            cost_per_solved: solved && cost != null ? Math.round((cost / solved) * 1e6) / 1e6 : null,
+            cost_per_solved: solved && cost != null ? cost / solved : null,
             ms: ms == null ? null : Math.round(ms),
             ms_n: group.times.filter((v) => v != null).length,
             tokens: tokens == null ? null : Math.round(tokens),
@@ -294,7 +294,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
                 task_id: t.task_id,
                 trials: t.trials,
                 passes: t.passes,
-                pass_at_1: t.pass_at_1 == null ? null : Math.round(t.pass_at_1 * 1e6) / 1e6,
+                pass_at_1: t.pass_at_1,
                 pass_at_k: t.pass_at_k,
                 cost_usd: t.cost_usd,
                 cost_n: t.cost_n,

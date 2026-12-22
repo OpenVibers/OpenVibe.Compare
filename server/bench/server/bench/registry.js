@@ -914,6 +914,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
             const latest = definitions.get(Math.max(...wanted));
             return {
                 benchmark: ref.id,
+                benchmark_version: ref.version,
                 metric: 'tickets',
                 kind: latest ? latest.kind : null,
                 effort: effort == null ? null : String(effort),
