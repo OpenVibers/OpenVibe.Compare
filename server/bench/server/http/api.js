@@ -161,7 +161,10 @@ function createApi(ctx) {
             if (isPrivateKind(round.kind_id) && round.blind && !(req.principal && req.principal.requester === (kindById(round.kind_id) || {}).submitter)) {
                 return problem(res, 404, 'bench.round_not_found', 'No such round.');
             }
-            res.set('Cache-Control', round.blind || isPrivateKind(round.kind_id) ? 'private, no-store' : 'public, max-age=60');
+            // Blind or revealed, the answer is this viewer's own (the names and the panel open to its creator and its
+            // voters), so no shared cache may keep it for the next person.
+            res.set('Cache-Control', 'private, no-store');
+            res.set('Vary', 'Authorization, Cookie');
             return res.json({ round });
         } catch (err) { return failed(res, err); }
     });

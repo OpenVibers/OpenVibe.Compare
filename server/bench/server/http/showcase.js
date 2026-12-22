@@ -255,7 +255,9 @@ function createShowcaseRoutes(ctx) {
         try {
             const round = await loadRound(ctx, String(req.params.id || ''), await viewerSubjectOf(req));
             if (!round) return problem(res, 404, 'bench.round_not_found', 'No such round.');
-            res.set('Cache-Control', round.revealed ? 'public, max-age=30' : 'private, no-store');
+            // The names open per viewer (a voter, or the round's creator): never a shared cache's copy for someone else.
+            res.set('Cache-Control', 'private, no-store');
+            res.set('Vary', 'Authorization, Cookie');
             return res.json({ round });
         } catch (err) {
             ctx.log.warn('[OpenVibe.Bench] showcase round failed:', (err && err.message) || err);

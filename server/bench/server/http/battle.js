@@ -17,7 +17,7 @@ const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
 const { battleUseThis } = require('../views/usethis');
 const { createBattles } = require('../bench/battles');
-const { routeOf, panelOf, panelWarning } = require('../bench/receipts');
+const { routeOf, verifiedOf, panelOf, panelWarning } = require('../bench/receipts');
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 
@@ -104,13 +104,16 @@ function revealView(battle, { baseUrl = '' } = {}) {
             + '<p class="bm-actions"><a class="bm-btn" href="/battle?kind=live.clip">Next pair</a></p>'
             + '</section>';
     }
-    // The name OpenVibe.AI reported, and what was asked for when that differs or was never confirmed.
+    // The model and provider OpenVibe.AI verifiably reported, and beside them what was asked for when that differs or
+    // was never confirmed: the request is never shown as the model that answered.
     const asked = (slot) => {
         const route = routeOf(slot);
-        const want = route.requested && route.requested.model;
-        if (route.receipt === 'substituted' && want) return '<div data-receipt="substituted"><dt>Asked for</dt><dd>' + esc(want) + '</dd></div>';
-        if (route.receipt === 'matched' || route.receipt === 'unpinned') return '';
-        return '<div data-receipt="unreported"><dt>Confirmed</dt><dd>No, not by OpenVibe.AI</dd></div>';
+        const want = route.requested && (route.requested.model || route.requested.provider)
+            ? [route.requested.provider, route.requested.model].filter(Boolean).join(' / ') : '';
+        const wanted = (mark) => (want ? '<div data-' + mark + '><dt>Asked for</dt><dd>' + esc(want) + '</dd></div>' : '');
+        if (verifiedOf(slot)) return route.receipt === 'substituted' ? wanted('receipt="substituted"') : '';
+        const why = route.receipt === 'synthetic' ? 'No: OpenVibe.AI answered with a synthetic stand-in' : 'No, not by OpenVibe.AI';
+        return wanted('requested="1"') + '<div data-receipt="unreported"><dt>Confirmed</dt><dd>' + esc(why) + '</dd></div>';
     };
     const warning = panelWarning(panelOf([battle.a, battle.b]));
     const fact = (slot, letter) => '<dl class="bt-facts" data-slot="' + esc(letter) + '">'

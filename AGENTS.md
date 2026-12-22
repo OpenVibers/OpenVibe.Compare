@@ -125,10 +125,13 @@ file and `test/compute.test.js` plus the repository checks the harness adds.
   model, not one provider's serving; under 20 calls or a failed feed is a dash, never zero.
 - Coding agents: only `provenance === 'verified'` runs; benchmark version and model form separate
   criteria; newest verified run per harness/cohort.
-- Model receipts (Bench rounds): each generated entry's `route` keeps `requested` (the slot asked for), `ran` (what
-  OpenVibe.AI reported) and `receipt` (`matched`, `substituted`, `unpinned`, `unreported`, `no_answer`;
-  [server/bench/server/bench/receipts.js](server/bench/server/bench/receipts.js)). A revealed round's `panel` claims
-  several models only when OpenVibe.AI reported two different ones; the battle reveal says so when it did not.
+- Model receipts (Bench rounds and evals): each generated entry's `route` keeps `requested` (the slot asked for), `ran`
+  (what OpenVibe.AI's run `provenance` reported, provider and model both, never a synthetic run, a routing alias or the
+  request's echo) and `receipt` (`matched`, `substituted`, `unpinned`, `unreported`, `synthetic`, `no_answer`;
+  [server/bench/server/bench/receipts.js](server/bench/server/bench/receipts.js)); unverified, the label is `unknown`.
+  Only Bench's own generation writes a receipt: a submitted entry's route loses those keys. A revealed round's `panel`
+  claims several models only when OpenVibe.AI reported two different canonical models (case, a vendor path and a dated
+  snapshot do not make another one); the battle reveal says so when it did not. A round read is `private, no-store`.
 - Plans: packages and memberships have separate units and are never ranked together.
 - Ranking: min–max within the comparison then a weighted mean on 0–100; equal values get 50;
   criteria with no measurements are excluded; all-zero weights leave everything unranked.

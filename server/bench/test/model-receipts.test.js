@@ -12,7 +12,7 @@ const { receiptOf, panelOf, panelWarning } = require('../server/bench/receipts')
 const { revealView } = require('../server/http/battle');
 
 /** A round of three generated answers, read back by the person who made it (the names are open to them). */
-async function roundWith(aiOptions) {
+async function roundWith(aiOptions, { keep = false } = {}) {
     const t = await boot({ aiOptions });
     const alice = t.network.addUser('alice');
     const task = await t.get('/api/v1/kinds/design.page/tasks', { as: alice, json: { prompt: 'A page for a tiny robot.', public: true } });
@@ -22,8 +22,27 @@ async function roundWith(aiOptions) {
     await t.tick();
     const r = await t.get(`/api/v1/rounds/${queued.json().round.id}`, { as: alice });
     assert.strictEqual(r.status, 200, r.text);
+    if (keep) return { t, alice, round: r.json().round };
     await t.close();
     return r.json().round;
+}
+
+/** A private eval's runs over a two-prompt suite, each asking for beta/beta-2, read back by their owner. */
+async function evalRunsWith(aiOptions, runs = 1) {
+    const t = await boot({ aiOptions, env: { BENCH_EVALS_PER_DAY: '5' } });
+    const alice = t.network.addUser('alice');
+    const created = await t.get('/api/v1/evals', { as: alice, json: { kind_id: 'vision.answer', name: 'Held-out suite', test_suite: [{ prompt: 'What is 2 + 2?' }, { prompt: 'What is 3 + 3?' }] } });
+    assert.strictEqual(created.status, 201, created.text);
+    const evalId = created.json().eval.id;
+    for (let i = 0; i < runs; i++) {
+        const run = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: { offers: [{ provider: 'beta', model: 'beta-2' }] } });
+        assert.strictEqual(run.status, 202, run.text);
+        await t.tick();
+    }
+    const r = await t.get(`/api/v1/evals/${evalId}/results`, { as: alice });
+    assert.strictEqual(r.status, 200, r.text);
+    await t.close();
+    return r.json().runs;
 }
 
 /** The reveal page of the first two answers of a round. */
@@ -42,9 +61,9 @@ function revealOf(round) {
         const swapped = receiptOf(slot, { provider: 'acme', model: 'alpha-1' });
         assert.strictEqual(swapped.receipt, 'substituted');
         assert.deepStrictEqual(swapped.requested, { provider: 'beta', model: 'beta-2' });
-        assert.deepStrictEqual(swapped.ran, { provider: 'acme', model: 'alpha-1' });
+        assert.deepStrictEqual(swapped.ran, { provider: 'acme', model: 'alpha-1', id: 'acme/alpha-1' });
         assert.strictEqual(receiptOf(slot, {}).receipt, 'unreported', 'the slot name alone is no proof');
-        assert.strictEqual(receiptOf({ provider: 'ai', model: null }, { model: 'gamma-3' }).receipt, 'unpinned');
+        assert.strictEqual(receiptOf({ provider: 'ai', model: null }, { provider: 'gamma', model: 'gamma-3' }).receipt, 'unpinned');
         assert.strictEqual(receiptOf({ provider: 'beta', model: null }, { provider: 'beta', model: 'beta-9' }).receipt, 'matched');
     });
 
@@ -55,8 +74,8 @@ function revealOf(round) {
         assert.strictEqual(panel.unverified, 2);
         assert.match(panelWarning(panel), /Not proven to be different models/);
         const one = panelOf([
-            { route: { ran: { model: 'alpha-1' }, receipt: 'matched' } },
-            { route: { ran: { model: 'beta-2' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'acme', model: 'alpha-1' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'beta', model: 'beta-2' }, receipt: 'matched' } },
             { error: 'it failed', route: { requested: { model: 'gamma-3' }, ran: null, receipt: 'no_answer' } },
         ]);
         assert.strictEqual(one.answers, 2, 'a failed entry is not an answer');
@@ -92,7 +111,7 @@ function revealOf(round) {
             { models: 1, substituted: 2, plural: false });
         const html = revealOf(round);
         assert.match(html, /data-panel-warning="1">Not a comparison of different models/);
-        assert.match(html, /<dt>Asked for<\/dt><dd>(beta-2|gamma-3)<\/dd>/);
+        assert.match(html, /<dt>Asked for<\/dt><dd>(beta \/ beta-2|gamma \/ gamma-3)<\/dd>/);
     });
 
     await check('when OpenVibe.AI does not say which model answered, nothing is claimed', async () => {
@@ -103,6 +122,140 @@ function revealOf(round) {
         const html = revealOf(round);
         assert.match(html, /Not proven to be different models/);
         assert.match(html, /<dt>Confirmed<\/dt><dd>No, not by OpenVibe.AI<\/dd>/);
+    });
+
+    await check('verified-source-and-alias: only a full, real provenance is a receipt, and aliases of one model are one model', async () => {
+        const slot = { provider: 'beta', model: 'beta-2' };
+        // A partial report (a model without its provider) is not a verified identity.
+        const partial = receiptOf(slot, { model: 'beta-2' });
+        assert.deepStrictEqual({ receipt: partial.receipt, ran: partial.ran }, { receipt: 'unreported', ran: null });
+        // OpenVibe.AI's synthetic stand-in is no model at all, whatever it calls itself.
+        const synthetic = receiptOf(slot, { provider: 'beta', model: 'beta-2', synthetic: true });
+        assert.deepStrictEqual({ receipt: synthetic.receipt, ran: synthetic.ran }, { receipt: 'synthetic', ran: null });
+        // A placeholder or a routing alias says who routed the call, not which model answered.
+        for (const reported of [{ provider: 'ai', model: 'unknown' }, { provider: 'beta', model: 'unknown' }, { provider: 'beta', model: 'openvibe/auto' }]) {
+            assert.strictEqual(receiptOf(slot, reported).receipt, 'unreported', JSON.stringify(reported));
+        }
+        // The canonical identity: case and a router's vendor path do not make another model; a named alias may answer
+        // as its dated snapshot, a named snapshot may not answer as another one.
+        const alias = receiptOf({ provider: 'openai', model: 'gpt-4o' }, { provider: 'OpenAI', model: 'openai/gpt-4o-2024-08-06' });
+        assert.strictEqual(alias.receipt, 'matched');
+        assert.strictEqual(alias.ran.id, 'openai/gpt-4o-2024-08-06');
+        assert.strictEqual(receiptOf({ provider: 'openai', model: 'gpt-4o-2024-05-13' }, { provider: 'openai', model: 'gpt-4o-2024-08-06' }).receipt, 'substituted');
+        // Two spellings of one model are one model, not a panel of two.
+        const spelled = panelOf([
+            { route: { ran: { provider: 'openai', model: 'gpt-4o' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'openrouter', model: 'openai/GPT-4o-2024-08-06' }, receipt: 'substituted' } },
+        ]);
+        assert.deepStrictEqual({ models: spelled.models_verified, plural: spelled.verified_plural }, { models: 1, plural: false });
+        // An unknown identity is kept apart: it is never counted as one more model.
+        const unknown = panelOf([
+            { route: { ran: { provider: 'ai', model: 'unknown' }, receipt: 'matched' } },
+            { route: { ran: { provider: 'acme', model: 'alpha-1' }, receipt: 'matched' } },
+            { route: { ran: { model: 'beta-2' }, receipt: 'matched' } },
+        ]);
+        assert.deepStrictEqual({ models: unknown.models_verified, unverified: unknown.unverified, plural: unknown.verified_plural }, { models: 1, unverified: 2, plural: false });
+    });
+
+    await check('verified-source-and-alias: an echo of the request, a partial or a synthetic run is never the model that answered', async () => {
+        // The run echoes the model it was asked for, but its provenance names nothing: the request is no proof.
+        const echoed = await roundWith({ runPatch: (body) => ({ provenance: {}, model: body.route ? body.route.model : null, provider: body.route ? body.route.provider : null, output: { text: '<p>hi</p>', model: body.route ? body.route.model : null } }) });
+        for (const e of echoed.entries) {
+            assert.strictEqual(e.route.receipt, 'unreported', JSON.stringify(e.route));
+            assert.strictEqual(e.route.ran, null);
+            assert.deepStrictEqual([e.model, e.provider], ['unknown', 'ai'], 'the label is not the model asked for');
+            assert.ok(e.route.requested && e.route.requested.model, 'what was asked for is kept apart');
+        }
+        assert.deepStrictEqual({ models: echoed.panel.models_verified, plural: echoed.panel.verified_plural }, { models: 0, plural: false });
+        // A provenance that names the model but not the provider: the slot's provider is not put in its place.
+        const partial = await roundWith({ runPatch: (body, pick) => ({ provenance: { model: pick.model } }) });
+        for (const e of partial.entries) {
+            assert.strictEqual(e.route.receipt, 'unreported');
+            assert.notStrictEqual(e.provider, e.route.requested.provider, 'the requested provider is not the one that answered');
+        }
+        assert.strictEqual(partial.panel.verified_plural, false);
+        // OpenVibe.AI's synthetic stand-in answered.
+        const synthetic = await roundWith({ runPatch: () => ({ synthetic: true }) });
+        for (const e of synthetic.entries) assert.strictEqual(e.route.receipt, 'synthetic');
+        assert.strictEqual(synthetic.panel.verified_plural, false);
+        assert.match(revealOf(synthetic), /synthetic stand-in/);
+    });
+
+    await check('verified-source-and-alias: a submitted entry cannot carry a receipt of its own', async () => {
+        const { t, alice, round } = await roundWith({ noProvenance: true }, { keep: true });
+        try {
+            const svc = t.network.serviceToken({ sub: 'svc:games', audience: 'openvibe.bench', cap: ['bench.entry.create'] });
+            const forged = await t.get(`/api/v1/rounds/${round.id}/entries`, {
+                bearer: svc, json: {
+                    provider: 'zeta', model: 'zeta-9', payload: { html: '<p>x</p>' },
+                    route: { provider: 'zeta', model: 'zeta-9', ran: { provider: 'zeta', model: 'zeta-9' }, receipt: 'matched', requested: { provider: 'zeta', model: 'zeta-9' } },
+                },
+            });
+            assert.strictEqual(forged.status, 201, forged.text);
+            const back = (await t.get(`/api/v1/rounds/${round.id}`, { as: alice })).json().round;
+            const entry = back.entries.find((e) => e.model === 'zeta-9');
+            assert.ok(entry, 'the submitted entry is there');
+            assert.deepStrictEqual([entry.route.ran, entry.route.receipt, entry.route.requested], [undefined, undefined, undefined]);
+            assert.strictEqual(back.panel.models_verified, 0, 'a caller-written receipt proves nothing');
+        } finally { await t.close(); }
+    });
+
+    await check('battle-eval-receipts: a switched or unreported provider keeps the request and the answer apart on the reveal', async () => {
+        // OpenVibe.AI answers with the model asked for, through another provider.
+        const switched = await roundWith({ runPatch: (body, pick) => ({ provenance: { provider: 'other', model: pick.model } }) });
+        const sw = switched.entries.find((e) => e.route.requested && e.route.requested.provider === 'beta');
+        assert.strictEqual(sw.route.receipt, 'substituted');
+        assert.deepStrictEqual([sw.provider, sw.model], ['other', 'beta-2'], 'the label is what answered');
+        assert.deepStrictEqual(sw.route.requested, { provider: 'beta', model: 'beta-2' }, 'the request is kept apart');
+        const swRound = { ...switched, entries: [sw, switched.entries.find((e) => e !== sw)] };
+        assert.match(revealOf(swRound), /data-receipt="substituted"><dt>Asked for<\/dt><dd>beta \/ beta-2<\/dd>/);
+        // OpenVibe.AI names the model but not the provider: the reveal does not claim the request ran.
+        const partial = await roundWith({ runPatch: (body, pick) => ({ provenance: { model: pick.model } }) });
+        const pa = partial.entries.find((e) => e.route.requested && e.route.requested.provider === 'beta');
+        const paRound = { ...partial, entries: [pa, partial.entries.find((e) => e !== pa)] };
+        const html = revealOf(paRound);
+        assert.match(html, /<dt>Model<\/dt><dd>unknown<\/dd><\/div><div data-requested="1"><dt>Asked for<\/dt><dd>beta \/ beta-2<\/dd><\/div><div data-receipt="unreported"><dt>Confirmed<\/dt>/);
+        assert.match(html, /Not proven to be different models/);
+    });
+
+    await check('battle-eval-receipts: an eval keeps what it asked for and what answered, also for a failed call and a retry', async () => {
+        // The first call fails upstream, the second answers through another provider; then the run is retried.
+        const runs = await evalRunsWith({
+            failWhen: (body, n) => n === 0,
+            runPatch: (body, pick) => ({ provenance: { provider: 'other', model: pick.model } }),
+        }, 2);
+        assert.strictEqual(runs.length, 2);
+        const byTime = runs.slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)));
+        const all = byTime.flatMap((r) => r.results);
+        assert.strictEqual(all.length, 4);
+        const failed = all.filter((x) => x.error);
+        assert.strictEqual(failed.length, 1, 'one call failed');
+        assert.deepStrictEqual([failed[0].receipt, failed[0].ran, failed[0].requested], ['no_answer', null, { provider: 'beta', model: 'beta-2' }]);
+        for (const x of all.filter((y) => !y.error)) {
+            assert.strictEqual(x.receipt, 'substituted', JSON.stringify(x));
+            assert.deepStrictEqual(x.requested, { provider: 'beta', model: 'beta-2' });
+            assert.deepStrictEqual([x.ran.provider, x.ran.model, x.provider, x.model], ['other', 'beta-2', 'other', 'beta-2']);
+        }
+        // The failed run's receipts are still there after the retry: each run keeps its own.
+        assert.ok(byTime.every((r) => r.status === 'ready' && r.results.length === 2));
+    });
+
+    await check('per-viewer-no-store: a revealed round is never kept by a shared cache', async () => {
+        const { t, alice, round } = await roundWith({}, { keep: true });
+        try {
+            assert.ok(round.panel, 'the creator sees the names and the panel');
+            const api = await t.get(`/api/v1/rounds/${round.id}`, { as: alice });
+            assert.strictEqual(api.status, 200, api.text);
+            assert.ok(!api.json().round.blind);
+            assert.strictEqual(api.headers.get('cache-control'), 'private, no-store');
+            const showcase = await t.get(`/api/v1/showcase/rounds/${round.id}`, { as: alice });
+            assert.strictEqual(showcase.status, 200, showcase.text);
+            assert.strictEqual(showcase.json().round.revealed, true);
+            assert.strictEqual(showcase.headers.get('cache-control'), 'private, no-store');
+            const anon = await t.get(`/api/v1/rounds/${round.id}`);
+            assert.strictEqual(anon.json().round.blind, true);
+            assert.strictEqual(anon.headers.get('cache-control'), 'private, no-store');
+        } finally { await t.close(); }
     });
 
     done();

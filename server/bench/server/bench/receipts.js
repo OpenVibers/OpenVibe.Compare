@@ -5,31 +5,78 @@
  *
  * OpenVibe.AI may run another model than the one named (11-17: a gpt-4.1-mini hint ran gpt-5-nano, and a panel of
  * "several" critics was one model). So an entry keeps both on its route, and a round claims several models only when
- * OpenVibe.AI reported at least two different ones among its usable answers. A label that came from the request alone,
- * never from OpenVibe.AI's report, is not proof of anything.
+ * OpenVibe.AI reported at least two different ones among its usable answers.
+ *
+ * Only a run's own `provenance` is a report, and only when it names both the provider and the model, is not a
+ * synthetic stand-in (OpenVibe.AI's stub) and does not name a routing alias (openvibe/auto, economy, …) or a
+ * placeholder. The request, the run's echo of it and the answer's own text are never proof of which model answered.
  *
  * receipt: 'matched'     the model that answered is the one asked for
- *          'substituted' OpenVibe.AI answered with another model
+ *          'substituted' OpenVibe.AI answered with another model or another provider
  *          'unpinned'    no model was named; OpenVibe.AI chose and reported it
- *          'unreported'  OpenVibe.AI did not say which model answered
+ *          'unreported'  OpenVibe.AI did not say (in full) which provider and model answered
+ *          'synthetic'   OpenVibe.AI's synthetic stand-in answered, not a model
  *          'no_answer'   the call failed, nothing answered
  */
 
-const clean = (v, n) => (v == null || String(v).trim() === '' ? null : String(v).trim().slice(0, n));
-const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const VERIFIED = new Set(['matched', 'substituted', 'unpinned']);
+/** Names that say who routed the call, not which model answered. */
+const PLACEHOLDER_MODELS = new Set(['', 'unknown', 'none', 'null', 'undefined', 'ai', 'auto', 'default', 'openvibe', 'router', 'stub', 'synthetic', 'economy', 'balanced', 'fast', 'private', 'cheapest', 'fastest']);
+const PLACEHOLDER_PROVIDERS = new Set(['', 'unknown', 'none', 'null', 'undefined', 'ai', 'auto', 'default', 'openvibe', 'router', 'stub', 'synthetic']);
 
-/** The receipt of one call: the slot it asked for and the model OpenVibe.AI reported (null when it reported none). */
+const clean = (v, n) => (v == null || typeof v === 'object' || String(v).trim() === '' ? null : String(v).trim().slice(0, n));
+
+/** A provider's canonical key: lower case, or null for a placeholder. */
+function canonProvider(p) {
+    const v = clean(p, 80);
+    if (!v) return null;
+    const k = v.toLowerCase();
+    return PLACEHOLDER_PROVIDERS.has(k) ? null : k;
+}
+
+/**
+ * A model's canonical key: lower case, without the vendor path a router puts before it (openai/gpt-4o → gpt-4o), or
+ * null for a placeholder or one of OpenVibe.AI's routing aliases (openvibe/auto, openvibe/economy, …).
+ */
+function canonModel(m) {
+    const v = clean(m, 120);
+    if (!v) return null;
+    const k = v.toLowerCase().replace(/\s+/g, ' ');
+    if (k === 'openvibe' || k.startsWith('openvibe/')) return null;
+    const bare = k.slice(k.lastIndexOf('/') + 1);
+    return PLACEHOLDER_MODELS.has(bare) ? null : bare;
+}
+
+/** The model a canonical key names, without a dated snapshot or a "latest" tag: two snapshots are one model. */
+function familyOf(key) {
+    return String(key || '').replace(/[-@_:](?:20\d{2}-?\d{2}-?\d{2}|latest)$/, '');
+}
+
+/** The verified identity OpenVibe.AI reported for a run, or null (and why) when it did not report one in full. */
+function reportedOf(reported) {
+    const r = reported && typeof reported === 'object' ? reported : {};
+    if (r.synthetic === true) return { ran: null, why: 'synthetic' };
+    const provider = canonProvider(r.provider);
+    const model = canonModel(r.model);
+    if (!provider || !model) return { ran: null, why: 'unreported' };
+    return { ran: { provider: clean(r.provider, 80), model: clean(r.model, 120), id: provider + '/' + model }, why: null };
+}
+
+/** The receipt of one call: the slot it asked for and the identity OpenVibe.AI reported (`{ provider, model, synthetic }`). */
 function receiptOf(slot, reported) {
-    const pinned = slot && slot.provider && slot.provider !== 'ai';
+    const pinned = slot && canonProvider(slot.provider);
     const requested = pinned ? { provider: clean(slot.provider, 80), model: clean(slot.model, 120) } : null;
-    const r = reported || {};
-    const ran = clean(r.model, 120) ? { provider: clean(r.provider, 80), model: clean(r.model, 120) } : null;
+    const { ran, why } = reportedOf(reported);
     let receipt;
-    if (!ran) receipt = 'unreported';
+    if (!ran) receipt = why;
     else if (!requested) receipt = 'unpinned';
-    else if ((requested.model == null || same(requested.model, ran.model))
-        && (ran.provider == null || same(requested.provider, ran.provider))) receipt = 'matched';
-    else receipt = 'substituted';
+    else {
+        const wantModel = canonModel(requested.model);
+        const gotModel = canonModel(ran.model);
+        // A named alias may answer as its dated snapshot (gpt-4o → gpt-4o-2024-08-06); a named snapshot must answer as itself.
+        const sameModel = wantModel == null || wantModel === gotModel || (familyOf(wantModel) === wantModel && familyOf(gotModel) === wantModel);
+        receipt = sameModel && canonProvider(requested.provider) === canonProvider(ran.provider) ? 'matched' : 'substituted';
+    }
     return { requested, ran, receipt };
 }
 
@@ -38,16 +85,32 @@ function failedReceipt(slot) {
     return { ...receiptOf(slot, null), receipt: 'no_answer' };
 }
 
+/** The receipt fields only Bench's own generation writes; a caller-supplied route never carries them. */
+const RECEIPT_KEYS = ['requested', 'ran', 'receipt'];
+function withoutReceipt(route) {
+    if (!route || typeof route !== 'object' || Array.isArray(route)) return route;
+    const out = { ...route };
+    for (const k of RECEIPT_KEYS) delete out[k];
+    return out;
+}
+
 function routeOf(entry) {
     let route = entry && entry.route;
     if (typeof route === 'string') { try { route = JSON.parse(route); } catch { route = null; } }
     return route && typeof route === 'object' ? route : {};
 }
 
+/** The identity an entry's receipt verifies (re-checked, so an old or odd row proves nothing), or null. */
+function verifiedOf(entry) {
+    const route = routeOf(entry);
+    if (!VERIFIED.has(route.receipt) || !route.ran) return null;
+    return reportedOf(route.ran).ran;
+}
+
 /**
  * What a round's answers prove: how many usable answers, how many different models OpenVibe.AI reported among them,
  * how many it substituted or did not report, and whether that is a verified comparison of several models.
- * Entries from before receipts were kept carry no receipt and count as unverified.
+ * Entries from before receipts were kept, and any whose identity is unknown, count as unverified and never as a model.
  */
 function panelOf(entries) {
     const usable = (entries || []).filter((e) => e && !e.error);
@@ -55,11 +118,10 @@ function panelOf(entries) {
     let unverified = 0;
     let substituted = 0;
     for (const e of usable) {
-        const route = routeOf(e);
-        const ran = route.ran && route.ran.model && route.receipt && route.receipt !== 'unreported' ? route.ran : null;
-        if (ran) models.add(String(ran.model).toLowerCase());
+        const ran = verifiedOf(e);
+        if (ran) models.add(familyOf(canonModel(ran.model)));
         else unverified++;
-        if (route.receipt === 'substituted') substituted++;
+        if (ran && routeOf(e).receipt === 'substituted') substituted++;
     }
     return {
         answers: usable.length,
@@ -80,4 +142,4 @@ function panelWarning(panel) {
         + (panel.unverified === 1 ? 'one of these answers.' : 'these answers.');
 }
 
-module.exports = { receiptOf, failedReceipt, panelOf, panelWarning, routeOf };
+module.exports = { receiptOf, failedReceipt, reportedOf, verifiedOf, withoutReceipt, panelOf, panelWarning, routeOf, canonModel, canonProvider, familyOf };

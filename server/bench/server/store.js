@@ -15,7 +15,7 @@ const ratingLib = require('./rating');
 const styleLib = require('./rating/style');
 const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
-const { panelOf } = require('./bench/receipts');
+const { panelOf, withoutReceipt } = require('./bench/receipts');
 const { createWillingReader } = require('./bench/willing');
 
 const BASE_ELO = ratingLib.BASE_ELO;
@@ -414,7 +414,11 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     }
 
     /** Insert an entry into a round; moves a room-submitted round to ready when it has two usable entries. */
-    async function addEntry({ roundId, provider, model, route, payload, costUsd = 0, ms = 0, tokens = 0, error = null, uiCheck = null, runId = null, claims = null }) {
+    async function addEntry({ roundId, provider, model, route, payload, costUsd = 0, ms = 0, tokens = 0, error = null, uiCheck = null, runId = null, claims = null, receipt = null }) {
+        // A model receipt is proof of which model answered: only Bench's own generation (jobs.js, `receipt`) writes it,
+        // never a caller's route, so a submitted entry cannot make a round look like several verified models.
+        route = withoutReceipt(route);
+        if (receipt && typeof receipt === 'object') route = { ...(route && typeof route === 'object' && !Array.isArray(route) ? route : {}), requested: receipt.requested || null, ran: receipt.ran || null, receipt: receipt.receipt || 'unreported' };
         return await s.tx(async () => {
             const r = await db.maybe('SELECT * FROM bench_rounds WHERE id = $1 FOR UPDATE', [String(roundId || '')]);
             if (!r) throw new BenchError(404, 'bench.round_not_found', 'No such Bench round.');

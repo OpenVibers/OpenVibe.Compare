@@ -244,10 +244,11 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
                 : (Number(usage.tokens_in) || 0) + (Number(usage.tokens_out) || 0)
                     || (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0)
                     || (Number(run.tokens) || 0);
-        const model = String(prov.model || run.model || (run.output && run.output.model) || (slot && slot.model) || 'unknown').slice(0, 120);
-        const provider = String(prov.provider || run.provider || (slot && slot.provider) || 'ai').slice(0, 80);
-        // What OpenVibe.AI itself says ran (never the slot's own name), beside what the slot asked for.
-        const reported = { model: prov.model || run.model || (run.output && run.output.model) || null, provider: prov.provider || run.provider || null };
+        // What OpenVibe.AI's provenance says ran, beside what the slot asked for. The label is that verified identity
+        // or 'unknown': never the slot's own name, the run's echo of the request or the answer's own text.
+        const receipt = receiptOf(slot, { provider: prov.provider, model: prov.model, synthetic: run.synthetic === true || prov.synthetic === true });
+        const model = receipt.ran ? receipt.ran.model : 'unknown';
+        const provider = receipt.ran ? receipt.ran.provider : 'ai';
         const ui_check = run.ui_check || (run.output && run.output.ui_check) || null;
         const html = /html_page/.test(kind || '') ? sanitizeHtml(text, { maxBytes: ai.maxHtmlBytes }) : text;
         // A showcase entry renders from its type's field (render.js payloadFor): { html } for a page that runs in the
@@ -266,7 +267,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             provider,
             ui_check,
             run_id: run.id || null,
-            ...receiptOf(slot, reported),
+            ...receipt,
         };
     }
 

@@ -48,7 +48,8 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                 const out = await ai.generate({ prompt: task.prompt, kind: kind.entry, slot, roundId: round.id, index: i });
                 const entry = await bench.addEntry({
                     roundId: round.id, provider: out.provider, model: out.model,
-                    route: { provider: out.provider, model: out.model, requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported' },
+                    route: { provider: out.provider, model: out.model },
+                    receipt: { requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported' },
                     payload: out.payload, costUsd: out.cost_usd, ms: out.ms, tokens: out.tokens,
                     uiCheck: out.ui_check, runId: out.run_id,
                 });
@@ -60,7 +61,8 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                     roundId: round.id,
                     provider: String((slot && slot.provider) || 'ai').slice(0,80),
                     model: String((slot && slot.model) || 'unknown').slice(0,120),
-                    route: { provider: slot && slot.provider, model: slot && slot.model, ...failedReceipt(slot) },
+                    route: { provider: slot && slot.provider, model: slot && slot.model },
+                    receipt: failedReceipt(slot),
                     payload: {}, error: detail,
                 });
             }
@@ -99,9 +101,10 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
             const offer = (run.offers && run.offers[0]) || { provider: 'ai', model: null };
             try {
                 const out = await ai.generate({ prompt: String(task.prompt || task), kind: (await bench.getKind(ev.kind_id)).entry, slot: offer, roundId: run.id, index: results.length });
-                results.push({ task: String(task.prompt || task).slice(0, 500), offer, provider: out.provider, model: out.model, receipt: out.receipt || 'unreported', payload: out.payload, cost_usd: out.cost_usd, ms: out.ms });
+                // The model asked for (offer, requested) and the one OpenVibe.AI says answered (provider/model, ran) stay apart.
+                results.push({ task: String(task.prompt || task).slice(0, 500), offer, provider: out.provider, model: out.model, requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported', payload: out.payload, cost_usd: out.cost_usd, ms: out.ms });
             } catch (err) {
-                results.push({ task: String(task.prompt || task).slice(0, 500), offer, error: String((err && (err.detail || err.message)) || err).slice(0, ERROR_MAX) });
+                results.push({ task: String(task.prompt || task).slice(0, 500), offer, ...failedReceipt(offer), error: String((err && (err.detail || err.message)) || err).slice(0, ERROR_MAX) });
             }
         }
         await s.db.exec("UPDATE bench_eval_runs SET status = 'ready', results = $1::jsonb, finished_at = $2::timestamptz WHERE id = $3",
