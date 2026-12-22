@@ -12,19 +12,30 @@
  *
  * The executor is injected. It receives one ticket trial and answers with what the check said:
  *
- *   execute({ ticket, model, effort, trial, session }) → { passed, cost_usd, ms, tokens, check_output }
+ *   execute({ ticket, model, effort, trial, session }) → { passed, cost_usd, model_evidence, ms, tokens, check_output }
  *
  * `scripts/ticket-executor.js` is the local implementation (an OpenVibe.Codes agent in a fresh checkout); a Codes
  * benchmark runner can implement the same shape. Because the check patch is applied by the executor after the
- * agent stops, the agent never grades its own copy of the test.
+ * agent stops, the agent never grades its own copy of the test. A verified model_evidence names the models
+ * actually observed in responses; an unverified or fallback trial keeps spend but cannot pass the requested lane.
  */
 const tickets = require('./tickets');
+const ATTEMPT_FAILED = Symbol('local ticket attempt failed');
+
+/** Only an observed finite, nonnegative count is a measurement. */
+function measured(value) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
 
 const PROVIDERS = Object.freeze({ 'deepseek-flash': 'deepseek', local: 'local' });
 
 /** The plan a run would follow: which models, how many trials, which tickets. No money moves. */
 function plan(suite, { models, trials, effort = 'high' } = {}) {
-    const list = Array.isArray(models) && models.length ? models.map((m) => String(m)) : (suite.models || tickets.DEFAULT_MODELS).map((m) => String(m));
+    const list = models ?? suite.models ?? tickets.DEFAULT_MODELS;
+    if (!Array.isArray(list) || !list.length || list.some((m) => typeof m !== 'string' || !m.trim())
+        || new Set(list).size !== list.length) throw new Error('models must be a non-empty, unique list of model ids');
     const k = trials == null ? suite.trials : Number(trials);
     return {
         suite: suite.suite,
@@ -43,7 +54,9 @@ function plan(suite, { models, trials, effort = 'high' } = {}) {
 async function runSuite({ suite, execute = null, run = false, models = null, trials = null, effort = 'high', session = null, now = () => new Date() } = {}) {
     const checked = tickets.validateSuite(suite);
     if (!checked.valid) return { ok: false, code: 'bench.ticket_suite_invalid', detail: checked.detail };
-    const thePlan = plan(suite, { models, trials, effort });
+    let thePlan;
+    try { thePlan = plan(suite, { models, trials, effort }); }
+    catch (err) { return { ok: false, code: 'bench.ticket_models', detail: err.message }; }
     if (thePlan.models.some((m) => !tickets.DEFAULT_MODELS.includes(m))) {
         return { ok: false, code: 'bench.ticket_model_not_allowed', detail: `the gate runs only on ${tickets.DEFAULT_MODELS.join(' and ')} unless a person widens it` };
     }
@@ -64,45 +77,67 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 try {
                     out = await execute({ ticket, model, effort: thePlan.effort, trial, session: sessionId });
                 } catch (err) {
-                    out = { passed: false, error: (err && err.message) || String(err), cost_usd: 0, ms: 0, tokens: 0, check_output: '' };
+                    out = { passed: false, failed: true, error: (err && err.message) || String(err), cost_usd: null, check_output: '' };
                 }
-                out = out && typeof out === 'object' ? out : { passed: false };
+                out = out && typeof out === 'object' && !Array.isArray(out) ? out : { passed: false, failed: true };
+                const failed = out.failed === true;
+                const expected = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
+                const rawModels = Array.isArray(out.model_evidence?.actual_models) ? out.model_evidence.actual_models : [];
+                const actual = rawModels.map(tickets.modelId);
+                const actualModels = [...new Set(actual.filter(Boolean))];
+                const mismatch = out.model_evidence?.status === 'fallback' || actualModels.some((m) => !tickets.modelMatches(expected, m));
+                const modelStatus = mismatch ? 'fallback' : out.model_evidence?.status === 'verified' && actual.length > 0
+                    && actual.every(Boolean) ? 'verified' : 'unknown';
+                const passed = !failed && out.passed === true && modelStatus === 'verified';
+                const evidence = { requested: model, expected, actual_models: actualModels, status: modelStatus };
+                const cost = Number.isFinite(out.cost_usd) && out.cost_usd >= 0 ? out.cost_usd : null;
                 results.push({
                     task_id: ticket.id,
-                    score: out.passed === true ? 100 : 0,
-                    cost_usd: Number.isFinite(Number(out.cost_usd)) ? Number(out.cost_usd) : 0,
-                    ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
-                    tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
-                    artifacts: [{ kind: 'check', passed: out.passed === true, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
+                    score: passed ? 100 : 0,
+                    // Absent, invalid or negative cost stays unknown (null), never $0 and never negative-free:
+                    // a measured zero is a non-negative number the executor reported; anything else under a
+                    // cost cap must fail the gate, not look free.
+                    cost_usd: cost,
+                    [tickets.USD_ATOMS]: tickets.measuredUsdAtoms(cost, out.cost_usd_atoms),
+                    ms: measured(out.ms),
+                    tokens: measured(out.tokens),
+                    [ATTEMPT_FAILED]: failed,
+                    artifacts: [{ kind: 'check', passed, graded_passed: out.passed === true, model_evidence: evidence, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
                     ...(out.transcript_url ? { transcript_url: String(out.transcript_url).slice(0, 500) } : {}),
                 });
             }
-            const cost = results.reduce((n, r) => n + r.cost_usd, 0);
-            const ms = results.reduce((n, r) => n + r.ms, 0);
-            const tokens = results.reduce((n, r) => n + r.tokens, 0);
+            const costAtoms = tickets.sumUsdAtoms(results.map((r) => r[tickets.USD_ATOMS]));
+            const cost = tickets.usdOf(costAtoms);
+            const evidence = results.map((r) => ({ task_id: r.task_id, ...r.artifacts[0].model_evidence }));
+            const actual = [...new Set(evidence.flatMap((m) => m.actual_models))];
+            const modelsVerified = evidence.every((m) => m.status === 'verified');
+            const ms = tickets.sumMeasured(results.map((r) => r.ms));
+            const tokens = tickets.sumMeasured(results.map((r) => r.tokens));
             const score = results.length ? results.reduce((n, r) => n + r.score, 0) / results.length : 0;
             const runDoc = {
                 model,
                 provider: PROVIDERS[model] || 'unknown',
-                route: { requested: model, ran: model, effort: thePlan.effort },
+                route: { requested: model, ran: actual.length === 1 && evidence.every((m) => m.status !== 'unknown') ? actual[0] : null,
+                    effort: thePlan.effort, models_verified: modelsVerified, task_models: evidence },
                 harness: { name: 'openvibe-codes', version: '0.4.0' },
                 settings: { effort: thePlan.effort },
                 executor: { kind: 'codes', id: 'bench-ticket-suite' },
                 session: sessionId,
                 tasks: results,
                 score: Math.round(score * 1000) / 1000,
-                cost_usd: Math.round(cost * 1e6) / 1e6,
+                cost_usd: cost,
+                [tickets.USD_ATOMS]: costAtoms,
                 ms,
                 tokens,
                 created_at: now().toISOString(),
             };
-            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, ms: r.ms, tokens: r.tokens })));
+            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, [tickets.USD_ATOMS]: r[tickets.USD_ATOMS], ms: r.ms, tokens: r.tokens, failed: r[ATTEMPT_FAILED] })));
             runs.push(runDoc);
         }
     }
-    // The table is computed from the same shape the database will store, so a published run reads back identically.
+    // Judge the session from its original measurements, before publication or display rounding.
     const scored = require('./tickets').scoreRuns(runs.map((r, i) => ({ ...r, id: `trial-${i + 1}`, created_at: now().toISOString() })), tasksByRun, { effort: thePlan.effort });
     return { ok: true, ran: true, session: sessionId, plan: thePlan, runs, table: scored.entries };
 }
 
-module.exports = { PROVIDERS, plan, runSuite };
+module.exports = { PROVIDERS, ATTEMPT_FAILED, measured, plan, runSuite };

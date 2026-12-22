@@ -21,7 +21,7 @@ const { isHeldOut, addedOn, humanMinutes, humanMinutesSource } = require('./task
 const { cutoffFor } = require('./model-cutoffs');
 const { contaminationFor } = require('./contamination');
 const { estimateHorizon } = require('./horizon');
-const { scoreRuns } = require('./tickets');
+const { scoreRuns, measuredUsdAtoms, exactUsd } = require('./tickets');
 
 /** The metric names the gate answers to. `tickets` is the API's name; pass@k aliases are what callers type. */
 const TICKET_METRICS = Object.freeze(['tickets', 'pass_k', 'pass@k', 'pass^k']);
@@ -256,6 +256,8 @@ function wireTask(row) {
     };
     if (row.added_on) out.added_on = String(row.added_on).slice(0, 10);
     if (row.held_out) out.held_out = true;
+    // Bench's own attempt mark beside the contract fields: shown only when the publisher recorded it.
+    if (typeof row.failed === 'boolean') out.failed = row.failed;
     if (row.human_minutes != null) {
         out.human_minutes = num(row.human_minutes);
         if (row.human_minutes_source) out.human_minutes_source = row.human_minutes_source;
@@ -758,6 +760,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
         const score = doc.score == null ? null : numOrNull(doc.score);
         const cost = numOrNull(doc.cost_usd);
+        const storedCost = exactUsd(measuredUsdAtoms(cost, doc.cost_usd_atoms)) ?? cost;
         const ms = numOrNull(doc.ms);
         const tokens = numOrNull(doc.tokens);
         await db.tx(async () => {
@@ -767,19 +770,23 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                  VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19::timestamptz)`,
                 [id, benchmarkId, version, model, JSON.stringify(doc.route || {}), provider,
                     JSON.stringify(doc.harness || {}), JSON.stringify(doc.settings || {}), JSON.stringify(executor),
-                    doc.hardware == null ? null : JSON.stringify(doc.hardware), score, cost, ms, tokens, provenance,
+                    doc.hardware == null ? null : JSON.stringify(doc.hardware), score, storedCost, ms, tokens, provenance,
                     JSON.stringify(doc.source || {}),
                     doc.session == null ? null : String(doc.session).slice(0, 120), String(subject || 'unknown'), s.iso()],
             );
             for (const t of storedTasks) {
                 const meta = taskMetaById.get(String(t.task_id)) || {};
+                const taskCost = numOrNull(t.cost_usd);
+                const storedTaskCost = exactUsd(measuredUsdAtoms(taskCost, t.cost_usd_atoms)) ?? taskCost;
                 await db.exec(
                     `INSERT INTO bench_run_tasks (id, run_id, task_id, score, cost_usd, ms, tokens, artifacts, transcript_url,
-                         added_on, held_out, human_minutes, human_minutes_source, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14::timestamptz)`,
-                    [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), numOrNull(t.cost_usd), numOrNull(t.ms), numOrNull(t.tokens),
+                         added_on, held_out, human_minutes, human_minutes_source, failed, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14, $15::timestamptz)`,
+                    [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), storedTaskCost, numOrNull(t.ms), numOrNull(t.tokens),
                         JSON.stringify(Array.isArray(t.artifacts) ? t.artifacts : []), t.transcript_url == null ? null : String(t.transcript_url),
-                        addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta), s.iso()],
+                        addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta),
+                        // The attempt mark (CMP-02): true or false as the publisher said, else NULL for "not recorded".
+                        typeof t.failed === 'boolean' ? t.failed : null, s.iso()],
                 );
             }
         });
@@ -889,7 +896,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
 
         const params = [ref.id, wanted];
-        let sql = `SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
+        const ticketMetric = TICKET_METRICS.includes(metric);
+        let sql = `SELECT *${ticketMetric ? ", cost_usd::text AS cost_usd_exact" : ""} FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
         // Opted-out models (item 73) leave every public or link-shared ranking. A private benchmark is its owner's own
         // run history (the route checked who may read it): an opt-out from the boards never hides it (review #258 (2)).
         sql += " AND (NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
@@ -904,7 +912,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const rows = await db.many(sql, params);
         const runIds = rows.map((row) => String(row.id));
         const taskRows = runIds.length
-            ? await db.many('SELECT * FROM bench_run_tasks WHERE run_id = ANY($1::text[]) ORDER BY created_at, id', [runIds])
+            ? await db.many(`SELECT *${ticketMetric ? ', cost_usd::text AS cost_usd_exact' : ''} FROM bench_run_tasks WHERE run_id = ANY($1::text[]) ORDER BY created_at, id`, [runIds])
             : [];
         const tasksByRun = new Map();
         for (const row of taskRows) {
@@ -913,11 +921,12 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
         // The AL8 gate reads the same stored runs, one row per model and effort. A ticket is a task; a run is one
         // trial of the whole suite, so pass^k needs every trial's task row.
-        if (TICKET_METRICS.includes(metric)) {
-            const scored = scoreRuns(rows.map((row) => wireRun(row)), tasksByRun, { effort });
+        if (ticketMetric) {
+            const scored = scoreRuns(rows.map((row) => ({ ...wireRun(row), cost_usd_exact: row.cost_usd_exact })), tasksByRun, { effort });
             const latest = definitions.get(Math.max(...wanted));
             return {
                 benchmark: ref.id,
+                benchmark_version: ref.version,
                 metric: 'tickets',
                 kind: latest ? latest.kind : null,
                 effort: effort == null ? null : String(effort),
@@ -1247,7 +1256,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         return new Map(rows.map((r) => [r.benchmark_id, num(r.n)]));
     }
 
-    async function listRuns({ benchmark = null, model = null, kind = null, createdBy = null, verifiedOnly = false, publicOnly = false, limit = 20, offset = 0 } = {}) {
+    async function listRuns({ benchmark = null, model = null, kind = null, createdBy = null, verifiedOnly = false, publicOnly = false, limit = 20, offset = 0, before = null } = {}) {
         const where = [];
         const params = [];
         const add = (clause, value) => { params.push(value); where.push(clause.replace('?', `$${params.length}`)); };
@@ -1267,6 +1276,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         // history (review #258 (2)).
         where.push("(NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
             + " OR EXISTS (SELECT 1 FROM bench_benchmarks pb WHERE pb.id = bench_runs.benchmark_id AND pb.visibility = 'private'))");
+        if (before && before.ts != null && before.id != null) {
+            params.push(String(before.ts), String(before.id));
+            where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
+        }
         params.push(Math.min(100, Math.max(1, Number(limit) || 20)));
         const limitAt = params.length;
         params.push(Math.max(0, Number(offset) || 0));
