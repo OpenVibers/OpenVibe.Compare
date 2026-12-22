@@ -27,6 +27,8 @@ const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; 
 const KEEP = [/^\/render(?:\/|$)/, /^\/vendor(?:\/|$)/, /^\/badge(?:\/|$)/, /^\/embed(?:\/|$)/,
     /^\/api(?:\/|$)/, /^\/mcp(?:\/|$)/, /^\/auth(?:\/|$)/, /^\/shared(?:\/|$)/, /^\/\.well-known(?:\/|$)/,
     /^\/metrics(?:\/|$)/, /^\/release(?:\.json|-metrics)?(?:\/|$)/, /^\/robots\.txt$/, /^\/sitemap\.xml$/,
+    // Voting exists only here (Compare has no ballot): the blind pair, the reveal and the share card stay.
+    /^\/battle(?:\/|$)/,
     /^\/favicon\.ico$/, /^\/assets(?:\/|$)/,
     // The owner's pages and the pages Compare cannot render: the person's list and default, the create form, an
     // unlisted share link, and the noindex task/run pages. /benchmarks/<id> itself is decided by its page route.
@@ -46,7 +48,7 @@ function targetFor(pathname, compareUrl) {
     if (bench) return `${base}/ai/${encodeURIComponent(decode(bench[1]))}`;
     const model = /^\/models\/(.+)$/.exec(p);
     if (model) return `${base}/ai/models/${encodeURIComponent(decode(model[1]))}`;
-    if (/^\/(?:showcase|gallery|pick|battle|ratings)(?:\/|$)/.test(p)) return `${base}/ai`;
+    if (/^\/(?:showcase|gallery|pick|ratings)(?:\/|$)/.test(p)) return `${base}/ai`;
     if (/^\/runs\/[^/]+$/.test(p)) return `${base}/ai`;
     if (p === '/llms.txt' || p === '/llms-full.txt') return `${base}${p}`;
     // A Markdown twin of a public benchmark page follows the page to Report. The detail page itself is decided by

@@ -164,7 +164,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(results, `rankings:${benchmarkId}:${metric}`, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmarkId)}&metric=${metric}`, `bench rankings (${benchmarkId}, ${metric})`, 500);
     }
 
-    async function runs({ benchmark = null, model = null, kind = null, limit = 20 } = {}) {
+    async function runs({ benchmark = null, model = null, kind = null, limit = 20, offset = 0, before = null } = {}) {
         if (benchmark != null && !isBenchmarkId(benchmark)) return null;
         if (model != null && !isModelName(model)) return null;
         if (kind != null && !isKindId(kind)) return null;
@@ -173,6 +173,9 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         if (model) params.set('model', model);
         if (kind) params.set('kind', kind);
         params.set('limit', String(normaliseLimit(limit)));
+        const off = Math.max(0, Math.floor(Number(offset) || 0));
+        if (off) params.set('offset', String(off));
+        if (before && before.ts != null && before.id != null) { params.set('before_ts', String(before.ts)); params.set('before_id', String(before.id)); }
         const query = params.toString();
         return read(results, `runs:${query}`, `/api/v1/runs?${query}`, `bench runs (${query})`, 500);
     }
@@ -183,6 +186,14 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     // Model and harness apart (bench.rating@1 1.1.0 factors): one fit per task kind, category and window.
+    /** One day's daily prompts and their answers (bench.dailyFor), as read. Null on a bad date. */
+    async function daily(date) {
+        const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? String(date) : null;
+        const t = d ? Date.parse(`${d}T00:00:00.000Z`) : NaN;
+        if (!d || Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== d) return null;
+        return read(results, `daily:${d}`, `/api/v1/daily?date=${d}`, `bench daily (${d})`, 50);
+    }
+
     async function factors({ taskKind = 'code', category = null, days = 90 } = {}) {
         const kind = normaliseFactorKind(taskKind);
         const span = normaliseFactorDays(days);
@@ -194,7 +205,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors,
+        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors, daily,
         baseUrl, ttlMs: TTL_MS, isKindId, isBenchmarkId, isModelName, normaliseTab, normaliseMetric, normaliseLimit,
         normaliseFactorKind, normaliseFactorDays,
     };
