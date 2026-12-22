@@ -784,6 +784,37 @@ function boardPage(data = {}) {
     return page(`${name}: AI`, `${name}: which AI does it best, what it costs and how fast it is.`, body, `/ai/${encodeURIComponent(kindId)}`);
 }
 
+// Plan 71 CMP-02: a whole-ticket suite's table from Bench's tickets ranking (k trials per ticket). Every unknown is a
+// dash, never 0: a run that did not record failed tries, a cost not measured, or fewer than three timed tries.
+const timeSpreadCell = (t) => {
+    const x = t && typeof t === 'object' ? t : {};
+    const n = value(x.n) == null ? 0 : value(x.n);
+    if (value(x.median) == null) return n ? `<span title="${esc(`${n} timed, a median needs 3`)}">—</span>` : '—';
+    const iqr = value(x.iqr) == null ? '' : `<span class="ai-iqr" title="${esc(`middle half ${msText(x.q1)}–${msText(x.q3)}`)}">IQR ${esc(msText(x.iqr))}</span>`;
+    return `<span class="ai-cell"><span title="${esc(`median of ${n} timed tries`)}">${esc(msText(x.median))}</span>${iqr}</span>`;
+};
+const countCell = (x) => value(x) == null ? '—' : esc(String(Math.round(value(x))));
+function ticketBoard(read) {
+    if (read === undefined) return '';
+    const r = readData(read);
+    const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
+    const note = '<p class="ai-fine">Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured.</p>';
+    const body = entries === null
+        ? kit.notice({ kind: 'info', text: 'The ticket table comes back as soon as Bench answers.' })
+        : !entries.length ? '<p class="ai-fine">No ticket suite has been run yet.</p>'
+            : kit.table({ caption: 'Each model and effort on the suite', columns: [
+                { key: 'model', label: 'Model', primary: true, html: true }, { key: 'k', label: 'Tries', num: true, html: true },
+                { key: 'pass', label: 'Pass rate', num: true, html: true }, { key: 'all', label: 'All passed', num: true, html: true },
+                { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'failed', label: 'Failed tries', num: true, html: true },
+                { key: 'cold', label: 'Cold time', num: true, html: true }, { key: 'warm', label: 'Warm time', num: true, html: true },
+            ], rows: entries.map((e) => ({
+                model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}`,
+                k: countCell(e.k), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: moneyCell(e.cost_per_solved),
+                failed: countCell(e.failed_attempts), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
+            })) }) + note;
+    return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
+}
+
 function benchmarkPage(data = {}) {
     const b = readData(data.benchmark);
     const rank = readData(data.rankings);
@@ -826,7 +857,7 @@ function benchmarkPage(data = {}) {
         + benchState(data.stale)
         + (meta.description ? `<p class="ai-lede">${esc(meta.description)}</p>` : '')
         + kit.stats([[entries.length, entries.length === 1 ? 'model ranked' : 'models ranked'], [latestRows.length, 'latest runs'], [tasks.length, tasks.length === 1 ? 'task' : 'tasks'], [last ? dayTime(last) : 'No runs yet', 'last run']], { label: `${meta.title} in numbers` })
-        + chart + leaderboardTable
+        + chart + leaderboardTable + ticketBoard(data.tickets)
         + kit.section({ title: 'Latest runs', count: latestRows.length, body: latestTable })
         + `<p class="ai-fine"><a href="/ai/method">How the runs are judged</a> · <a href="/ai/compare?models=${entries.slice(0, 3).map((e) => encodeURIComponent(e.model)).join(',')}">Compare the leaders</a> · <a href="${BENCH_API}/api/v1/datasets/benchmarks.jsonl">Bench's open data</a></p>`
         + mineNote('Ran this benchmark yourself?');
