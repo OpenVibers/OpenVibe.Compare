@@ -460,9 +460,11 @@ function createApi(ctx) {
         if (hit && hit.until > Date.now()) { res.set('Cache-Control', 'public, max-age=120'); return res.json(hit.value); }
         const since = new Date(Date.now() - days * 86400000).toISOString();
         const matches = await bench.matchesFor({ taskKind, category, since });
-        const { gamesOf, COVARIATES } = require('../rating/match-games');
-        const games = gamesOf(matches).filter((g) => !optedOut.has(g.a) && !optedOut.has(g.b));
-        const fit = require('../rating/factors').fitFactors(games, { covariates: COVARIATES, bootstrap: games.length > 20000 ? 60 : 150 });
+        const { gamesOf, entrantOptedOut, COVARIATES } = require('../rating/match-games');
+        // matchesFor already took opted-out sides out; this keeps a game-level guard for any it could not parse.
+        const games = gamesOf(matches).filter((g) => !entrantOptedOut(g.a, optedOut) && !entrantOptedOut(g.b, optedOut));
+        // k>=20 (item 73): a model, harness or agent is listed and ranked only with twenty eligible games.
+        const fit = require('../rating/factors').fitFactors(games, { covariates: COVARIATES, bootstrap: games.length > 20000 ? 60 : 150, minGames: 20 });
         const value = { task_kind: taskKind, category, days, matches: matches.length, games: games.length, style_control: true, ...fit };
         factorCache.set(key, { until: Date.now() + 5 * 60_000, value });
         if (factorCache.size > 200) factorCache.delete(factorCache.keys().next().value);

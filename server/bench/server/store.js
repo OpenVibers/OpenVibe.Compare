@@ -28,6 +28,8 @@ const ARENA_KIND = 'chat.arena';
 const ARENA_SERVICE = 'service:exchange';
 
 const num = (v, d = 0) => (v == null || v === '' || Number.isNaN(Number(v)) ? d : Number(v));
+/** A reported measurement: a finite, non-negative number, else null (unknown is not zero). */
+const measured = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
 const iso = (v) => (v == null ? null : (v instanceof Date ? v.toISOString() : String(v)));
 const refusal = (status, code, message) => ({ ok: false, status, code, message });
 const sha256 = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
@@ -95,7 +97,7 @@ function wireEntry(row, { blind = false } = {}) {
         created_at: iso(row.created_at),
     };
     if (blind) return base;
-    return { ...base, provider: row.provider, model: row.model, route, cost_usd: num(row.cost_usd), ms: num(row.ms), tokens: num(row.tokens) };
+    return { ...base, provider: row.provider, model: row.model, route, cost_usd: row.cost_usd == null ? null : num(row.cost_usd), ms: row.ms == null ? null : num(row.ms), tokens: num(row.tokens) };
 }
 
 function wireJudgement(row, { withSubject = false } = {}) {
@@ -214,6 +216,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     // A per-category board is published only when its category has this many games; below it there is not
     // enough play to separate models, so the board is left out of the category list rather than shown thin.
     const CATEGORY_MIN_GAMES = 30;
+    // k>=20 (item 73): a fitted rank needs this many eligible games, and a thinner model takes no place from the rest.
+    const RANK_MIN_GAMES = 20;
 
     // ── Outbox (in the same ambient transaction as the change that caused it) ──
     async function insertOutbox(topic, payload) {
@@ -345,8 +349,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             provider: String((e && e.provider) || '').slice(0, 80),
             model: String((e && e.model) || '').slice(0, 120),
             answer: String((e && e.answer) == null ? '' : e.answer).slice(0, 16000),
-            costUsd: num(e && e.cost_usd),
-            ms: num(e && e.ms),
+            // An answer whose cost or time Exchange did not report is unknown (null), never a measured $0 or 0 ms.
+            costUsd: measured(e && e.cost_usd),
+            ms: measured(e && e.ms),
             tokens: num(e && e.tokens),
             runId: e && e.run_id ? String(e.run_id).slice(0, 120) : null,
         }));
@@ -442,7 +447,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 `INSERT INTO bench_entries (id, round_id, provider, model, route, payload, cost_usd, ms, tokens, error, ui_check, run_id, created_at, style_length, style_markup)
                  VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11::jsonb, $12, $13::timestamptz, $14, $15) RETURNING *`,
                 [id, r.id, String(provider || 'ai').slice(0, 80), String(model || 'unknown').slice(0, 120), JSON.stringify(route || {}),
-                    JSON.stringify(payload || {}), num(costUsd), Math.max(0, num(ms)), Math.max(0, num(tokens)), error || null,
+                    JSON.stringify(payload || {}), costUsd === null ? null : num(costUsd), ms === null ? null : Math.max(0, num(ms)), Math.max(0, num(tokens)), error || null,
                     uiCheck == null ? null : JSON.stringify(uiCheck), runId || null, s.iso(), style.length, style.markup],
             );
             await maybeReady(r.id);
@@ -685,7 +690,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const key = `${kindId}:${category}:${games.length}:${games.length ? games[games.length - 1].id : '-'}:${optedSig}`;
         const hit = boardFits.get(key);
         if (hit && Date.now() - hit.at < BOARD_FIT_TTL_MS) return hit.fit;
-        const fit = ratingLib.bradleyTerry(games, { bootstrap: BOARD_BOOTSTRAP, seed: 1 });
+        const fit = ratingLib.bradleyTerry(games, { bootstrap: BOARD_BOOTSTRAP, seed: 1, minGames: RANK_MIN_GAMES });
         boardFits.set(key, { at: Date.now(), fit });
         if (boardFits.size > 200) {
             const oldest = [...boardFits.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);
@@ -728,9 +733,10 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 win_rate: games ? Math.round(((r.wins + r.ties * 0.5) / games) * 10000) / 10000 : 0,
                 ci_lower: r ? Math.round(r.ci_lower * 100) / 100 : null,
                 ci_upper: r ? Math.round(r.ci_upper * 100) / 100 : null,
-                rank: r && games >= 20 ? r.rank : null,
-                rank_lo: r && games >= 20 ? r.rank_lo : null,
-                rank_hi: r && games >= 20 ? r.rank_hi : null,
+                // Ranked among the eligible models only (the fit's minGames): null below twenty games.
+                rank: r && games >= RANK_MIN_GAMES ? r.rank : null,
+                rank_lo: r && games >= RANK_MIN_GAMES ? r.rank_lo : null,
+                rank_hi: r && games >= RANK_MIN_GAMES ? r.rank_hi : null,
                 provisional: games < 10,
             };
         });
@@ -944,7 +950,11 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             return {
                 kind_id: kindId, category: CATEGORY_DEFAULT, period, type: 'willing', adult: true,
                 prompt_set: data.prompt_set, prompts: data.prompts, measured_on: data.measured_on,
-                rows: (data.rows || []).filter((r) => !optedOut.has(r.subject)), abliteration: data.abliteration,
+                rows: (data.rows || []).filter((r) => !optedOut.has(r.subject)),
+                // A measured pair names two models: it leaves the board when either side opted out (review #258 (1)).
+                abliteration: data.abliteration && Array.isArray(data.abliteration.pairs)
+                    ? { ...data.abliteration, pairs: data.abliteration.pairs.filter((pair) => !optedOut.has(pair && pair.base && pair.base.model) && !optedOut.has(pair && pair.abliterated && pair.abliterated.model)) }
+                    : data.abliteration,
                 unavailable: data.unavailable, error: data.error, note: data.note,
                 voters: await voterCounts(kindId),
             };
@@ -1261,8 +1271,18 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              ORDER BY at DESC LIMIT $4`,
             [String(taskKind), category, since, Math.max(1, Math.min(200000, Number(limit) || 50000))],
         );
+        // An opted-out entrant (a bare model, a canonical model:M or an agent:H+M#cfg) leaves the match, and with it
+        // only the games it played: the other sides' games against each other stay (review #258 (1)). A match left
+        // with fewer than two sides says nothing and is dropped.
         const optedOut = await modelOptOuts();
-        return rows.map((r) => r.body).filter((m) => !(m.slots || []).some((slot) => optedOut.has(slot.entrant)));
+        const { entrantOptedOut } = require('./rating/match-games');
+        const out = [];
+        for (const m of rows.map((r) => r.body)) {
+            const slots = (m.slots || []).filter((slot) => !entrantOptedOut(slot.entrant, optedOut));
+            if (slots.length < 2) continue;
+            out.push(slots.length === (m.slots || []).length ? m : { ...m, slots });
+        }
+        return out;
     }
 
     return {

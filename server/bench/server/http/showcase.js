@@ -99,8 +99,14 @@ async function loadRound(ctx, id, subject) {
 
 async function loadStats(ctx) {
     const db = ctx.s.db;
-    const ratings = await db.many(
-        "SELECT kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper, median_cost_usd, median_ms FROM bench_ratings WHERE category = 'all' AND games >= 20 AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_ratings.subject) ORDER BY kind_id, elo DESC");
+    // The same fit as the boards and the shared ratings (store.ratings): eligible games only, a game against an
+    // opted-out model taken out of its opponent's record too, and twenty games before a model is listed. The stored
+    // incremental Elo still counted the games against opted-out opponents (review #258 (1), (3)).
+    const ratings = [];
+    for (const kindId of SHOWCASE_KIND_IDS) {
+        const board = await ctx.bench.ratings(kindId);
+        for (const row of (board && board.rows) || []) ratings.push({ ...row, kind_id: kindId });
+    }
     const costs = await db.many(
         "SELECT r.kind_id AS kind_id, e.model AS model, COUNT(*)::int AS entries,"
         + " SUM(e.cost_usd)::numeric AS total_cost,"

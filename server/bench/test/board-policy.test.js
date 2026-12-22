@@ -85,5 +85,81 @@ const results = require('../server/views/results');
         assert.strictEqual(rows.find((r) => r.subject === 'b').frontier, true);
     });
 
+    // ── Review #258 round 3 ──────────────────────────────
+    const flat = { length: 1, markup: 0 };
+    const thinAbove = () => {
+        // alpha and beta play twenty games each; gamma beats alpha in all of its 19 and would sit on top.
+        const games = [];
+        for (let i = 0; i < 20; i++) games.push({ id: 'ab' + i, a: 'alpha', b: 'beta', outcome: i % 2 ? 'a' : 'b', fa: flat, fb: flat });
+        for (let i = 0; i < 19; i++) games.push({ id: 'ga' + i, a: 'gamma', b: 'alpha', outcome: 'a', fa: flat, fb: flat });
+        return games;
+    };
+
+    await check('a 19-game model takes no rank from the eligible models on the stored board fit (review #258 (3))', async () => {
+        const { bradleyTerry } = require('../server/rating/lib');
+        const fit = bradleyTerry(thinAbove(), { bootstrap: 40, seed: 1, minGames: 20 });
+        const by = new Map(fit.map((r) => [r.subject, r]));
+        assert.strictEqual(fit[0].subject, 'gamma', 'the thin model is rated on top');
+        assert.strictEqual(by.get('gamma').rank, null, 'it carries no rank below twenty games');
+        assert.strictEqual(by.get('gamma').rank_lo, null);
+        assert.deepStrictEqual([by.get('alpha').rank, by.get('beta').rank].sort(), [1, 2], 'the eligible models hold places 1 and 2');
+        for (const m of ['alpha', 'beta']) assert.ok(by.get(m).rank_hi <= 2 && by.get(m).rank_lo >= 1, `${m} rank interval is among the eligible`);
+        const open = bradleyTerry(thinAbove(), { bootstrap: 0, seed: 1 });
+        assert.strictEqual(open.find((r) => r.subject === 'gamma').rank, 1, 'without a floor every subject is ranked as before');
+    });
+
+    await check('a thin model takes no rank from eligible ones on the bootstrap board (review #258 (3))', async () => {
+        const style = require('../server/rating/style');
+        const fit = style.fitRatings(thinAbove(), { bootstrap: 30, minGames: 20 });
+        assert.deepStrictEqual(fit.models.map((m) => m.model).sort(), ['alpha', 'beta']);
+        for (const m of fit.models) {
+            for (const side of ['raw', 'controlled']) {
+                assert.ok(m[side].rank >= 1 && m[side].rank <= 2, `${m.model} ${side} rank ${m[side].rank}`);
+                assert.ok(m[side].rank_hi <= 2, `${m.model} ${side} rank_hi ${m[side].rank_hi}`);
+            }
+        }
+    });
+
+    await check('self-games and zero-weight votes do not qualify a model for the bootstrap gate (review #258 (3))', async () => {
+        const style = require('../server/rating/style');
+        const games = [];
+        for (let i = 0; i < 19; i++) games.push({ id: 'ab' + i, a: 'alpha', b: 'beta', outcome: i % 2 ? 'a' : 'b', fa: flat, fb: flat });
+        for (let i = 0; i < 3; i++) games.push({ id: 'bb' + i, a: 'beta', b: 'beta', outcome: 'a', fa: flat, fb: flat });
+        for (let i = 0; i < 3; i++) games.push({ id: 'bz' + i, a: 'beta', b: 'gamma', outcome: 'a', fa: flat, fb: flat, weight: 0 });
+        for (let i = 0; i < 21; i++) games.push({ id: 'ag' + i, a: 'alpha', b: 'gamma', outcome: i % 3 ? 'a' : 'b', fa: flat, fb: flat });
+        const fit = style.fitRatings(games, { bootstrap: 0, minGames: 20 });
+        assert.ok(!fit.models.some((m) => m.model === 'beta'), 'beta has 19 eligible games: self-games and weightless votes do not count');
+        assert.ok(fit.models.some((m) => m.model === 'alpha'));
+    });
+
+    await check('Factors lists a model, harness or agent only with twenty eligible games (review #258 (3))', async () => {
+        const { fitFactors } = require('../server/rating/factors');
+        const games = [];
+        for (let i = 0; i < 20; i++) games.push({ a: 'model:alpha', b: 'model:beta', outcome: i % 2 ? 'a' : 'b' });
+        for (let i = 0; i < 19; i++) games.push({ a: 'agent:codex+gamma#abcdef12', b: 'model:alpha', outcome: 'a' });
+        for (let i = 0; i < 5; i++) games.push({ a: 'model:beta', b: 'model:beta', outcome: 'a' });
+        const fit = fitFactors(games, { bootstrap: 0, minGames: 20 });
+        assert.strictEqual(fit.min_games, 20);
+        assert.deepStrictEqual(fit.models.map((m) => m.model).sort(), ['alpha', 'beta'], 'gamma (19 games) is not listed');
+        assert.strictEqual(fit.models.find((m) => m.model === 'beta').games, 20, 'self-games are not eligible games');
+        assert.deepStrictEqual(fit.agents, [], 'a 19-game agent is not listed');
+        assert.deepStrictEqual(fit.harnesses, [], 'a 19-game harness is not listed');
+        const open = fitFactors(games, { bootstrap: 0 });
+        assert.strictEqual(open.min_games, 0);
+        assert.strictEqual(open.agents.length, 1, 'without a floor the agent is listed, with its games');
+        assert.strictEqual(open.agents[0].games, 19);
+    });
+
+    await check('an opt-out matches canonical model and agent entrants, never a harness (review #258 (1))', async () => {
+        const { entrantOptedOut } = require('../server/rating/match-games');
+        const out = new Set(['beta-2']);
+        assert.strictEqual(entrantOptedOut('beta-2', out), true);
+        assert.strictEqual(entrantOptedOut('model:beta-2', out), true);
+        assert.strictEqual(entrantOptedOut('agent:codex+beta-2#abcdef12', out), true);
+        assert.strictEqual(entrantOptedOut('model:beta-20', out), false);
+        assert.strictEqual(entrantOptedOut('harness:codex@1.0', out), false);
+        assert.strictEqual(entrantOptedOut('model:alpha-1', out), false);
+    });
+
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

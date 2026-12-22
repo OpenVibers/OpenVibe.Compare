@@ -890,8 +890,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
 
         const params = [ref.id, wanted];
         let sql = `SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
-        // Opted-out models (item 73) never appear in a ranking, whatever they ran.
-        sql += " AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)";
+        // Opted-out models (item 73) leave every public or link-shared ranking. A private benchmark is its owner's own
+        // run history (the route checked who may read it): an opt-out from the boards never hides it (review #258 (2)).
+        sql += " AND (NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
+            + " OR EXISTS (SELECT 1 FROM bench_benchmarks pb WHERE pb.id = bench_runs.benchmark_id AND pb.visibility = 'private'))";
         if (!includeSubmitted) sql += " AND provenance = 'verified'";
         // Each filter takes the next placeholder: `since` alone is $3, not $4.
         if (harness) { params.push(String(harness)); sql += ` AND harness->>'name' = $${params.length}`; }
@@ -1261,7 +1263,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (verifiedOnly) where.push("provenance = 'verified'");
         // A listing across benchmarks (a model's page) shows the public benchmarks' runs only.
         if (publicOnly) where.push("benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')");
-        where.push("NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)");
+        // Opted-out models leave the public listings; a run on a private benchmark stays in its authorised owner's
+        // history (review #258 (2)).
+        where.push("(NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
+            + " OR EXISTS (SELECT 1 FROM bench_benchmarks pb WHERE pb.id = bench_runs.benchmark_id AND pb.visibility = 'private'))");
         params.push(Math.min(100, Math.max(1, Number(limit) || 20)));
         const limitAt = params.length;
         params.push(Math.max(0, Number(offset) || 0));

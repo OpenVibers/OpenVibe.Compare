@@ -102,7 +102,17 @@ function ranksOf(ratings) {
   return list.map((rating) => 1 + list.filter((other) => other > rating + 1e-9).length);
 }
 
-function bradleyTerry(games, { bootstrap = 200, seed = 1, anchor = 1000, iterations = 200, weights } = {}) {
+/**
+ * Competition ranks among the eligible subjects only (item 73, k>=20): a subject below the floor gets no rank and
+ * takes no place from the others, so a thin model rated above the field never pushes an eligible one down.
+ */
+function ranksAmong(ratings, eligible) {
+  const list = Array.isArray(ratings) ? ratings : [];
+  const kept = list.filter((_, i) => eligible[i]);
+  return list.map((rating, i) => (eligible[i] ? 1 + kept.filter((other) => other > rating + 1e-9).length : null));
+}
+
+function bradleyTerry(games, { bootstrap = 200, seed = 1, anchor = 1000, iterations = 200, weights, minGames = 0 } = {}) {
   const active = games.filter(game => game.outcome !== 'both_bad');
   const subjects = [...new Set(active.flatMap(game => [game.a, game.b]))].sort();
   if (!subjects.length) return [];
@@ -119,6 +129,8 @@ function bradleyTerry(games, { bootstrap = 200, seed = 1, anchor = 1000, iterati
     else { b.wins++; a.losses++; }
   }
   const ratings = ratingsFor(active, subjects, weights, iterations, anchor);
+  const floor = Math.max(0, Math.floor(Number(minGames) || 0));
+  const eligible = subjects.map((subject) => stats.get(subject).games >= floor);
   const samples = subjects.map(() => []);
   const rankSamples = subjects.map(() => []);
   if (bootstrap > 0 && active.length) {
@@ -127,18 +139,18 @@ function bradleyTerry(games, { bootstrap = 200, seed = 1, anchor = 1000, iterati
       const resampled = Array.from({ length: active.length }, () => active[Math.floor(random() * active.length)]);
       const draw = ratingsFor(resampled, subjects, weights, iterations, anchor);
       draw.forEach((rating, j) => samples[j].push(rating));
-      ranksOf(draw).forEach((rank, j) => rankSamples[j].push(rank));
+      ranksAmong(draw, eligible).forEach((rank, j) => { if (rank != null) rankSamples[j].push(rank); });
     }
   }
-  const pointRanks = ranksOf(ratings);
+  const pointRanks = ranksAmong(ratings, eligible);
   return subjects.map((subject, i) => ({
     subject,
     rating: ratings[i],
     ci_lower: samples[i].length ? percentile(samples[i], 2.5) : ratings[i],
     ci_upper: samples[i].length ? percentile(samples[i], 97.5) : ratings[i],
     rank: pointRanks[i],
-    rank_lo: rankSamples[i].length ? Math.round(percentile(rankSamples[i], 2.5)) : pointRanks[i],
-    rank_hi: rankSamples[i].length ? Math.round(percentile(rankSamples[i], 97.5)) : pointRanks[i],
+    rank_lo: pointRanks[i] == null ? null : rankSamples[i].length ? Math.round(percentile(rankSamples[i], 2.5)) : pointRanks[i],
+    rank_hi: pointRanks[i] == null ? null : rankSamples[i].length ? Math.round(percentile(rankSamples[i], 97.5)) : pointRanks[i],
     ...stats.get(subject),
     provisional: stats.get(subject).games < 10,
   })).sort((a, b) => b.rating - a.rating || String(a.subject).localeCompare(String(b.subject)));
@@ -190,4 +202,4 @@ function costPerSolved(entries) {
   return { cost_usd, solved, per_solved: solved ? cost_usd / solved : null };
 }
 
-module.exports = { eloUpdate, bradleyTerry, voterWeights, wilson, pareto, costPerSolved, percentile, ranksOf };
+module.exports = { eloUpdate, bradleyTerry, voterWeights, wilson, pareto, costPerSolved, percentile, ranksOf, ranksAmong };

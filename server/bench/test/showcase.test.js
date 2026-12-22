@@ -203,14 +203,21 @@ const HOSTILE = [
     });
 
     await check('the stats endpoint answers with Elo, an interval, cost and time', async () => {
-        // Fitted public ranks require 20 eligible games (review FIX #258
-        // finding 3); seed a qualifying games.play rating row for the stats.
-        await t.ctx.s.db.many(
-            "INSERT INTO bench_ratings (kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper)"
-            + " VALUES ('games.play', 'all', 'beta-2', 1210, 25, 15, 8, 2, 0.64, 1150, 1270)"
-            + " ON CONFLICT (kind_id, category, subject) DO UPDATE SET elo = EXCLUDED.elo, games = EXCLUDED.games,"
-            + " wins = EXCLUDED.wins, losses = EXCLUDED.losses, ties = EXCLUDED.ties, win_rate = EXCLUDED.win_rate,"
-            + " ci_lower = EXCLUDED.ci_lower, ci_upper = EXCLUDED.ci_upper");
+        // The stats read the boards' fit (review #258 (1), (3)): twenty eligible games list a model, and a game
+        // against an opted-out model leaves its opponent's record too. Seed twenty games.play votes alpha-1 v beta-2
+        // and five against gamma-3, which then opts out.
+        const vote = (round, left, right, i) => t.ctx.s.db.exec(
+            `INSERT INTO bench_judgements (id, round_id, kind_id, judge, method, pair, outcome, subject, voter_kind)
+             VALUES ($1, $2, 'games.play', 'human_pairwise', 'human_pairwise', $3::jsonb, $4, $5, 'person')`,
+            [t.store.newId('bju'), round, JSON.stringify({ left, right }), i % 2 ? 'left' : 'right', 'usr_stats_' + i]);
+        for (let i = 0; i < 20; i++) await vote(roundId, entryA, entryB, i);
+        const task = await t.get('/api/v1/kinds/games.play/tasks', { as: alice, json: { prompt: 'A third game.', public: true } });
+        const rr = await t.get('/api/v1/tasks/' + task.json().task.id + '/rounds', { as: alice, json: {} });
+        const third = rr.json().round.id;
+        const a = await t.get('/api/v1/rounds/' + third + '/entries', { bearer: svc, json: { provider: 'acme', model: 'alpha-1', payload: { html: '<p>a</p>' } } });
+        const g = await t.get('/api/v1/rounds/' + third + '/entries', { bearer: svc, json: { provider: 'gamma', model: 'gamma-3', payload: { html: '<p>g</p>' } } });
+        for (let i = 0; i < 5; i++) await vote(third, a.json().entry.id, g.json().entry.id, 100 + i);
+        await t.ctx.s.db.exec("INSERT INTO bench_model_optouts (model) VALUES ('gamma-3')");
         const r = await t.get('/api/v1/showcase/stats');
         assert.strictEqual(r.status, 200, r.text);
         assert.ok(Array.isArray(r.json().kinds));
@@ -222,6 +229,11 @@ const HOSTILE = [
         assert.ok('cost_per_entry_usd' in row, 'cost per entry');
         assert.ok('median_ms' in row, 'time per entry');
         assert.ok('win_rate' in row && 'provisional' in row, 'win rate and the provisional flag');
+        const alpha = games.rows.find((x) => x.model === 'alpha-1');
+        const beta = games.rows.find((x) => x.model === 'beta-2');
+        assert.ok(alpha && beta, 'both models with twenty eligible games are listed');
+        assert.strictEqual(alpha.games, beta.games, 'the games against the opted-out gamma-3 left alpha-1 as well');
+        assert.ok(!games.rows.some((x) => x.model === 'gamma-3'), 'the opted-out model is not listed');
     });
 
     await t.close();

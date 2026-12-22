@@ -207,6 +207,33 @@ function runDoc(benchmark, over = {}) {
         assert.strictEqual(runs.status, 404, runs.text);
     });
 
+    await check('an opt-out leaves public rankings and listings but keeps an owner\'s private run history (review #258 (2))', async () => {
+        const made = await t.get('/api/v1/benchmarks', { as: alice, json: definition({ title: 'Alice private set', kind: 'design.page', visibility: 'private', matrix: { models: [], harnesses: [] } }) });
+        assert.strictEqual(made.status, 201, made.text);
+        const privateId = made.json().benchmark.id;
+        assert.strictEqual((await t.get(`/api/v1/benchmarks/${privateId}/versions`, { as: alice, json: {} })).status, 201);
+        const mine = await t.get('/api/v1/runs', { bearer: publisher, json: runDoc(`${privateId}@1`, { model: 'quiet-model' }) });
+        assert.strictEqual(mine.status, 201, mine.text);
+        const shown = await t.get('/api/v1/runs', { bearer: publisher, json: runDoc(`${benchmarkId}@${version}`, { model: 'quiet-model' }) });
+        assert.strictEqual(shown.status, 201, shown.text);
+        await t.ctx.s.db.exec("INSERT INTO bench_model_optouts (model) VALUES ('quiet-model')");
+        try {
+            const own = await t.get(`/api/v1/rankings?benchmark=${privateId}`, { as: alice });
+            assert.strictEqual(own.status, 200, own.text);
+            assert.ok(own.json().rankings.entries.some((e) => e.model === 'quiet-model'), 'the owner still ranks their own private runs');
+            const ownRuns = await t.ctx.registry.listRuns({ benchmark: privateId });
+            assert.ok(ownRuns.some((r) => r.model === 'quiet-model'), 'the owner still lists their own private runs');
+            const pub = await t.get(`/api/v1/rankings?benchmark=${benchmarkId}`);
+            assert.ok(!pub.json().rankings.entries.some((e) => e.model === 'quiet-model'), 'the public ranking drops the opted-out model');
+            const pubRuns = await t.ctx.registry.listRuns({ benchmark: benchmarkId });
+            assert.ok(!pubRuns.some((r) => r.model === 'quiet-model'), 'the public benchmark listing drops it');
+            const modelRuns = await t.get('/api/v1/runs?model=quiet-model');
+            assert.deepStrictEqual(modelRuns.json().runs, [], 'the public run listing drops it');
+        } finally {
+            await t.ctx.s.db.exec("DELETE FROM bench_model_optouts WHERE model = 'quiet-model'");
+        }
+    });
+
     await check('stop', async () => { await t.close(); });
 
     done();

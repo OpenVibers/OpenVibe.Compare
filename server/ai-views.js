@@ -747,12 +747,17 @@ function boardPage(data = {}) {
         const crows = rowsOf(cost).length ? rowsOf(cost) : rows;
         content = kit.table({ caption: 'Cost per solved task', columns: [
             { key: 'm', label: 'Model', primary: true, html: true }, { key: 'solved', label: 'Solved', num: true, fmt: 'int' },
-            { key: 'entries', label: 'Entries', num: true, fmt: 'int' }, { key: 'total', label: 'Total cost', num: true, html: true },
+            { key: 'entries', label: 'Entries', num: true, fmt: 'int' }, ...(crows.some((r) => value(r.total_cost_usd) != null) ? [{ key: 'total', label: 'Total cost', num: true, html: true }] : []),
             ...(crows.some((r) => r.cost_per_solved != null) ? [{ key: 'per', label: 'Cost per solved', num: true, html: true }] : []), ...(crows.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
         ], rows: crows.map((r) => ({ m: modelLink(r.subject), solved: r.solved, entries: r.entries, total: usd(r.total_cost_usd), per: usd(r.cost_per_solved), speed: benchSpeedCell(r.median_ms) })) });
     } else {
+        // Bench's ratings rows carry no price or time: the measured medians come from the cost board, by model, and
+        // a row's own value wins when it has one (review #258 (4)). Unmeasured stays null, never $0 or 0 ms.
+        const costBy = new Map(rowsOf(cost).map((c) => [c.subject, c]));
+        const measuredOf = (r, field) => (value(r[field]) != null ? r[field] : costBy.has(r.subject) && value(costBy.get(r.subject)[field]) != null ? costBy.get(r.subject)[field] : null);
+        const ranked = rows.map((r) => ({ ...r, median_cost_usd: measuredOf(r, 'median_cost_usd'), median_ms: measuredOf(r, 'median_ms') }));
         const floor = Math.floor((Math.min(...rows.map((r) => value(r.ci_lower) == null ? value(r.elo) == null ? 0 : value(r.elo) : value(r.ci_lower))) - 25) / 50) * 50;
-        content = kit.rank({ label: `${name}: ranking`, base: floor, fmt: 'int', items: rows.map((r) => {
+        content = kit.rank({ label: `${name}: ranking`, base: floor, fmt: 'int', items: ranked.map((r) => {
             const lo = value(r.ci_lower), hi = value(r.ci_upper), elo = value(r.elo);
             const costText = value(r.median_cost_usd) != null ? `${usd(r.median_cost_usd)}/run` : null;
             const speedText = value(r.median_ms) != null ? `${msText(r.median_ms)}/run` : null;
@@ -762,8 +767,8 @@ function boardPage(data = {}) {
             + kit.table({ caption: 'Quality, price and speed side by side', columns: [
                 { key: 'm', label: 'Model', primary: true, html: true }, { key: 'q', label: 'Quality', num: true, html: true },
                 { key: 'games', label: 'Games', num: true, fmt: 'int' }, { key: 'won', label: 'Won', num: true, html: true },
-                ...(rows.some((r) => r.median_cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []), ...(rows.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
-            ], rows: rows.map((r) => ({ m: modelLink(r.subject), q: `<span title="95% interval ${esc(`${r.ci_lower}–${r.ci_upper}`)}">${esc(r.elo == null ? '—' : Math.round(r.elo))}</span>`, games: r.games, won: benchShare(r.win_rate), cost: moneyCell(r.median_cost_usd), speed: benchSpeedCell(r.median_ms) })) });
+                ...(ranked.some((r) => r.median_cost_usd != null) ? [{ key: 'cost', label: 'Cost/run', num: true, html: true }] : []), ...(ranked.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
+            ], rows: ranked.map((r) => ({ m: modelLink(r.subject), q: `<span title="95% interval ${esc(`${r.ci_lower}–${r.ci_upper}`)}">${esc(r.elo == null ? '—' : Math.round(r.elo))}</span>`, games: r.games, won: benchShare(r.win_rate), cost: moneyCell(r.median_cost_usd), speed: benchSpeedCell(r.median_ms) })) });
     }
     const lastRunTable = latestRows.length ? kit.table({
         caption: 'Latest runs of this kind', columns: [

@@ -1,11 +1,13 @@
 'use strict';
 const {createApp}=require('./app');
 const {mountBench}=require('./bench-mount');
+const {createAi}=require('./ai-data');
 // Bench rides in Compare's process when BENCH_ENV_FILE names its env file (plan §X step 2b); otherwise Compare alone.
 (async()=>{
  const bench=await mountBench({env:process.env});
  const port=Number(process.env.PORT)||5280;
- const app=createApp({bench:bench&&bench.app,benchHost:bench&&bench.hosts});
+ // With Bench in-process, Compare's cached Bench reads follow its model opt-outs (review #258 (1)).
+ const app=createApp({bench:bench&&bench.app,benchHost:bench&&bench.hosts,...(bench?{ai:createAi({benchOptOuts:bench.modelOptOuts})}:{})});
  const server=app.listen(port,process.env.HOST||'127.0.0.1',()=>{
    console.log(`[OpenVibe.Compare] on ${port}${bench?` with Bench (db ${bench.ctx.s.db.store})`:''}`);
  });

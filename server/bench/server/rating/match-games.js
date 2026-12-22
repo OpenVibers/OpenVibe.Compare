@@ -51,4 +51,16 @@ function gamesOf(matches) {
     return games;
 }
 
-module.exports = { gamesOf, COVARIATES };
+/**
+ * Whether a bench.entrant@1 id belongs to a model that opted out of the boards (item 73): the bare model name, a
+ * canonical `model:M` or an agent `agent:H+M#cfg` driving it. A harness entrant names no model and never matches.
+ */
+function entrantOptedOut(entrant, optedOut) {
+    if (!optedOut || !optedOut.size || entrant == null) return false;
+    const id = String(entrant);
+    if (optedOut.has(id)) return true;
+    const parsed = require('./factors').parseEntrant(id);
+    return Boolean(parsed && parsed.model && optedOut.has(parsed.model));
+}
+
+module.exports = { gamesOf, entrantOptedOut, COVARIATES };

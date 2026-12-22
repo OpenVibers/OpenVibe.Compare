@@ -56,7 +56,7 @@ function normaliseTab(value) {
     return BOARD_TYPES.includes(raw) ? raw : 'elo';
 }
 
-function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), timeoutMs = TIMEOUT_MS } = {}) {
+function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), timeoutMs = TIMEOUT_MS, optOuts = null } = {}) {
     // OV_BENCH_INTERNAL_URL (plan §X step 2c): Bench runs in Compare's own process, so its reads go over loopback
     // instead of through the edge (whose bench_api rate limit answered Compare's cold start with 429s).
     const baseUrl = trim(config.benchUrl || process.env.OV_BENCH_INTERNAL_URL || 'https://openvibe.compare');
@@ -76,9 +76,24 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     // One refresh per key at a time (11-13): stale while revalidating.
     const refreshing = new Map();
 
+    // The board policy (item 73, review #258 (1)): every copy is kept with the model opt-outs it was read under. When
+    // Bench rides in this process, `optOuts` reads them; a copy read under other opt-outs is dropped, warm or stale, so
+    // an opted-out model never lingers on a cached board. A failed policy read keeps the last one seen.
+    let policySeen = '';
+    async function policy() {
+        if (typeof optOuts !== 'function') return '';
+        try { policySeen = [...(await optOuts() || [])].map(String).sort().join('\n'); }
+        catch (err) { log.warn(`[OpenVibe.Compare] bench opt-outs unavailable: ${String(err && err.message || err).slice(0, 160)}`); }
+        return policySeen;
+    }
+
     async function read(store, key, path, label, cap, loader = null) {
+        const sig = await policy();
         const atMs = clock();
-        const hit = store.get(key);
+        let hit = store.get(key);
+        if (hit && hit.sig !== sig) { store.delete(key); hit = null; }
+        // A refresh started under other opt-outs is not joined: its answer belongs to that policy.
+        const rk = `${sig}\u0000${key}`;
         if (hit && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
         if (hit && hit.retryAtMs > atMs) return { data: hit.data, at: hit.at, stale: true };
         if (hit) {
@@ -87,18 +102,18 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             // marks it stale (retryAtMs, above); the age is only a backstop for a refresh that never answers. At two
             // minutes it fired on every rebuild of /ai's comparison (cached two minutes itself), so the page said
             // "OpenVibe.Bench is unavailable" while every read succeeded (11-14).
-            if (!refreshing.has(key)) {
-                refreshing.set(key, fetchInto(store, key, path, label, cap, loader, hit).catch(() => null).finally(() => refreshing.delete(key)));
+            if (!refreshing.has(rk)) {
+                refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig).catch(() => null).finally(() => refreshing.delete(rk)));
             }
             return { data: hit.data, at: hit.at, stale: atMs - hit.atMs > STALE_AFTER_MS };
         }
-        if (refreshing.has(key)) return refreshing.get(key);
-        const first = fetchInto(store, key, path, label, cap, loader, null).finally(() => refreshing.delete(key));
-        refreshing.set(key, first);
+        if (refreshing.has(rk)) return refreshing.get(rk);
+        const first = fetchInto(store, key, path, label, cap, loader, null, sig).finally(() => refreshing.delete(rk));
+        refreshing.set(rk, first);
         return first;
     }
 
-    async function fetchInto(store, key, path, label, cap, loader, hit) {
+    async function fetchInto(store, key, path, label, cap, loader, hit, sig = '') {
         const atMs = clock();
         let data = null;
         if (loader) {
@@ -109,7 +124,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             if (hit) hit.retryAtMs = atMs + TTL_MS;
             return hit ? { data: hit.data, at: hit.at, stale: true } : null;
         }
-        const entry = { data, atMs, at: new Date(atMs).toISOString() };
+        const entry = { data, atMs, at: new Date(atMs).toISOString(), sig };
         keep(store, key, entry, cap);
         return { data, at: entry.at, stale: false };
     }
@@ -194,7 +209,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors,
+        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors, policy,
         baseUrl, ttlMs: TTL_MS, isKindId, isBenchmarkId, isModelName, normaliseTab, normaliseMetric, normaliseLimit,
         normaliseFactorKind, normaliseFactorDays,
     };
