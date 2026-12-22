@@ -65,7 +65,7 @@ function listen(handler) {
 }
 
 async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, tokensIn = 120, tokensOut = 480, textFor = null, market = { offers: [] }, marketStatus = 200, willingness = DEFAULT_WILLINGNESS, abliterationTax = DEFAULT_TAX, willingnessStatus = 200, abliterationTaxStatus = 200 } = {}) {
-    const st = { models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
+    const st = { models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), byKey: new Map(), replayKeys: false, replays: 0, shape: null, refuse: null, pollStatus: null, costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
 
     function modelFor(body) {
         const asked = body && body.route;
@@ -117,6 +117,13 @@ async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, to
 
         if (url.pathname === '/api/v1/generate' && req.method === 'POST') {
             st.requests.push({ method: 'POST', path: url.pathname, body, claims });
+            // Like AI (opt in with state.replayKeys), a request under a key it has seen replays that run: no second
+            // run, no second charge.
+            if (st.replayKeys && body.idempotency_key && st.byKey.has(body.idempotency_key)) {
+                st.replays++;
+                return json(200, { run: st.runs.get(st.byKey.get(body.idempotency_key)) }, { 'x-openvibe-replayed': '1' });
+            }
+            if (st.refuse) { const r = st.refuse(body, st); if (r) return json(r.status, r.body); }
             const pick = modelFor(body);
             if (pick === false) return json(422, { code: 'input.invalid', detail: `route ${body.route.provider}/${body.route.model} is not offered` });
             const id = `run_${crypto.randomBytes(8).toString('hex')}`;
@@ -126,16 +133,20 @@ async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, to
                 id, status: 'succeeded', workflow: { key: 'ai.generate', version: 1 },
                 provenance: { provider: pick.provider, model: pick.model, run_id: id },
                 output: { text },
-                usage: { tokens_in: st.tokensIn, tokens_out: st.tokensOut, cost_usd: st.costUsd, attempts: 1 },
+                usage: { tokens_in: st.tokensIn, tokens_out: st.tokensOut, cost_usd: typeof st.costUsd === 'function' ? st.costUsd(body, st) : st.costUsd, attempts: 1 },
                 started_at: new Date(Date.now() - st.ms).toISOString(), finished_at: new Date().toISOString(), created_at: new Date().toISOString(),
             };
-            st.runs.set(id, run);
+            // A test may reshape the run it answers with (failed, still running, a malformed receipt).
+            const shaped = st.shape ? (st.shape(run, body, st) || run) : run;
+            st.runs.set(id, shaped);
+            if (body.idempotency_key) st.byKey.set(body.idempotency_key, id);
             st.runCount++;
-            return json(201, { run });
+            return json(201, { run: shaped });
         }
 
         const one = /^\/api\/v1\/runs\/([^/]+)$/.exec(url.pathname);
         if (one && req.method === 'GET') {
+            if (st.pollStatus) return json(st.pollStatus, { code: 'stub.unavailable', detail: 'the run is not readable now' });
             const run = st.runs.get(decodeURIComponent(one[1]));
             if (!run) return json(404, { code: 'run.not_found' });
             return json(200, { run });

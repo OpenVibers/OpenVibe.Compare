@@ -16,6 +16,7 @@ const styleLib = require('./rating/style');
 const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
 const { createWillingReader } = require('./bench/willing');
+const money = require('./bench/eval-money');
 
 const BASE_ELO = ratingLib.BASE_ELO;
 const K = 32;
@@ -172,8 +173,39 @@ function wireEvalRun(row) {
     let results = row.results;
     if (typeof offers === 'string') { try { offers = JSON.parse(offers); } catch { offers = []; } }
     if (typeof results === 'string') { try { results = JSON.parse(results); } catch { results = null; } }
-    const usd = (v) => (v == null ? null : num(v, null));
-    return { id: row.id, eval_id: row.eval_id, offers: Array.isArray(offers) ? offers : [], status: row.status, max_usd: usd(row.max_usd), spent_usd: usd(row.spent_usd), results, created_at: iso(row.created_at), finished_at: iso(row.finished_at) };
+    // Money is kept in nano-dollars (eval-money.js). The spend so far is known unless a task's cost is not: then
+    // spent_usd is null, never the smaller known part. held_usd is the ceiling of the task in flight.
+    const nano = (v) => (v == null ? null : num(v, null));
+    const unknown = num(row.unknown_tasks, 0) > 0;
+    const open = row.status === 'queued' || row.status === 'running';
+    return {
+        id: row.id, eval_id: row.eval_id, offers: Array.isArray(offers) ? offers : [], status: row.status,
+        max_usd: money.usdOf(nano(row.max_nano)),
+        spent_usd: unknown ? null : money.usdOf(nano(row.spent_nano) || 0),
+        held_usd: money.usdOf(nano(row.held_nano) || 0),
+        cost: unknown ? 'unknown' : open ? 'pending' : 'known',
+        unknown_tasks: num(row.unknown_tasks, 0),
+        charge_day: row.charge_day == null ? null : dayText(row.charge_day),
+        results, created_at: iso(row.created_at), finished_at: iso(row.finished_at),
+    };
+}
+
+// PostgreSQL returns `date` as a JS Date; PGlite may return the string. Both are the same day.
+function dayText(v) {
+    return v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10);
+}
+
+/** A caller's spending cap for one run: above 0 and at most $1000, in nano-dollars rounded down; else null. */
+const EVAL_CAP_MAX_NANO = 1000 * 1e9;
+function parseEvalCap(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
+    const n = money.nanoOf(value, { round: 'down' });
+    return n != null && n > 0 && n <= EVAL_CAP_MAX_NANO ? n : null;
+}
+
+/** A caller's Idempotency-Key: 1–200 visible ASCII characters, else null. */
+function parseRequestKey(value) {
+    return typeof value === 'string' && /^[\x21-\x7e]{1,200}$/.test(value) ? value : null;
 }
 
 function shuffle(list, random = Math.random) {
@@ -1168,58 +1200,155 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     }
 
     /**
-     * What the owner's private eval runs hold of today's free allowance: a finished run counts what it spent, a queued
-     * or running run its whole cap, and a finished run whose spend is not known counts its cap.
+     * What the owner's private eval runs hold of one UTC day's free allowance, in nano-dollars, or null when it is not
+     * bounded. A run counts against the day it was admitted on (charge_day), past midnight too. An open run (queued
+     * or running) holds its whole cap; a finished one counts what it spent, or its cap while a task's cost is not
+     * known. A running run without a cap, or one with an unknown cost, is unbounded; a queued one is capped when it
+     * is claimed. A run from before the spending cap (no charge_day) counts on the day it was created, and its spend
+     * was never recorded: unbounded.
      */
-    async function evalDailySpend(owner) {
-        return num(await db.value(
-            `SELECT COALESCE(SUM(CASE WHEN r.status IN ('queued', 'running') THEN COALESCE(r.max_usd, 0)
-                                      ELSE COALESCE(r.spent_usd, r.max_usd, 0) END), 0)::float8 AS n
+    async function evalAllowanceUsed(owner, day, { except = null } = {}) {
+        const from = `${day}T00:00:00.000Z`;
+        const to = new Date(Date.parse(from) + 86_400_000).toISOString();
+        const rows = await db.many(
+            `SELECT r.id, r.status, r.max_nano, r.spent_nano, r.held_nano, r.unknown_tasks, r.charge_day
              FROM bench_eval_runs r JOIN bench_evals e ON e.id = r.eval_id
-             WHERE e.owner = $1 AND r.created_at >= $2::timestamptz`,
-            [owner, dayStart()],
-        ));
+             WHERE e.owner = $1 AND (r.charge_day = $2::date
+                OR (r.charge_day IS NULL AND r.created_at >= $3::timestamptz AND r.created_at < $4::timestamptz))`,
+            [owner, day, from, to],
+        );
+        let used = 0;
+        for (const r of rows) {
+            if (except && r.id === except) continue;
+            const max = r.max_nano == null ? null : num(r.max_nano);
+            // A queued run without a cap spends nothing before it is claimed, and the claim caps it at what is left
+            // then (capUnderAllowance, under the same lock), so until then it holds nothing.
+            if (r.status === 'queued' && max == null) continue;
+            if (r.charge_day == null) return null;
+            const spent = num(r.spent_nano) + num(r.held_nano);
+            const open = r.status === 'queued' || r.status === 'running';
+            if (open || num(r.unknown_tasks) > 0) {
+                if (max == null) return null;
+                used += Math.max(max, spent);
+            } else {
+                used += spent;
+            }
+        }
+        return used;
+    }
+
+    /** The UTC day of a moment, as the allowance and charge_day name it. */
+    const evalDay = (at = s.now()) => new Date(at).toISOString().slice(0, 10);
+
+    /** The free allowance per day in nano-dollars (rounded down), or 0 when it is off. */
+    function evalFreeNano() {
+        const v = config ? config.bench.evalFreeUsdPerDay : 0;
+        return v ? (money.nanoOf(v, { round: 'down' }) || 0) : 0;
+    }
+
+    /** What is left of the owner's allowance today, in nano-dollars (0 when it is gone or not bounded). */
+    async function evalAllowanceLeft(owner, { except = null, day = evalDay() } = {}) {
+        const used = await evalAllowanceUsed(owner, day, { except });
+        return used == null ? 0 : Math.max(0, evalFreeNano() - used);
+    }
+
+    const lockOwnerEvals = (owner) => db.many('SELECT id FROM bench_evals WHERE owner = $1 ORDER BY id FOR UPDATE', [owner]);
+
+    /** The owner's run started under an Idempotency-Key, or null. */
+    async function findEvalRunByKey(owner, key) {
+        if (!key) return null;
+        return await db.maybe(
+            `SELECT r.* FROM bench_eval_runs r JOIN bench_evals e ON e.id = r.eval_id
+             WHERE e.owner = $1 AND r.request_key = $2 ORDER BY r.created_at LIMIT 1`,
+            [owner, key],
+        );
     }
 
     const CAP_INVALID = 'max_usd must be a number above 0 and at most 1000.';
-    const usdText = (v) => `$${v.toFixed(2)}`;
+    const KEY_INVALID = 'Idempotency-Key must be 1 to 200 visible ASCII characters.';
+    const usdText = (nano) => `$${(nano / 1e9).toFixed(2)}`;
+
+    /**
+     * What a start asks for, checked before anything is created: the cap in nano-dollars, the offers and the key.
+     * `intent` is what else names the request (the eval, or the kind and suite an MCP call creates it from).
+     */
+    function evalRunRequest({ offers, maxUsd = null, requestKey = null, intent = {} }) {
+        const cap = maxUsd == null ? null : parseEvalCap(maxUsd);
+        if (maxUsd != null && cap == null) throw new BenchError(422, 'bench.eval_cap_invalid', CAP_INVALID);
+        const key = requestKey == null ? null : parseRequestKey(requestKey);
+        if (requestKey != null && key == null) throw new BenchError(422, 'bench.idempotency_key_invalid', KEY_INVALID);
+        const off = Array.isArray(offers) ? offers.map((o) => ({ provider: String((o && o.provider) || ''), model: o == null || o.model == null ? null : String(o.model) })) : [];
+        const hash = key ? sha256(JSON.stringify({ intent, offers: off, max_nano: cap })) : null;
+        return { cap, key, hash, offers: off };
+    }
+
+    /** A run found under the caller's key: the same request replays it, another one is refused. */
+    function replayOf(row, req) {
+        if (row.request_hash !== req.hash) throw new BenchError(409, 'bench.idempotency_conflict', 'That Idempotency-Key started a different eval run.');
+        return { run: wireEvalRun(row), replayed: true };
+    }
 
     /**
      * Queue a run of a private eval. `maxUsd` is the caller's own spending cap for the run. With the owner's free daily
      * allowance set (BENCH_EVAL_FREE_USD_PER_DAY, off by default), every run is capped at what is left of it, and a run
-     * is refused once it is gone: Bench charges nobody, so a private eval past the allowance does not run at all.
+     * is refused once it is gone: Bench charges nobody, so a private eval past the allowance does not run at all. A
+     * `requestKey` (Idempotency-Key) makes a retried start return the run it started, with no second hold.
+     * Returns { run, replayed }.
      */
-    async function runEval({ evalId, offers, owner, maxUsd = null }) {
-        let asked = null;
-        if (maxUsd != null) {
-            asked = typeof maxUsd === 'number' || (typeof maxUsd === 'string' && maxUsd.trim()) ? Math.round(Number(maxUsd) * 1e6) / 1e6 : NaN;
-            if (!Number.isFinite(asked) || asked <= 0 || asked > 1000) throw new BenchError(422, 'bench.eval_cap_invalid', CAP_INVALID);
-        }
+    async function startEvalRun({ evalId, offers, owner, maxUsd = null, requestKey = null, intent = null }) {
+        const req = evalRunRequest({ offers, maxUsd, requestKey, intent: intent || { eval: String(evalId || '') } });
         const ev = await getEval(evalId, { owner });
         if (!ev) throw new BenchError(404, 'bench.eval_not_found', 'No such eval (or it is not yours).');
-        const off = Array.isArray(offers) ? offers.map((o) => ({ provider: String(o.provider || ''), model: o.model == null ? null : String(o.model) })) : [];
-        const free = config ? num(config.bench.evalFreeUsdPerDay, 0) : 0;
-        // The counts and the insert hold the owner's evals locked, so two runs started at once cannot both take the
-        // last of the day's runs or allowance.
+        // The key lookup, the counts and the insert hold the owner's evals locked, so two starts at once cannot both
+        // take the last of the day's runs or allowance, nor both start a run under one key.
         return s.tx(async () => {
-            await db.many('SELECT id FROM bench_evals WHERE owner = $1 ORDER BY id FOR UPDATE', [owner]);
+            await lockOwnerEvals(owner);
+            const prior = await findEvalRunByKey(owner, req.key);
+            if (prior) return replayOf(prior, req);
             const used = await evalDailyCount(owner);
-            const cap = config ? config.bench.evalsPerDay : 20;
-            if (used >= cap) throw new BenchError(429, 'bench.eval_limit', `You can run ${cap} private evals a day.`);
-            let runCap = asked;
+            const limit = config ? config.bench.evalsPerDay : 20;
+            if (used >= limit) throw new BenchError(429, 'bench.eval_limit', `You can run ${limit} private evals a day.`);
+            const day = evalDay();
+            let runCap = req.cap;
+            const free = evalFreeNano();
             if (free > 0) {
-                const left = Math.floor((free - await evalDailySpend(owner)) * 1e6) / 1e6;
+                const left = await evalAllowanceLeft(owner, { day });
                 if (left <= 0) throw new BenchError(429, 'bench.eval_spend_limit', `Today's free private evals are used up (${usdText(free)} a day). Try again tomorrow.`);
-                runCap = asked == null ? left : Math.min(asked, left);
+                runCap = runCap == null ? left : Math.min(runCap, left);
             }
             const id = s.newId('ber');
             const row = await db.maybe(
-                `INSERT INTO bench_eval_runs (id, eval_id, offers, status, max_usd, created_at)
-                 VALUES ($1, $2, $3::jsonb, 'queued', $4, $5::timestamptz) RETURNING *`,
-                [id, ev.id, JSON.stringify(off), runCap, s.iso()],
+                `INSERT INTO bench_eval_runs (id, eval_id, offers, status, max_nano, charge_day, request_key, request_hash, created_at)
+                 VALUES ($1, $2, $3::jsonb, 'queued', $4, $5::date, $6, $7, $8::timestamptz) RETURNING *`,
+                [id, ev.id, JSON.stringify(req.offers), runCap, day, req.key, req.hash, s.iso()],
             );
-            return wireEvalRun(row);
+            return { run: wireEvalRun(row), replayed: false };
         });
+    }
+
+    /** An eval with no run yet, removed (an MCP call whose run was refused leaves nothing behind). */
+    async function deleteEmptyEval(id) {
+        return await db.exec('DELETE FROM bench_evals WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM bench_eval_runs WHERE eval_id = $1)', [String(id || '')]);
+    }
+
+    async function runEval(args) {
+        return (await startEvalRun(args)).run;
+    }
+
+    /**
+     * A queued run admitted without a cap while the allowance was off, claimed after it was turned on: nothing is
+     * charged past the allowance, so it is capped at what is left today (and counts against today), or told it gets
+     * nothing. Runs inside the claim's transaction. Returns { max_nano, charge_day } or { gone: true }.
+     */
+    async function capUnderAllowance(run) {
+        if (run.max_nano != null || evalFreeNano() <= 0) return null;
+        const owner = await db.value('SELECT owner FROM bench_evals WHERE id = $1', [run.eval_id]);
+        await lockOwnerEvals(owner);
+        const day = evalDay();
+        const left = await evalAllowanceLeft(owner, { except: run.id, day });
+        if (left <= 0) return { gone: true };
+        await db.exec('UPDATE bench_eval_runs SET max_nano = $2, charge_day = $3::date WHERE id = $1', [run.id, left, day]);
+        return { max_nano: left, charge_day: day };
     }
 
     async function evalResults(evalId, { owner = null } = {}) {
@@ -1285,7 +1414,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         createRound, createArenaRound, getRound, addEntry, maybeReady, finishRound, clipPolicies,
         nextJudgement, castJudgement, pairwiseGames, recordMatch, matchesFor,
         board, ratings, valueRows, modelSummary, dataset, datasetJsonl,
-        createEval, getEval, runEval, evalResults, evalDailyCount, evalDailySpend,
+        createEval, getEval, runEval, startEvalRun, evalRunRequest, findEvalRunByKey, capUnderAllowance, deleteEmptyEval, evalAllowanceUsed, evalAllowanceLeft, evalResults, evalDailyCount,
         KINDS, JUDGES, WINNERS, BASE_ELO, CATEGORY_DEFAULT, shuffle,
     };
 }

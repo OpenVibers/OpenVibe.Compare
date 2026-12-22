@@ -1,92 +1,417 @@
 'use strict';
 /**
- * Private eval runs with an explicit spending cap (plan item 280): a run's max_usd, the owner's free daily allowance
- * (BENCH_EVAL_FREE_USD_PER_DAY) and the worker that stops before a task that could pass the cap.
+ * Private eval runs with an explicit spending cap (plan item 280). Three groups, as the review named them:
+ *
+ *   cap-before-every-task   every task, the first included, is admitted only when its ceiling (the pinned offer's
+ *                           published price times an upper bound of its tokens) fits what is left of the cap
+ *   typed-late-receipt      a cost is known (a true 0 too) or not (missing, malformed, ambiguous, a lost answer);
+ *                           a failed call's reported cost counts; a late receipt is settled once
+ *   recovery-rollover       a lost answer, a restart, a stopped worker, the allowance switched on or off, midnight
+ *                           and an exact remainder: the same run, a durable hold and whole nano-dollars
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
+const { createBenchJobs } = require('../server/bench/jobs');
+const money = require('../server/bench/eval-money');
+
+const rpc = (method, params, id = 1) => ({ jsonrpc: '2.0', id, method, params });
+const PRICE = { in: 1, out: 1 }; // US dollars per million tokens
+const OFFER = { provider: 'acme', model: 'alpha-1' };
+const UNPRICED = { provider: 'beta', model: 'beta-2' };
+const DAY = 86_400_000;
 
 (async () => {
-    // Each task costs $0.004 and the day's free allowance is $0.01.
-    const t = await boot({ env: { BENCH_EVALS_PER_DAY: '10', BENCH_EVAL_FREE_USD_PER_DAY: '0.01' }, aiOptions: { costUsd: 0.004 } });
-    const alice = t.network.addUser('alice');
-    const bob = t.network.addUser('bob');
-    const suite = [1, 2, 3, 4, 5].map((n) => ({ prompt: `What is ${n} + ${n}?` }));
+    let clock = Date.parse('2026-12-22T12:00:00.000Z');
+    const t = await boot({
+        now: () => clock,
+        env: { BENCH_EVALS_PER_DAY: '100' },
+        aiOptions: {
+            costUsd: 0.000001,
+            market: { offers: [
+                { provider: 'acme', provider_model: 'alpha-1', model: 'alpha-1', price: PRICE },
+                { provider: 'beta', provider_model: 'beta-2', model: 'beta-2' },
+            ] },
+        },
+    });
+    const st = t.ai.state;
+    const defaults = { costUsd: 0.000001, shape: null, refuse: null, pollStatus: null, replayKeys: false };
+    const reset = () => Object.assign(st, defaults);
+    const db = t.ctx.s.db;
+    const entry = (await t.ctx.bench.getKind('vision.answer')).entry;
+    const system = t.ctx.ai.systemPrompt(entry);
+    const maxTokens = t.ctx.ai.maxTokensFor(entry);
+    const ceilingOf = (prompt) => money.ceilingNano({ inputTokens: money.inputTokenBound(system, prompt), outputTokens: maxTokens, price: PRICE });
+    const usd = (nano) => Number(`${nano}e-9`);
     const generated = () => t.ai.requests.filter((r) => r.path === '/api/v1/generate').length;
-    const newEval = async (who) => {
-        const r = await t.get('/api/v1/evals', { as: who, json: { kind_id: 'vision.answer', name: 'Capped suite', test_suite: suite } });
+    let users = 0;
+    const person = () => t.network.addUser(`p${++users}`);
+    const newEval = async (who, prompts) => {
+        const r = await t.get('/api/v1/evals', { as: who, json: { kind_id: 'vision.answer', name: 'Capped suite', test_suite: prompts.map((prompt) => ({ prompt })) } });
         assert.strictEqual(r.status, 201, r.text);
         return r.json().eval.id;
     };
+    const start = (who, evalId, json = {}, headers = {}) => t.get(`/api/v1/evals/${evalId}/run`, { as: who, json, headers });
     const runOf = async (who, evalId, runId) => (await t.get(`/api/v1/evals/${evalId}/results`, { as: who })).json().runs.find((x) => x.id === runId);
+    const started = async (who, prompts, json) => {
+        const evalId = await newEval(who, prompts);
+        const r = await start(who, evalId, json);
+        assert.strictEqual(r.status, 202, r.text);
+        return { evalId, run: r.json().run };
+    };
+    const setFree = (v) => { t.config.bench.evalFreeUsdPerDay = v; };
+    const P3 = ['What is 1 + 1?', 'What is 2 + 2?', 'What is 3 + 3?'];
 
-    let evalId;
-    let firstRun;
+    // ── cap-before-every-task ──────────────────────────────
+    await check('cap-before-every-task: a first task whose ceiling exceeds the cap is never started', async () => {
+        reset();
+        st.costUsd = 5; // the synthetic actual cost would be far past the cap: it must never be incurred
+        const who = person();
+        const cap = ceilingOf(P3[0]) - 1;
+        const { evalId, run } = await started(who, P3.slice(0, 2), { offers: [OFFER], max_usd: usd(cap) });
+        assert.strictEqual(run.max_usd, usd(cap));
+        const before = generated();
+        await t.tick();
+        assert.strictEqual(generated() - before, 0, 'no call was made');
+        const done1 = await runOf(who, evalId, run.id);
+        assert.strictEqual(done1.status, 'ready');
+        assert.deepStrictEqual(done1.results.map((x) => x.skipped), ['spending_cap', 'spending_cap']);
+        assert.strictEqual(done1.spent_usd, 0);
+        assert.strictEqual(done1.cost, 'known');
+    });
 
-    await check('a cap that is not a positive number of dollars is refused', async () => {
-        evalId = await newEval(alice);
-        for (const max_usd of ['abc', 0, -1, 1001, '', true]) {
-            const r = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: { max_usd } });
-            assert.strictEqual(r.status, 422, `${JSON.stringify(max_usd)}: ${r.text}`);
-            assert.strictEqual(r.json().code, 'bench.eval_cap_invalid');
+    await check('cap-before-every-task: a variable ceiling is checked before each task against what is left', async () => {
+        reset();
+        const who = person();
+        const prompts = ['Short one?', 'x'.repeat(30_000), 'Short two?'];
+        const cap = 1000 + Math.max(ceilingOf(prompts[0]), ceilingOf(prompts[2]));
+        assert.ok(1000 + ceilingOf(prompts[1]) > cap);
+        const { evalId, run } = await started(who, prompts, { offers: [OFFER], max_usd: usd(cap) });
+        const before = generated();
+        await t.tick();
+        assert.strictEqual(generated() - before, 2);
+        const r = await runOf(who, evalId, run.id);
+        assert.deepStrictEqual(r.results.map((x) => x.skipped || x.state), ['done', 'spending_cap', 'done']);
+        let spent = 0;
+        for (const x of r.results) {
+            if (x.state !== 'done') continue;
+            assert.ok(spent + x.ceiling_nano <= cap, 'every started task fitted its ceiling within the cap');
+            spent += x.cost_nano;
+        }
+        assert.strictEqual(r.spent_usd, 0.000002);
+        assert.strictEqual(r.held_usd, 0);
+    });
+
+    await check('cap-before-every-task: an offer with no published price is not started under a cap', async () => {
+        reset();
+        const who = person();
+        for (const offers of [[UNPRICED], []]) {
+            const { evalId, run } = await started(who, P3.slice(0, 1), { offers, max_usd: 1 });
+            const before = generated();
+            await t.tick();
+            assert.strictEqual(generated() - before, 0, JSON.stringify(offers));
+            assert.deepStrictEqual((await runOf(who, evalId, run.id)).results.map((x) => x.skipped), ['price_unknown']);
         }
     });
 
-    await check('a run carries its cap, held to what is left of the free allowance', async () => {
-        const r = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: { max_usd: 5 } });
-        assert.strictEqual(r.status, 202, r.text);
-        firstRun = r.json().run;
-        assert.strictEqual(firstRun.max_usd, 0.01);
-        assert.strictEqual(firstRun.spent_usd, null);
-    });
-
-    await check('a queued run holds its whole cap: a second run is refused while it waits', async () => {
-        const r = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: {} });
-        assert.strictEqual(r.status, 429, r.text);
-        assert.strictEqual(r.json().code, 'bench.eval_spend_limit');
-    });
-
-    await check('the worker stops before a task that could pass the cap and says why', async () => {
+    await check('cap-before-every-task: a task that costs more than its ceiling ends the run', async () => {
+        reset();
+        st.costUsd = 1;
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER], max_usd: 5 });
         const before = generated();
         await t.tick();
-        const run = await runOf(alice, evalId, firstRun.id);
-        assert.strictEqual(run.status, 'ready');
-        // $0.004 + $0.004 = $0.008; a third task could reach $0.012, past the $0.01 cap.
-        assert.strictEqual(generated() - before, 2);
-        assert.strictEqual(run.spent_usd, 0.008);
-        assert.deepStrictEqual(run.results.map((x) => x.skipped || 'ran'), ['ran', 'ran', 'spending_cap', 'spending_cap', 'spending_cap']);
-        assert.ok(run.results.filter((x) => x.skipped).every((x) => x.payload === undefined && x.cost_usd === undefined));
+        assert.strictEqual(generated() - before, 1);
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.results[0].cost_usd, 1);
+        assert.strictEqual(r.results[0].ends_run, 'ceiling_exceeded');
+        assert.deepStrictEqual(r.results.slice(1).map((x) => x.skipped), ['ceiling_exceeded', 'ceiling_exceeded']);
+        assert.strictEqual(r.spent_usd, 1);
     });
 
-    await check('the next run gets only what is left, and the day ends when the allowance is gone', async () => {
-        const r = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: { max_usd: 1 } });
-        assert.strictEqual(r.status, 202, r.text);
-        assert.strictEqual(r.json().run.max_usd, 0.002);
-        const before = generated();
+    // ── typed-late-receipt ─────────────────────────────────
+    const oneTask = async (json = {}) => {
+        const who = person();
+        const { evalId, run } = await started(who, P3.slice(0, 1), json);
         await t.tick();
-        assert.strictEqual(generated() - before, 1, 'a run starts one task at most before it knows what a task costs');
-        const again = await t.get(`/api/v1/evals/${evalId}/run`, { as: alice, json: {} });
-        assert.strictEqual(again.status, 429, again.text);
-        assert.strictEqual(again.json().code, 'bench.eval_spend_limit');
-    });
+        return { who, evalId, run: await runOf(who, evalId, run.id) };
+    };
 
-    await check('a task whose cost is not reported ends a capped run and its spend stays unknown', async () => {
-        const bobEval = await newEval(bob);
-        t.ai.state.costUsd = null;
-        try {
-            const r = await t.get(`/api/v1/evals/${bobEval}/run`, { as: bob, json: { max_usd: 0.01 } });
-            assert.strictEqual(r.status, 202, r.text);
-            const before = generated();
-            await t.tick();
-            assert.strictEqual(generated() - before, 1);
-            const run = await runOf(bob, bobEval, r.json().run.id);
-            assert.strictEqual(run.spent_usd, null);
+    await check('typed-late-receipt: a malformed or missing cost is unknown, never a guessed number', async () => {
+        for (const [value, reason] of [['abc', 'malformed'], [true, 'malformed'], [{ usd: 1 }, 'malformed'], [-1, 'malformed'], ['1e999', 'malformed'], [[], 'malformed'], [null, 'not_reported']]) {
+            reset();
+            st.costUsd = value;
+            const { run } = await oneTask();
+            assert.strictEqual(run.cost, 'unknown', JSON.stringify(value));
+            assert.strictEqual(run.spent_usd, null, JSON.stringify(value));
+            assert.strictEqual(run.results[0].cost, 'unknown');
             assert.strictEqual(run.results[0].cost_usd, null);
-            assert.deepStrictEqual(run.results.slice(1).map((x) => x.skipped), ['cost_unknown', 'cost_unknown', 'cost_unknown', 'cost_unknown']);
-        } finally { t.ai.state.costUsd = 0.004; }
-        // Its unknown spend counts as its whole cap against the allowance.
-        const again = await t.get(`/api/v1/evals/${bobEval}/run`, { as: bob, json: {} });
-        assert.strictEqual(again.status, 429, again.text);
+            assert.strictEqual(run.results[0].cost_reason, reason, JSON.stringify(value));
+        }
+    });
+
+    await check('typed-late-receipt: a true zero is a known 0, and two fields that disagree are unknown', async () => {
+        reset();
+        st.costUsd = 0;
+        const zero = (await oneTask()).run;
+        assert.strictEqual(zero.cost, 'known');
+        assert.strictEqual(zero.spent_usd, 0);
+        assert.strictEqual(zero.results[0].cost_usd, 0);
+        reset();
+        st.costUsd = 0.001;
+        st.shape = (run) => ({ ...run, cost_usd: 0.002 });
+        const ambiguous = (await oneTask()).run;
+        assert.strictEqual(ambiguous.results[0].cost_reason, 'ambiguous');
+        assert.strictEqual(ambiguous.spent_usd, null);
+    });
+
+    await check('typed-late-receipt: an unknown cost ends a capped run', async () => {
+        reset();
+        st.costUsd = 'abc';
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER], max_usd: 1 });
+        const before = generated();
+        await t.tick();
+        assert.strictEqual(generated() - before, 1);
+        const r = await runOf(who, evalId, run.id);
+        assert.deepStrictEqual(r.results.slice(1).map((x) => x.skipped), ['cost_unknown', 'cost_unknown']);
+        assert.strictEqual(r.spent_usd, null);
+    });
+
+    await check('typed-late-receipt: a failed call counts the cost it reports; a refusal costs a known 0', async () => {
+        reset();
+        st.costUsd = 0.0005;
+        st.shape = (run) => ({ ...run, status: 'failed', output: null, error: { code: 'provider.error', detail: 'upstream 500' } });
+        const failed = (await oneTask()).run;
+        assert.strictEqual(failed.results[0].state, 'error');
+        assert.strictEqual(failed.results[0].cost, 'known');
+        assert.strictEqual(failed.spent_usd, 0.0005);
+        reset();
+        st.shape = (run) => ({ ...run, status: 'failed', output: null, usage: { tokens_in: 1 } });
+        assert.strictEqual((await oneTask()).run.spent_usd, null, 'a failed run with no cost is not known');
+        reset();
+        st.refuse = () => ({ status: 422, body: { code: 'input.invalid', detail: 'refused before any provider' } });
+        const refused = (await oneTask()).run;
+        assert.strictEqual(refused.results[0].state, 'error');
+        assert.strictEqual(refused.results[0].cost, 'known');
+        assert.strictEqual(refused.spent_usd, 0);
+    });
+
+    await check('typed-late-receipt: a lost answer is reconciled from the late receipt exactly once', async () => {
+        reset();
+        st.shape = (run) => ({ ...run, status: 'running', output: null, usage: {} });
+        st.pollStatus = 500;
+        const { who, evalId, run } = await oneTask();
+        assert.strictEqual(run.cost, 'unknown');
+        assert.strictEqual(run.results[0].cost_reason, 'no_answer');
+        const aiRun = run.results[0].ai_run_id;
+        assert.match(aiRun, /^run_/);
+        // AI finishes the run later and reports what it cost.
+        st.pollStatus = null;
+        Object.assign(st.runs.get(aiRun), { status: 'succeeded', output: { text: '4' }, usage: { cost_usd: 0.0007 } });
+        const settled = await Promise.all([t.ctx.jobs.reconcileEvalRuns(), t.ctx.jobs.reconcileEvalRuns()]);
+        assert.strictEqual(settled[0] + settled[1], 1, 'settled once');
+        await t.tick();
+        assert.strictEqual(await t.ctx.jobs.reconcileEvalRuns(), 0);
+        const after = await runOf(who, evalId, run.id);
+        assert.strictEqual(after.cost, 'known');
+        assert.strictEqual(after.spent_usd, 0.0007);
+        assert.strictEqual(after.results[0].reconciled, 'late_receipt');
+    });
+
+    await check('typed-late-receipt: a late run that ends with no usable cost stays unknown and is not asked again', async () => {
+        reset();
+        st.shape = (run) => ({ ...run, status: 'running', output: null, usage: {} });
+        st.pollStatus = 500;
+        const { who, evalId, run } = await oneTask();
+        st.pollStatus = null;
+        Object.assign(st.runs.get(run.results[0].ai_run_id), { status: 'succeeded', output: { text: '4' }, usage: { cost_usd: 'n/a' } });
+        assert.strictEqual(await t.ctx.jobs.reconcileEvalRuns(), 0);
+        const after = await runOf(who, evalId, run.id);
+        assert.strictEqual(after.spent_usd, null);
+        assert.strictEqual(after.results[0].reconciled, 'final_unknown');
+    });
+
+    // ── recovery-rollover ──────────────────────────────────
+    await check('recovery-rollover: a retried start under one Idempotency-Key is the same run', async () => {
+        reset();
+        const who = person();
+        const evalId = await newEval(who, P3);
+        const a = await start(who, evalId, { offers: [OFFER], max_usd: 1 }, { 'Idempotency-Key': 'start-1' });
+        const b = await start(who, evalId, { offers: [OFFER], max_usd: 1 }, { 'Idempotency-Key': 'start-1' });
+        assert.strictEqual(a.status, 202, a.text);
+        assert.strictEqual(b.status, 202, b.text);
+        assert.strictEqual(b.json().run.id, a.json().run.id);
+        assert.strictEqual(b.headers.get('idempotent-replayed'), 'true');
+        assert.strictEqual(await db.value('SELECT count(*)::int FROM bench_eval_runs WHERE eval_id = $1', [evalId]), 1);
+        const other = await start(who, evalId, { offers: [OFFER], max_usd: 2 }, { 'Idempotency-Key': 'start-1' });
+        assert.strictEqual(other.status, 409, other.text);
+        assert.strictEqual(other.json().code, 'bench.idempotency_conflict');
+        const bad = await start(who, evalId, {}, { 'Idempotency-Key': 'x'.repeat(201) });
+        assert.strictEqual(bad.status, 422, bad.text);
+        await t.tick();
+    });
+
+    await check('recovery-rollover: the MCP tool checks before it creates, and replays under its key', async () => {
+        reset();
+        const who = person();
+        const evals = () => db.value('SELECT count(*)::int FROM bench_evals WHERE owner = $1', [who.subject]);
+        const call = (args, id) => t.get('/mcp', { as: who, json: rpc('tools/call', { name: 'bench.run_eval', arguments: { kind: 'vision.answer', test_suite: [{ prompt: 'x' }], ...args } }, id) });
+        for (const max_usd of ['abc', 0, 1001, true]) {
+            const r = await call({ max_usd }, 1);
+            assert.strictEqual(r.json().result.isError, true, r.text);
+        }
+        assert.strictEqual(await evals(), 0, 'a refused call leaves no eval behind');
+        const first = await call({ max_usd: 1, offers: [OFFER], idempotency_key: 'mcp-1' }, 2);
+        const again = await call({ max_usd: 1, offers: [OFFER], idempotency_key: 'mcp-1' }, 3);
+        assert.strictEqual(first.json().result.isError, false, first.text);
+        assert.strictEqual(again.json().result.structuredContent.run.id, first.json().result.structuredContent.run.id);
+        assert.strictEqual(again.json().result.structuredContent.replayed, true);
+        assert.strictEqual(await evals(), 1);
+        await t.tick();
+    });
+
+    await check('recovery-rollover: a restart resumes the task in flight under its hold, charged once', async () => {
+        reset();
+        st.replayKeys = true;
+        st.costUsd = 0.000003;
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER], max_usd: 1 });
+        // The first worker gets AI's answer for task 0 and dies before it writes the receipt down.
+        let reached;
+        let release;
+        const atAi = new Promise((r) => { reached = r; });
+        const gate = new Promise((r) => { release = r; });
+        const ai = { ...t.ctx.ai, generate: async (args) => { const out = await t.ctx.ai.generate(args); reached(); await gate; return out; } };
+        const crashed = createBenchJobs({ s: t.ctx.s, bench: t.ctx.bench, ai, config: t.config, log: { warn() {}, info() {}, log() {} } });
+        const stale = crashed.tickEval();
+        await atAi;
+        const row = await db.maybe('SELECT status, held_nano, results FROM bench_eval_runs WHERE id = $1', [run.id]);
+        assert.strictEqual(row.status, 'running');
+        assert.strictEqual(Number(row.held_nano), ceilingOf(P3[0]), 'the hold was written before the call');
+        assert.strictEqual(row.results[0].state, 'started');
+        const runsBefore = st.runCount;
+        await t.tick();
+        let r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.status, 'running', 'the lease is still held');
+        clock += 11 * 60_000;
+        await t.tick();
+        r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.status, 'ready');
+        assert.strictEqual(st.runCount - runsBefore, 2, 'task 0 was replayed by its key, not run again');
+        assert.strictEqual(st.replays, 1);
+        assert.strictEqual(r.spent_usd, 0.000009);
+        // The worker that lost its lease wakes up: its writes are refused.
+        release();
+        assert.strictEqual(await stale, null);
+        assert.strictEqual((await runOf(who, evalId, run.id)).spent_usd, 0.000009);
+    });
+
+    await check('recovery-rollover: a stopped worker leaves the run for the next one, done tasks kept', async () => {
+        reset();
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER], max_usd: 1 });
+        let jobs;
+        const ai = { ...t.ctx.ai, generate: async (args) => { const out = await t.ctx.ai.generate(args); jobs.stop(); return out; } };
+        jobs = createBenchJobs({ s: t.ctx.s, bench: t.ctx.bench, ai, config: t.config, log: { warn() {}, info() {}, log() {} } });
+        const before = generated();
+        assert.strictEqual(await jobs.tickEval(), null);
+        let r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.status, 'running');
+        assert.strictEqual(r.results.length, 1);
+        assert.strictEqual(r.held_usd, 0);
+        await t.tick();
+        r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.status, 'ready');
+        assert.strictEqual(generated() - before, 3);
+        assert.strictEqual(r.spent_usd, 0.000003);
+    });
+
+    await check('recovery-rollover: switching the allowance off keeps an admitted cap; on caps a queued run', async () => {
+        reset();
+        st.costUsd = 0.004;
+        const who = person();
+        setFree(0.01);
+        const capped = await started(who, P3.slice(0, 2), { offers: [OFFER], max_usd: 5 });
+        assert.strictEqual(capped.run.max_usd, 0.01);
+        setFree(0);
+        await t.tick();
+        const a = await runOf(who, capped.evalId, capped.run.id);
+        assert.strictEqual(a.max_usd, 0.01);
+        assert.deepStrictEqual(a.results.map((x) => x.skipped || x.state), ['done', 'spending_cap']);
+
+        const other = person();
+        const one = await started(other, P3.slice(0, 2), { offers: [OFFER] });
+        clock += 1000; // the worker claims the older run first
+        const two = await started(other, P3.slice(0, 2), { offers: [OFFER] });
+        assert.strictEqual(one.run.max_usd, null);
+        setFree(0.01);
+        const before = generated();
+        await t.tick();
+        await t.tick();
+        const b1 = await runOf(other, one.evalId, one.run.id);
+        const b2 = await runOf(other, two.evalId, two.run.id);
+        assert.strictEqual(b1.max_usd, 0.01);
+        assert.strictEqual(b1.spent_usd, 0.004);
+        assert.strictEqual(b2.max_usd, 0.006, 'what was left, exactly');
+        assert.deepStrictEqual(b2.results.map((x) => x.skipped), ['spending_cap', 'spending_cap']);
+        assert.strictEqual(generated() - before, 1);
+        setFree(0);
+    });
+
+    await check('recovery-rollover: a run admitted before midnight counts against its own day', async () => {
+        reset();
+        st.costUsd = 0.004;
+        setFree(0.01);
+        clock = Date.parse('2026-12-22T23:59:59.000Z');
+        const who = person();
+        const { evalId, run } = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+        assert.strictEqual(run.charge_day, '2026-12-22');
+        clock = Date.parse('2026-12-23T00:00:30.000Z');
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.charge_day, '2026-12-22');
+        assert.strictEqual(r.spent_usd, 0.004);
+        assert.strictEqual(await t.ctx.bench.evalAllowanceUsed(who.subject, '2026-12-22'), 4_000_000);
+        const next = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+        assert.strictEqual(next.run.max_usd, 0.01, 'the new day starts whole');
+        assert.strictEqual(next.run.charge_day, '2026-12-23');
+        await t.tick();
+        setFree(0);
+        clock += DAY;
+    });
+
+    await check('recovery-rollover: the remainder is exact in nano-dollars', async () => {
+        reset();
+        st.costUsd = 0.1;
+        setFree(0.3);
+        const who = person();
+        for (const cap of [0.3, 0.2]) {
+            const { run } = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+            assert.strictEqual(run.max_usd, cap);
+            await t.tick();
+        }
+        const third = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+        assert.strictEqual(third.run.max_usd, 0.1, '0.3 - 0.1 - 0.1 is 0.1, not 0.099999');
+        await t.tick();
+        const evalId = await newEval(who, P3.slice(0, 1));
+        const over = await start(who, evalId, { offers: [OFFER] });
+        assert.strictEqual(over.status, 429, over.text);
+        assert.strictEqual(over.json().code, 'bench.eval_spend_limit');
+        setFree(0);
+    });
+
+    await check('recovery-rollover: the owner\'s account export carries their eval runs and what they cost', async () => {
+        reset();
+        const who = person();
+        const { run } = await started(who, P3.slice(0, 1), { offers: [OFFER], max_usd: 1 });
+        await t.tick();
+        const part = await t.ctx.accountData.exportPart(who.subject);
+        const file = part.files.find((f) => f.name === 'bench_eval_runs.json');
+        assert.ok(file, 'the eval runs are exported');
+        assert.deepStrictEqual(file.content.map((x) => x.id), [run.id]);
+        assert.strictEqual(file.content[0].max_usd, 1);
+        assert.strictEqual(file.content[0].spent_usd, 0.000001);
+        assert.ok(Array.isArray(file.content[0].results) && file.content[0].results[0].cost === 'known');
     });
 
     await check('stop', async () => { await t.close(); });
