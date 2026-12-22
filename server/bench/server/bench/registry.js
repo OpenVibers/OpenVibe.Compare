@@ -256,6 +256,8 @@ function wireTask(row) {
     };
     if (row.added_on) out.added_on = String(row.added_on).slice(0, 10);
     if (row.held_out) out.held_out = true;
+    // Bench's own attempt mark beside the contract fields: shown only when the publisher recorded it.
+    if (typeof row.failed === 'boolean') out.failed = row.failed;
     if (row.human_minutes != null) {
         out.human_minutes = num(row.human_minutes);
         if (row.human_minutes_source) out.human_minutes_source = row.human_minutes_source;
@@ -778,11 +780,13 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                 const storedTaskCost = exactUsd(measuredUsdAtoms(taskCost, t.cost_usd_atoms)) ?? taskCost;
                 await db.exec(
                     `INSERT INTO bench_run_tasks (id, run_id, task_id, score, cost_usd, ms, tokens, artifacts, transcript_url,
-                         added_on, held_out, human_minutes, human_minutes_source, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14::timestamptz)`,
+                         added_on, held_out, human_minutes, human_minutes_source, failed, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14, $15::timestamptz)`,
                     [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), storedTaskCost, numOrNull(t.ms), numOrNull(t.tokens),
                         JSON.stringify(Array.isArray(t.artifacts) ? t.artifacts : []), t.transcript_url == null ? null : String(t.transcript_url),
-                        addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta), s.iso()],
+                        addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta),
+                        // The attempt mark (CMP-02): true or false as the publisher said, else NULL for "not recorded".
+                        typeof t.failed === 'boolean' ? t.failed : null, s.iso()],
                 );
             }
         });

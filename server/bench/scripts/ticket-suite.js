@@ -112,7 +112,7 @@ function gateLines(verdict) {
 
 /** A stable line the report quotes: pass@1, pass^k and cost per solved for each model and effort. */
 function tableLines(entries) {
-    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + (e.cost_per_solved > 0 && e.cost_per_solved < 0.0001 ? String(e.cost_per_solved) : e.cost_per_solved.toFixed(4))}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
+    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + (e.cost_per_solved > 0 && e.cost_per_solved < 0.0001 ? String(e.cost_per_solved) : e.cost_per_solved.toFixed(4))}${e.failed_attempts ? ` · failed attempts ${e.failed_attempts}` : ''}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
 function rankingsTable(body, benchmark, effort) {
@@ -207,7 +207,7 @@ function executeWith(command, input, logPath) {
     return new Promise((resolve) => {
         const child = spawn('bash', ['-lc', command], { stdio: ['pipe', 'pipe', 'pipe'] });
         let out = '', err = '', stdinError = null;
-        const fail = (check_output) => resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output });
+        const fail = (check_output) => resolve({ passed: false, failed: true, cost_usd: null, ms: null, tokens: null, check_output });
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
         child.stdout.on('data', (d) => { out += d; });
@@ -284,7 +284,7 @@ async function main() {
     const verdict = gate ? tickets.evaluateGate(out.table, gate) : null;
     const report = {
         suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials,
-        runs: [], table: out.table, model_evidence: out.runs.map(({ route }) => route), ...(verdict ? { gate: verdict } : {}),
+        runs: [], table: out.table, session_table: out.table, model_evidence: out.runs.map(({ route }) => route), ...(verdict ? { gate: verdict } : {}),
     };
     try { writeReport(reportFile, report); }
     catch (err) {
@@ -298,7 +298,8 @@ async function main() {
             const { ulid } = require('openvibe-sdk/core');
             for (const run of out.runs) {
                 const id = 'brn_' + ulid();
-                const body = { ...publishedCost(run), tasks: run.tasks.map(publishedCost),
+                // Each task carries its attempt mark, so the stored runs can count failed attempts (CMP-02).
+                const body = { ...publishedCost(run), tasks: run.tasks.map((task) => ({ ...publishedCost(task), failed: task[runner.ATTEMPT_FAILED] === true })),
                     id, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version };
                 const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body });
                 const ack = made?.run;

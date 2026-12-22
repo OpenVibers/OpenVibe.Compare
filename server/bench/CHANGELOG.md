@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
+  `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
+  `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of
+  reporting null. A `failed: true` task with no score still counts, as a failed attempt and an unsolved trial. An
+  explicit `failed: null` is refused (leave it out instead). The ticket CLI sends the mark when it publishes. A run
+  without the mark still reads as not recorded.
+
+- **Ticket trials measure cost and time honestly (CMP-02).** The ticket runner no longer writes 0 for a cost, time
+  or token count the executor did not report: it stays null, so a crashed trial cannot make a model look free or
+  fast, and the run's total and cost per solved are null over it. An attempt that threw, printed no result or says
+  `failed: true` counts as not solved and as a failed attempt (`failed_attempts`); `route.ran` is the model the
+  executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial) and
+  `latency.warm` (the repeats), each with n, median, quartiles and IQR, which need three measured times.
+
 - **The matchmaker for battles.** A battle no longer takes a random finished round and always puts its first entry on
   side A. Every pair of every candidate round is now scored by what the vote is worth — `p(1-p) × (wA + wB)`, where
   `p = 1 / (1 + 10^((rB - rA) / 400))` is the chance the board gives the first side and `w` the width of each
