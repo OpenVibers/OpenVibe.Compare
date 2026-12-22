@@ -12,13 +12,15 @@ const CHAT = 'bmk_' + '2'.repeat(26);
 const at = '2026-12-20T10:00:00.000Z';
 const answer = (body) => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(body), json: async () => body });
 const entries = [
-    { model: 'maker/alpha', effort: 'high', k: 3, pass_at_1: 2 / 3, pass_at_k: 0.5, solved: 2, cost_per_solved: 0.12, failed_attempts: 0, insufficient_trials: false,
+    // Every run's cost measured (cost_n = runs) and every try marked (failed_n = task_trials): the totals are whole.
+    { model: 'maker/alpha', effort: 'high', runs: 3, k: 3, tickets: 2, task_trials: 6, per_ticket: [{ task_id: 't1', trials: 3 }, { task_id: 't2', trials: 3 }],
+        pass_at_1: 2 / 3, pass_at_k: 0.5, solved: 2, cost_n: 3, cost_per_solved: 0.12, failed_n: 6, failed_attempts: 0, insufficient_trials: false,
         latency: { cold: { n: 3, unmeasured: 0, median: 9000, q1: 8500, q3: 10500, iqr: 2000 }, warm: { n: 2, unmeasured: 1, median: null, q1: null, q3: null, iqr: null } } },
     // Runs stored before Bench recorded failed tries or times: nothing measured, nothing invented.
     { model: 'maker/beta', effort: null, k: 2, pass_at_1: 0, pass_at_k: 0, solved: 0, cost_per_solved: null, failed_attempts: null, insufficient_trials: true },
 ];
 
-function stub({ ticketsDown = false } = {}) {
+function stub({ ticketsDown = false, rows = entries } = {}) {
     const asked = [];
     const fetchImpl = async (url) => {
         const u = new URL(url);
@@ -27,7 +29,7 @@ function stub({ ticketsDown = false } = {}) {
             asked.push(u.searchParams.get('metric'));
             if (u.searchParams.get('metric') === 'tickets') {
                 if (ticketsDown) throw new Error('offline');
-                return answer({ rankings: { metric: 'tickets', entries } });
+                return answer({ rankings: { metric: 'tickets', entries: rows } });
             }
             return answer({ rankings: { entries: [] } });
         }
@@ -52,6 +54,7 @@ test('a ticket suite shows pass rate, cost per solved, failed tries and cold/war
     const board = section(views.benchmarkPage(data));
     assert.ok(board, 'the Whole tickets section is on the page');
     const a = row(board, 'maker/alpha');
+    assert.equal(text(cell(a, 'Tries per ticket')), '3');
     assert.equal(text(cell(a, 'Pass rate')), '67%');
     assert.equal(text(cell(a, 'All passed')), '50%');
     assert.equal(text(cell(a, 'Cost per solved')), '$0.12');
@@ -79,4 +82,47 @@ test('a benchmark of another kind neither reads nor shows the tickets table', as
     const html = views.benchmarkPage(await ai.benchmarkPage(CHAT));
     assert.ok(!asked.includes('tickets'));
     assert.equal(section(html), null);
+});
+
+const boardFor = async (rows) => { const { ai } = stub({ rows }); return section(views.benchmarkPage(await ai.benchmarkPage(TICKETS))); };
+const base = { model: 'maker/gamma', effort: null, runs: 2, k: 2, tickets: 1, task_trials: 2, per_ticket: [{ task_id: 't1', trials: 2 }], pass_at_1: 1, pass_at_k: 1, solved: 1, insufficient_trials: true };
+
+test('mixed-failure-coverage: a row with one try marked not failed and one unmarked is not 0 failed tries', async () => {
+    const board = await boardFor([
+        { ...base, failed_attempts: 0, failed_n: 1 },
+        { ...base, model: 'maker/delta', failed_attempts: 1, failed_n: 1 },
+        // A Bench that does not say how many tries were marked cannot vouch for a whole count either.
+        { ...base, model: 'maker/eps', failed_attempts: 0 },
+    ]);
+    const g = cell(row(board, 'maker/gamma'), 'Failed tries');
+    assert.equal(text(g), '—', 'an unmarked try may have failed: the row total is unknown, not 0');
+    assert.match(g, /1 of 2 tries marked/);
+    assert.equal(text(cell(row(board, 'maker/delta'), 'Failed tries')), 'at least 1', 'failures seen are a floor, not the whole');
+    assert.equal(text(cell(row(board, 'maker/eps'), 'Failed tries')), '—');
+});
+
+test('mixed-cost-coverage: two solved runs with only one cost measured show no cost per solved', async () => {
+    const board = await boardFor([
+        { ...base, tickets: 2, task_trials: 4, per_ticket: [{ task_id: 't1', trials: 2 }, { task_id: 't2', trials: 2 }], solved: 2, cost_usd: 0.24, cost_n: 1, cost_per_solved: 0.12 },
+        { ...base, model: 'maker/delta', cost_usd: 0.24, cost_per_solved: 0.24 },
+    ]);
+    const g = cell(row(board, 'maker/gamma'), 'Cost per solved');
+    assert.equal(text(g), '—', 'a cost over half the runs is not the all-try cost');
+    assert.match(g, /cost measured on 1 of 2 runs/);
+    assert.ok(!/\$0\.12/.test(board), 'the partial $0.12 is not shown anywhere');
+    assert.equal(text(cell(row(board, 'maker/delta'), 'Cost per solved')), '—', 'no cost_n: coverage unknown, no price');
+});
+
+test('unequal-ticket-counts: tickets with five and three tries show the range, not 3 as if every ticket had 3', async () => {
+    const board = await boardFor([
+        { ...base, runs: 5, k: 3, tickets: 2, task_trials: 8, per_ticket: [{ task_id: 't1', trials: 5 }, { task_id: 't2', trials: 3 }], insufficient_trials: false },
+        // Without per-ticket counts, the minimum is only a floor unless the total says every ticket had it.
+        { ...base, model: 'maker/delta', runs: 5, k: 3, tickets: 2, task_trials: 8, per_ticket: undefined, insufficient_trials: false },
+        { ...base, model: 'maker/eps', runs: 3, k: 3, tickets: 2, task_trials: 6, per_ticket: undefined, insufficient_trials: false },
+    ]);
+    const g = cell(row(board, 'maker/gamma'), 'Tries per ticket');
+    assert.equal(text(g), '3–5');
+    assert.match(g, /8 tries over 2 tickets/);
+    assert.equal(text(cell(row(board, 'maker/delta'), 'Tries per ticket')), 'at least 3');
+    assert.equal(text(cell(row(board, 'maker/eps'), 'Tries per ticket')), '3');
 });

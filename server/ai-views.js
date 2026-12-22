@@ -793,24 +793,46 @@ const timeSpreadCell = (t) => {
     const iqr = value(x.iqr) == null ? '' : `<span class="ai-iqr" title="${esc(`middle half ${msText(x.q1)}–${msText(x.q3)}`)}">IQR ${esc(msText(x.iqr))}</span>`;
     return `<span class="ai-cell"><span title="${esc(`median of ${n} timed tries`)}">${esc(msText(x.median))}</span>${iqr}</span>`;
 };
-const countCell = (x) => value(x) == null ? '—' : esc(String(Math.round(value(x))));
+// A row total is shown only when Bench says it covers every try (its `_n` counts); a partial one is never a whole.
+const triesCell = (e) => {
+    const per = Array.isArray(e.per_ticket) ? e.per_ticket.map((t) => value(t && t.trials)).filter((n) => n != null) : [];
+    const k = value(e.k), total = value(e.task_trials), tickets = value(e.tickets);
+    const title = total != null && tickets != null ? ` title="${esc(`${Math.round(total)} tries over ${Math.round(tickets)} ${tickets === 1 ? 'ticket' : 'tickets'}`)}"` : '';
+    if (per.length) { const lo = Math.min(...per), hi = Math.max(...per); return `<span${title}>${esc(lo === hi ? String(lo) : `${lo}–${hi}`)}</span>`; }
+    if (k == null) return '—';
+    return `<span${title}>${esc(total != null && tickets != null && total === k * tickets ? String(Math.round(k)) : `at least ${Math.round(k)}`)}</span>`;
+};
+const costPerSolvedCell = (e) => {
+    if (value(e.cost_per_solved) == null) return '—';
+    const n = value(e.cost_n), runs = value(e.runs);
+    if (n != null && runs != null && runs > 0 && n === runs) return moneyCell(e.cost_per_solved);
+    return `<span title="${esc(n != null && runs != null ? `cost measured on ${n} of ${runs} runs` : 'cost not known for every run')}">—</span>`;
+};
+const failedCell = (e) => {
+    const f = value(e.failed_attempts);
+    if (f == null) return '—';
+    const marked = value(e.failed_n), of = value(e.task_trials);
+    if (marked != null && of != null && of > 0 && marked === of) return esc(String(Math.round(f)));
+    const why = esc(marked != null && of != null ? `${marked} of ${of} tries marked failed or not` : 'not every try is known to be marked failed or not');
+    return f > 0 ? `<span title="${why}">at least ${esc(String(Math.round(f)))}</span>` : `<span title="${why}">—</span>`;
+};
 function ticketBoard(read) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
-    const note = '<p class="ai-fine">Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured.</p>';
+    const note = '<p class="ai-fine">Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured.</p>';
     const body = entries === null
         ? kit.notice({ kind: 'info', text: 'The ticket table comes back as soon as Bench answers.' })
         : !entries.length ? '<p class="ai-fine">No ticket suite has been run yet.</p>'
             : kit.table({ caption: 'Each model and effort on the suite', columns: [
-                { key: 'model', label: 'Model', primary: true, html: true }, { key: 'k', label: 'Tries', num: true, html: true },
+                { key: 'model', label: 'Model', primary: true, html: true }, { key: 'k', label: 'Tries per ticket', num: true, html: true },
                 { key: 'pass', label: 'Pass rate', num: true, html: true }, { key: 'all', label: 'All passed', num: true, html: true },
                 { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'failed', label: 'Failed tries', num: true, html: true },
                 { key: 'cold', label: 'Cold time', num: true, html: true }, { key: 'warm', label: 'Warm time', num: true, html: true },
             ], rows: entries.map((e) => ({
                 model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}`,
-                k: countCell(e.k), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: moneyCell(e.cost_per_solved),
-                failed: countCell(e.failed_attempts), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
+                k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
+                failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
     return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
 }
