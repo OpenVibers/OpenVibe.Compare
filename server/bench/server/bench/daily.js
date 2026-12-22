@@ -14,6 +14,7 @@
 
 const crypto = require('crypto');
 const { DAILY_KIND_IDS, DAILY_PROMPTS } = require('./daily-prompts');
+const renderLib = require('./render');
 
 /** The owner of the daily rounds. It is a service, not a person: no person can judge or create them. */
 const SUBJECT = 'service:bench-daily';
@@ -223,7 +224,59 @@ function createDailyRounds({ s, bench, ai, config, anon = null, log = console })
         timer = null;
     }
 
-    return { start, stop, tick, runDay, settle, promptFor, modelsOfPool, budgetState, dayOf, SUBJECT };
+    /**
+     * One day, as the public daily page reads it: every design kind's prompt for the day and, where the
+     * day's round ran, the answers it produced (errored entries counted, never shown as answers). The
+     * prompt is the same one runDay used, from promptFor, whether or not a round ran; a kind with no row
+     * is 'not_run', never a made-up round.
+     */
+    async function dailyFor(day) {
+        const rows = await db.many('SELECT * FROM bench_daily_rounds WHERE day = $1', [day]);
+        const byKind = new Map(rows.map((r) => [r.kind_id, r]));
+        const kinds = [];
+        const PUBLIC_STATUS = { created: 'created', skipped: 'skipped', failed: 'failed', planned: 'pending' };
+        const PUBLIC_REASON = new Set(['no_models', 'budget']);
+        for (const kindId of DAILY_KIND_IDS) {
+            const row = byKind.get(kindId) || null;
+            // The saved prompt is the record: a curated-list edit must never rewrite a past day (FIX Compare#252).
+            // Only a kind with no row at all falls back to today's picker. Internal statuses/reasons (a failed
+            // round's raw error text) never leave the service: status is whitelisted, reason only the two
+            // public skip words.
+            const savedPrompt = row && row.prompt ? String(row.prompt) : null;
+            const out = {
+                kind_id: kindId,
+                prompt: savedPrompt || promptFor(kindId, day),
+                status: row ? (PUBLIC_STATUS[String(row.status)] || 'failed') : 'not_run',
+                reason: row && PUBLIC_REASON.has(String(row.skip_reason)) ? String(row.skip_reason) : null,
+                round_id: row && row.round_id ? String(row.round_id) : null,
+                spent_usd: row && row.spent_usd != null ? num(row.spent_usd) : null,
+                entries: [],
+                errored: 0,
+            };
+            if (row && row.round_id) {
+                const entries = await db.many(
+                    'SELECT id, provider, model, ms, cost_usd, tokens, error FROM bench_entries WHERE round_id = $1 ORDER BY created_at, id',
+                    [String(row.round_id)],
+                );
+                for (const e of entries) {
+                    if (e.error) { out.errored += 1; continue; }
+                    out.entries.push({
+                        id: String(e.id),
+                        provider: e.provider || null,
+                        model: e.model || null,
+                        ms: e.ms == null ? null : num(e.ms),
+                        cost_usd: e.cost_usd == null ? null : num(e.cost_usd),
+                        tokens: e.tokens == null ? null : num(e.tokens),
+                        render_url: renderLib.RENDER_ORIGIN + '/render/w/' + encodeURIComponent(String(e.id)),
+                    });
+                }
+            }
+            kinds.push(out);
+        }
+        return { date: day, kinds };
+    }
+
+    return { start, stop, tick, runDay, settle, promptFor, dailyFor, modelsOfPool, budgetState, dayOf, SUBJECT };
 }
 
 module.exports = { createDailyRounds, SUBJECT };

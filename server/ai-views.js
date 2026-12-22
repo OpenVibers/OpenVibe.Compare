@@ -227,7 +227,7 @@ function hub(data = {}) {
         + kit.stats([[ratedRows.length, 'rated'], [rows.length, 'models listed'], [providerNames.size, 'providers'], [measuredOffers.length, 'measured endpoints']], { label: 'The leaderboard in numbers' })
         + `</header>`
         + (pickList || pending.length ? kit.section({ title: 'Top picks', body: `${pickList ? `<ul class="ai-picks">${pickList}</ul>` : ''}${pending.length ? `<p class="ai-fine">Not enough data yet for ${esc(pending.join(', '))}${field ? '' : ` (a pick needs ${MIN_RATED} rated models; ${ratedRows.length} so far: vote or run one on OpenVibe.Bench)`}.</p>` : ''}` }) : '')
-        + kit.section({ title: 'Harness and model, apart', body: `<p class="ai-fine">A coding agent is a harness driving a model, and the harness can move a score as much as the model. Bench fits the two apart, with an interval on each harness effect. Every agent number here names its harness.</p><ul class="ai-chips"><li><a href="/ai/harnesses">Harness effects</a></li><li><a href="/ai/matrix">Harness × model matrix</a></li><li><a href="/ai/method">How the fit works</a></li><li><a href="/ai/ways">Ways to work a task</a></li></ul>` })
+        + kit.section({ title: 'Harness and model, apart', body: `<p class="ai-fine">A coding agent is a harness driving a model, and the harness can move a score as much as the model. Bench fits the two apart, with an interval on each harness effect. Every agent number here names its harness.</p><ul class="ai-chips"><li><a href="/ai/harnesses">Harness effects</a></li><li><a href="/ai/matrix">Harness × model matrix</a></li><li><a href="/ai/method">How the fit works</a></li><li><a href="/ai/ways">Ways to work a task</a></li><li><a href="/ai/daily">One prompt, many answers</a></li><li><a href="/ai/changes">What changed</a></li></ul>` })
         // A phone shows the parts below the top picks one at a time as tabs; every part stays in the HTML.
         + parts({ name: 'board', label: 'The leaderboard\'s parts', items: [
             { id: 'leaderboard', label: 'Leaderboard', count: chat.length, html: kit.section({ title: 'Leaderboard', count: chat.length, actions: [act('/ai/leaderboard', chat.length > 25 ? `All ${chat.length} models` : 'Filter and sort')], body: board(chat.slice(0, 25)) + (others ? `<p class="ai-fine">Chat models only. ${others} embedding and speech ${others === 1 ? 'model is' : 'models are'} in the <a href="/ai/leaderboard?type=all">full list</a>.</p>` : '') + dataLinks() + measuredNote(data) }) },
@@ -863,6 +863,101 @@ function ways(data = {}) {
         [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe ways to work a task', url: 'https://openvibe.compare/ai/ways' }]);
 }
 
+
+// ── /ai/daily: one prompt, many answers ──
+function dailyPage(data = {}) {
+    const day = data.day || null;
+    const kinds = day && Array.isArray(day.kinds) ? day.kinds.filter((k) => k && typeof k === 'object') : null;
+    const unreadable = day && Number.isSafeInteger(day.unreadable) && day.unreadable > 0 ? day.unreadable : 0;
+    const skipWord = (r) => r === 'no_models' ? 'no models were available today' : r === 'budget' ? "the day's budget was spent" : r ? esc(String(r)) : 'not run today';
+    const kindBlock = (k) => {
+        const entries = Array.isArray(k.entries) ? k.entries : [];
+        const answers = entries.map((e) => {
+            const model = e.model || 'Unknown model';
+            const meta = [e.provider, value(e.ms) == null ? null : `${Math.round(Number(e.ms)).toLocaleString('en-US')} ms`, money(e.cost_usd), value(e.tokens) == null ? null : `${Number(e.tokens).toLocaleString('en-US')} tokens`].filter(Boolean).join(' · ');
+            const frame = typeof e.render_url === 'string' && /^https:\/\//.test(e.render_url)
+                ? `<iframe class="ai-daily-frame" src="${esc(e.render_url)}" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" loading="lazy" title="Answer by ${esc(model)}"></iframe>`
+                : `<p class="ai-fine">The answer itself is on <a href="https://bench.openvibe.services/battle">Bench</a>.</p>`;
+            const name = e.model ? `<b><a href="${idPath(e.model)}">${esc(model)}</a></b>` : `<b>${esc(model)}</b>`;
+            return `<figure class="ai-daily-answer">${frame}<figcaption>${name}${meta ? ` <span class="ai-quiet">${esc(meta)}</span>` : ''}</figcaption></figure>`;
+        }).join('');
+        const status = k.status === 'created'
+            ? `<p class="ai-fine">Answered by ${entries.length} ${entries.length === 1 ? 'model' : 'models'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.</p>`
+            : k.status === 'skipped'
+                ? `<p class="ai-fine">No answers today: ${esc(skipWord(k.reason))}.</p>`
+                : k.status === 'failed'
+                    ? `<p class="ai-fine">Today's round for this prompt failed.</p>`
+                    : k.status === 'pending'
+                        ? `<p class="ai-fine">This prompt's round is planned but has not run yet.</p>`
+                        : k.status === 'not_run'
+                            ? `<p class="ai-fine">No round ran for this prompt today.</p>`
+                            : `<p class="ai-fine">This prompt's round could not be read.</p>`;
+        const prompt = k.prompt ? `<blockquote class="ai-daily-prompt">${esc(k.prompt)}</blockquote>` : `<p class="ai-fine">The prompt could not be read.</p>`;
+        return `<section class="ai-daily-kind"><h2>${esc(k.kind_id || 'Prompt')}</h2>${prompt}${status}${answers ? `<div class="ai-daily-answers">${answers}</div>` : ''}</section>`;
+    };
+    const body = `<header class="ai-head ai-head--page"><p class="ai-kicker"><a href="/ai">AI comparison</a></p><h1>One prompt, many answers</h1>`
+        + `<p class="ai-lede">Every day Bench asks each design kind one set prompt and puts it to two models from its pool; the answers sit side by side here, named, with what each cost. Pick a day, read the prompt, compare the answers — then go and judge a blind pair on <a href="https://bench.openvibe.services/battle">Bench</a>.</p>`
+        + `<p class="ai-fine"><a href="/ai/daily?date=${esc(data.prev || '')}">← previous day</a> · <b>${esc(data.date || '')}</b> · <a href="/ai/daily?date=${esc(data.next || '')}">next day →</a></p>`
+        + (data.fellBack ? `<p class="ai-fine" role="status">That date was not understood; showing today.</p>` : '')
+        + (data.stale ? `<p class="ai-fine" role="status">Bench is unavailable. Showing the last good copy, read ${esc(String(data.stale).slice(0, 16).replace('T', ' '))} UTC.</p>` : '')
+        + `</header>`
+        + (kinds === null
+            ? `<p class="ai-note">Today's prompts could not be read just now. Bench's own <a href="https://bench.openvibe.services/battle">battle page</a> still answers.</p>`
+            : kinds.map(kindBlock).join('')
+                + (unreadable ? `<p class="ai-fine" role="status">${unreadable} of the day's prompts could not be read and ${unreadable === 1 ? 'is' : 'are'} left out.</p>` : '')
+                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
+    return page('One prompt, many answers — AI', "Bench's prompt of the day for each design kind, with every model's answer side by side, named and priced.", body, '/ai/daily',
+        [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe daily prompt answers', url: 'https://openvibe.compare/ai/daily' }]);
+}
+
+// ── /ai/changes: what changed this month ──
+function changesPage(data = {}) {
+    const d = data.digest || null;
+    const monthName = (m) => {
+        const t = new Date(`${m || ''}-01T00:00:00.000Z`);
+        return Number.isNaN(t.getTime()) ? (m || '') : t.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    };
+    const dayOf = (iso) => iso ? String(iso).slice(0, 10) : '—';
+    const modelLink = (id) => `<b><a href="${idPath(id)}">${esc(id)}</a></b>`;
+    const table = (title, columns, rows, empty) => kit.section({ title, body: kit.table({ columns, rows, label: title, empty }).replace('class="ovk-table"', 'class="ovk-table ai-board"') });
+    const countCols = [
+        { key: 'model', label: 'Model', html: true }, { key: 'this', label: 'This month', html: true },
+        { key: 'prev', label: 'Last month', html: true }, { key: 'delta', label: 'Change', html: true },
+    ];
+    const countRow = (x) => ({
+        model: modelLink(x.model),
+        this: `<span class="ai-cell">${esc(String(x.this))}</span>`,
+        prev: `<span class="ai-cell">${esc(String(x.prev))}</span>`,
+        delta: `<span class="ai-cell"><b>${x.delta > 0 ? '+' : ''}${esc(String(x.delta))}</b></span>`,
+    });
+    const sections = !d ? '' : [
+        table('Active this month, nothing last month in this read', [
+            { key: 'model', label: 'Model', html: true }, { key: 'first', label: 'First run in the read', html: true }, { key: 'this', label: 'Runs this month', html: true },
+        ], d.newModels.map((x) => ({ model: modelLink(x.model), first: `<span class="ai-cell">${esc(dayOf(x.firstThis != null ? new Date(x.firstThis).toISOString() : null))}</span>`, this: `<span class="ai-cell">${esc(String(x.this))}</span>` })),
+            'No model is active this month without a run last month in this read. (First-ever cannot be told from returning in a two-month read.)'),
+        table('Running more', countCols, d.gainers.map(countRow), 'No model ran more this month than last.'),
+        table('Running less', countCols, d.quieter.map(countRow), 'No model ran less this month than last.'),
+        table('Most active this month', countCols, d.mostActive.map(countRow), 'No public runs this month in the runs read.'),
+        table('Benchmarks this month', [
+            { key: 'benchmark', label: 'Benchmark', html: true }, { key: 'this', label: 'This month', html: true }, { key: 'prev', label: 'Last month', html: true },
+        ], d.topBenchmarks.map((x) => ({ benchmark: `<b><a href="/ai/${esc(encodeURIComponent(x.benchmark))}">${esc(x.benchmark)}</a></b>`, this: `<span class="ai-cell">${esc(String(x.this))}</span>`, prev: `<span class="ai-cell">${esc(String(x.prev))}</span>` })),
+            'No public runs this month in the runs read.'),
+    ].join('');
+    const body = `<header class="ai-head ai-head--page"><p class="ai-kicker"><a href="/ai">AI comparison</a></p><h1>What changed in ${esc(monthName(data.month))}</h1>`
+        + `<p class="ai-lede">Public Bench runs, month on month: which models are active this month after no runs last month (first seen or returning: a two-month read cannot tell which), which run more or less, and which benchmarks they ran. Missing evidence is not zero — a model with no line here simply has no public runs in the month read.</p>`
+        + `<p class="ai-fine"><a href="/ai/changes?month=${esc(data.prevMonth || '')}">← ${esc(monthName(data.prevMonth))}</a> · <b>${esc(monthName(data.month))}</b> · <a href="/ai/changes?month=${esc(data.nextMonth || '')}">${esc(monthName(data.nextMonth))} →</a></p>`
+        + (data.fellBack ? `<p class="ai-fine" role="status">That month was not understood; showing this month.</p>` : '')
+        + (data.stale ? `<p class="ai-fine" role="status">Bench is unavailable. Showing the last good copy, read ${esc(String(data.stale).slice(0, 16).replace('T', ' '))} UTC.</p>` : '')
+        + `</header>`
+        + (!d
+            ? `<p class="ai-note">This month's runs could not be read just now.</p>`
+            : `<p class="ai-fine">${d.totals.this} public runs in ${esc(monthName(data.month))} against ${d.totals.prev} in ${esc(monthName(data.prevMonth))}, from the newest ${d.totals.read} runs read (back to ${esc(dayOf(d.readFrom))}).${d.totals.truncated ? ` The read stopped at ${d.totals.read} runs before reaching ${esc(monthName(data.prevMonth))}'s start, so "nothing last month" means no runs in the part of last month that was read.` : ''}${d.totals.malformedRows ? ` ${d.totals.malformedRows} ${d.totals.malformedRows === 1 ? 'row' : 'rows'} read could not be understood and ${d.totals.malformedRows === 1 ? 'is' : 'are'} not counted, so these counts are a floor.` : ''}${d.totals.malformed ? ` A later page of runs could not be read; the read stopped there.` : ''}</p>`
+                + sections
+                + (d.newBenchmarks.length ? `<p class="ai-fine">Active this month with no runs last month (in the runs read): ${d.newBenchmarks.map((x) => esc(x.benchmark)).join(', ')}.</p>` : ''));
+    return page(`What changed in ${monthName(data.month)} — AI`, `Public Bench runs in ${monthName(data.month)} against the month before: models active again or for the first time, movers and the most active benchmarks.`, body, '/ai/changes',
+        [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe monthly changes', url: 'https://openvibe.compare/ai/changes' }]);
+}
+
 function methodPage(data = {}) {
     const o = readData(data.overview) || {};
     const list = data.kinds && data.kinds.data && Array.isArray(data.kinds.data.kinds) ? data.kinds.data.kinds : [];
@@ -916,6 +1011,6 @@ function rss({ runs, overview, base = 'https://openvibe.compare' } = {}) {
 
 module.exports = {
     windowOf,
-    hub, leaderboard, providers, model, compare, boardPage, benchmarkPage, methodPage, rss, harnesses, matrix, ways,
+    hub, leaderboard, providers, model, compare, boardPage, benchmarkPage, methodPage, rss, harnesses, matrix, ways, dailyPage, changesPage,
     availabilityBlock, measuredNote, benchState, page, scriptLd, PARTS_CSS,
 };
