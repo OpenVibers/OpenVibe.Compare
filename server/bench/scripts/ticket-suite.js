@@ -36,8 +36,9 @@ function parseArgs(argv) {
         const arg = argv[i];
         if (!arg.startsWith('--')) { out._.push(arg); continue; }
         const eq = arg.indexOf('=');
-        if (eq > 2) { out[arg.slice(2, eq)] = arg.slice(eq + 1); continue; }
-        const key = arg.slice(2);
+        const key = eq > 2 ? arg.slice(2, eq) : arg.slice(2);
+        if (key === 'models' && Object.hasOwn(out, key)) throw new Error('--models must not repeat');
+        if (eq > 2) { out[key] = arg.slice(eq + 1); continue; }
         const next = argv[i + 1];
         if (next == null || next.startsWith('--')) out[key] = true;
         else { out[key] = next; i++; }
@@ -60,9 +61,14 @@ function validateOptions(args) {
     if (args.run !== undefined && args.run !== true) throw new Error('--run takes no value: pass --run alone to run trials; without it only the plan prints and nothing is spent');
 }
 
-function list(value, fallback) {
-    if (value == null || value === true) return fallback;
-    return String(value).split(',').map((x) => x.trim()).filter(Boolean);
+function modelList(value, fallback) {
+    if (value == null) return fallback;
+    if (typeof value !== 'string') throw new Error('--models needs a comma-separated list of model ids');
+    const models = value.split(',').map((x) => x.trim());
+    if (models.some((m) => !m) || new Set(models).size !== models.length) {
+        throw new Error('--models needs a non-empty list with no blank or repeated model ids');
+    }
+    return models;
 }
 
 /**
@@ -170,25 +176,30 @@ async function ensureBenchmark(base, token, suite, reuse, log) {
 function executeWith(command, input, logPath) {
     return new Promise((resolve) => {
         const child = spawn('bash', ['-lc', command], { stdio: ['pipe', 'pipe', 'pipe'] });
-        let out = '';
-        let err = '';
-        child.stdout.on('data', (d) => { out += d.toString(); });
-        child.stderr.on('data', (d) => { err += d.toString(); });
-        child.stdin.end(JSON.stringify(input));
+        let out = '', err = '', stdinError = null;
+        const fail = (check_output) => resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output });
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.stdin.on('error', (error) => { stdinError = error; });
         const timer = setTimeout(() => child.kill('SIGKILL'), 30 * 60 * 1000);
+        child.on('error', (error) => { clearTimeout(timer); fail(error.message); });
         child.on('close', (code, signal) => {
             clearTimeout(timer);
-            if (logPath) fs.writeFileSync(logPath, err.slice(-20000));
-            if (code !== 0 || signal) {
-                return resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: `executor stopped (${signal || 'exit ' + code})` });
+            if (logPath) {
+                try { fs.writeFileSync(logPath, err.slice(-20000)); }
+                catch (error) { return fail(`executor log could not be written: ${error.message}`); }
             }
+            if (code !== 0 || signal) return fail(`executor stopped (${signal || 'exit ' + code})`);
+            if (stdinError) return fail(`executor input could not be delivered (${stdinError.code || stdinError.message})`);
             const lines = out.trim().split('\n').filter(Boolean);
             for (let i = lines.length - 1; i >= 0; i--) {
                 try { return resolve(JSON.parse(lines[i])); } catch { /* earlier lines are not the result */ }
             }
-            resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: `the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}` });
+            fail(`the executor printed no result: ${out.slice(-500)} ${err.slice(-500)}`);
         });
-        child.on('error', (error) => { clearTimeout(timer); resolve({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: error.message }); });
+        child.stdin.end(JSON.stringify(input));
     });
 }
 
@@ -200,12 +211,14 @@ async function main() {
     const suite = JSON.parse(fs.readFileSync(suitePath, 'utf8'));
     const checked = tickets.validateSuite(suite);
     if (!checked.valid) throw new Error(`the suite is not valid: ${checked.detail}`);
-    const models = list(args.models, suite.models || tickets.DEFAULT_MODELS);
+    const models = modelList(args.models, suite.models || tickets.DEFAULT_MODELS);
     const trials = args.trials == null ? suite.trials : Number(args.trials);
     const effort = args.effort == null ? 'high' : String(args.effort);
     const gate = gateThresholds(args);   // parsed (and range-checked by evaluateGate's contract) before any spend
     if (gate) tickets.evaluateGate([], gate);
-    const plan = runner.plan(suite, { models, trials, effort });
+    const planned = await runner.runSuite({ suite, models, trials, effort });
+    if (!planned.ok) throw new Error(`${planned.code}: ${planned.detail}`);
+    const plan = planned.plan;
 
     process.stdout.write(`suite ${suite.suite}: ${plan.tickets.length} tickets × ${plan.models.join(', ')} × ${plan.trials} trials = ${plan.calls} calls, effort ${plan.effort}\n`);
     for (const ticket of plan.tickets) process.stdout.write(`  ${ticket.id}: ${ticket.check}\n`);
@@ -239,7 +252,7 @@ async function main() {
     const verdict = gate ? tickets.evaluateGate(out.table, gate) : null;
     const report = {
         suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials,
-        runs: [], table: out.table, ...(verdict ? { gate: verdict } : {}),
+        runs: [], table: out.table, model_evidence: out.runs.map(({ route }) => route), ...(verdict ? { gate: verdict } : {}),
     };
     const reportFile = args.out ? path.resolve(String(args.out)) : null;
     writeReport(reportFile, report);
@@ -285,4 +298,4 @@ if (require.main === module) {
     main().catch((err) => { process.stderr.write(`[ticket-suite] ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = { parseArgs, validateOptions, tableLines, gateThresholds, gateLines, ensureBenchmark, executeWith };
+module.exports = { parseArgs, validateOptions, modelList, tableLines, gateThresholds, gateLines, ensureBenchmark, executeWith };

@@ -129,7 +129,7 @@ function kitchen(over = {}) {
     await check('three trials make a table of pass@1, pass^3 and cost per solved', async () => {
         const out = await runner.runSuite({
             suite: kitchen(), run: true, trials: 3, models: ['deepseek-flash'],
-            execute: ({ ticket, trial, model }) => ({ passed: ticket.id === 'alpha' || trial === 1, cost_usd: model === 'deepseek-flash' ? 0.001 : 0, ms: 5, tokens: 7, check_output: 'ok' }),
+            execute: ({ ticket, trial, model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: ticket.id === 'alpha' || trial === 1, cost_usd: model === 'deepseek-flash' ? 0.001 : 0, ms: 5, tokens: 7, check_output: 'ok' }),
         });
         assert.strictEqual(out.ok, true);
         assert.strictEqual(out.runs.length, 3, 'one run per trial');
@@ -227,7 +227,7 @@ function kitchen(over = {}) {
             const suiteFile = path.join(dir, 'suite.json');
             fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
             const stub = path.join(dir, 'stub-executor.js');
-            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{const t=JSON.parse(b);process.stdout.write(JSON.stringify({passed:t.ticket.id!=='beta'||t.trial<3,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{const t=JSON.parse(b);process.stdout.write(JSON.stringify({passed:t.ticket.id!=='beta'||t.trial<3,model_evidence:{status:'verified',actual_models:['local']},cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
             // alpha passes every trial, beta two of three: pass@1 5/6, pass^3 1/2, cost per solved $0.003.
             const run = (extra) => spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'ticket-suite.js'), '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--out', path.join(dir, 'report.json'), ...extra], { encoding: 'utf8', timeout: 120000 });
             const okRun = run(['--gate-min-pass1', '0.5', '--gate-min-passk', '0.4', '--gate-max-cost', '0.01']);
@@ -252,11 +252,11 @@ function kitchen(over = {}) {
 
     await check('unknown executor cost stays unknown, measured zero stays zero', async () => {
         const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
-        const noCost = await runner.runSuite({ ...base, execute: async () => ({ passed: true, ms: 1, tokens: 1 }) });
+        const noCost = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, ms: 1, tokens: 1 }) });
         assert.strictEqual(noCost.runs[0].cost_usd, null, 'a missing cost is unknown, not free');
         assert.strictEqual(noCost.runs[0].tasks[0].cost_usd, null);
         assert.strictEqual(noCost.table[0].cost_per_solved, null);
-        const zero = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        const zero = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
         assert.strictEqual(zero.runs[0].cost_usd, 0, 'a measured zero stays zero');
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });
@@ -267,7 +267,7 @@ function kitchen(over = {}) {
             const suiteFile = path.join(dir, 'suite.json');
             fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
             const stub = path.join(dir, 'stub-all-pass.js');
-            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,model_evidence:{status:'verified',actual_models:['local']},cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
             const writer2 = t.network.serviceToken({ sub: 'svc:codes', audience: 'openvibe.bench', cap: ['bench.benchmark.write', 'bench.run.publish'] });
             const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
             // Async spawn: the server under test lives in this process, so a synchronous spawn would starve it.
@@ -306,11 +306,11 @@ function kitchen(over = {}) {
     await check('blank, false and negative costs are unknown in the runner; measured zero stays zero', async () => {
         const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
         for (const bad of ['', false, -1, '0.25']) {
-            const out = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: bad, ms: 1, tokens: 1 }) });
+            const out = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: bad, ms: 1, tokens: 1 }) });
             assert.strictEqual(out.runs[0].cost_usd, null, `cost ${JSON.stringify(bad)} is unknown`);
             assert.strictEqual(out.table[0].cost_per_solved, null);
         }
-        const zero = await runner.runSuite({ ...base, execute: async () => ({ passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        const zero = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
         assert.strictEqual(zero.runs[0].cost_usd, 0);
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });

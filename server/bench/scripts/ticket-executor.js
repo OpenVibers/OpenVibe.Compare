@@ -10,7 +10,7 @@
  * everything under test/ (so the agent cannot grade itself), applies the pull request's test patch and runs the
  * check. It prints one JSON line on stdout:
  *
- *   { passed, cost_usd, ms, tokens, turns, check_output, model, effort, workspace }
+ *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
  *
  * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
  * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`) for the local model;
@@ -21,6 +21,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
+
+const { modelMatches, modelId, usdAtoms, sumUsdAtoms, usdOf } = require('../server/bench/tickets');
 
 const MAX_OUTPUT = 4000;
 
@@ -100,47 +102,71 @@ function promptFor(input) {
     ].filter((line) => line !== '').join('\n');
 }
 
-// A routed completion's top-level price can cover just the answering provider. Only an
-// itemized receipt can account for earlier attempts, including attempts that failed.
-function completionCost(body) {
-    const receipt = body?.x_openvibe;
-    if (receipt?.synthetic !== false || !Array.isArray(receipt.attempts) || !receipt.attempts.length) return null;
-    if (body.usage?.attempts !== undefined && body.usage.attempts !== receipt.attempts.length) return null;
-    if (receipt.fallback_used === true && receipt.attempts.length < 2) return null;
-    let total = 0;
-    for (const attempt of receipt.attempts) {
-        if (!attempt || attempt.synthetic || !Number.isFinite(attempt.cost_usd) || attempt.cost_usd < 0) return null;
-        total += attempt.cost_usd;
+const validUsd = (value) => Number.isFinite(value) && value >= 0;
+
+// Native AI exposes the answering offer's cost. Only complete itemization measures a fallback chain.
+function completionAtoms(body, headers) {
+    const x = body?.x_openvibe;
+    if (x?.synthetic !== false) return null;
+    if (Array.isArray(x.attempts)) {
+        if (!x.attempts.length || (body.usage?.attempts != null && body.usage.attempts !== x.attempts.length)
+            || (x.fallback_used === true && x.attempts.length < 2)
+            || x.attempts.some((a) => !a || a.synthetic === true || !validUsd(a.cost_usd))) return null;
+        const total = sumUsdAtoms(x.attempts.map((a) => a.cost_usd));
+        return total != null && (!validUsd(x.cost_usd) || usdAtoms(x.cost_usd) <= total) ? total : null;
     }
-    if (Number.isFinite(receipt.cost_usd) && receipt.cost_usd > total) return null;
-    return Number.isFinite(total) ? total : null;
+    if (x.fallback_used !== false || !validUsd(x.cost_usd) || !x.run_id || !x.receipt_id || !x.provider
+        || (body.usage?.attempts != null && body.usage.attempts !== 1)) return null;
+    let receipt;
+    try { receipt = JSON.parse(headers?.get('x-openvibe-receipt') || 'null'); }
+    catch { return null; }
+    if (receipt?.id !== x.receipt_id || receipt.run_id !== x.run_id
+        || typeof receipt.offer !== 'string' || !receipt.offer.startsWith(x.provider + '/')) return null;
+    // The compact receipt rounds its cost copy. Read unrounded USD and require explicit rate cards for zero.
+    if (x.cost_usd === 0 && !(validUsd(receipt.price?.in) && validUsd(receipt.price?.out))) return null;
+    return usdAtoms(x.cost_usd);
 }
 
-/**
- * Codes' result can be a price estimate or the sum of only some responses. Both selected API adapters use
- * the injected transport for completions, summaries and retries. A dispatch with no explicit USD cost may
- * still have been billed, so keep the trial total unknown. Persist neither response text nor request data.
- */
 function completionCosts(fetch) {
     const calls = [];
     return {
         async fetch(request, options) {
-            const index = calls.push(null) - 1;
-            const response = await fetch(request, options);
+            let slot = null;
             try {
                 const method = options?.method || request?.method;
                 const pathname = new URL(request?.url || request).pathname;
-                if (method === 'POST' && /\/chat\/completions\/?$/.test(pathname) && response.ok && !response.redirected) {
-                    const body = await response.clone().json();
-                    calls[index] = completionCost(body);
+                if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
+                    slot = { cost: null, usable: false, model: null, run: null };
+                    calls.push(slot);
                 }
-            } catch { /* telemetry must not change what the adapter receives */ }
+            } catch { /* not a completion request of the supported transport */ }
+            const response = await fetch(request, options);
+            if (slot && response.ok && !response.redirected) {
+                try {
+                    const body = await response.clone().json();
+                    slot.cost = completionAtoms(body, response.headers);
+                    slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
+                    slot.usable = !!body?.choices?.[0];
+                    if (slot.usable && body?.x_openvibe?.synthetic !== true) {
+                        slot.model = modelId(body?.x_openvibe?.resolved_model ?? body?.model);
+                    }
+                } catch { /* the caller still receives the original reply */ }
+            }
             return response;
         },
-        total(turns) {
-            if (!Number.isSafeInteger(turns) || turns < 1 || calls.length < turns || calls.includes(null)) return null;
-            const sum = calls.reduce((n, cost) => n + cost, 0);
-            return Number.isFinite(sum) ? sum : null;
+        atoms(turns) {
+            if (!Number.isSafeInteger(turns) || turns < 1 || calls.length < turns) return null;
+            const ids = calls.map((call) => call.run).filter(Boolean);
+            return new Set(ids).size === ids.length ? sumUsdAtoms(calls.map((call) => call.cost)) : null;
+        },
+        total(turns) { return usdOf(this.atoms(turns)); },
+        attribution(turns, expected, answered) {
+            const usable = calls.filter((call) => call.usable);
+            const actual_models = [...new Set(usable.map((call) => call.model).filter(Boolean))];
+            const status = actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
+                : answered && Number.isSafeInteger(turns) && turns >= 1 && usable.length >= turns
+                    && usable.every((call) => call.model) ? 'verified' : 'unknown';
+            return { status, actual_models };
         },
     };
 }
@@ -153,7 +179,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     catch (err) { throw new Error(`the OpenVibe.Codes harness is not readable at ${codesDir}: ${err.message}`); }
     const model = String(input.model);
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
-    const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || null) : model;
+    const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
     const budget = input.ticket.budget || {};
     const costs = completionCosts(fetch);
     const harness = createHarness({ env: process.env, fetch: costs.fetch });
@@ -180,8 +206,12 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
         }
         const usage = (result && result.usage) || {};
         const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
+        const amount = costs.atoms(result?.num_turns);
+        const cost = usdOf(amount);
         return {
-            cost_usd: costs.total(result?.num_turns),
+            model_evidence: costs.attribution(result?.num_turns, modelName, !!result && !result.is_error),
+            cost_usd: cost,
+            cost_usd_atoms: cost == null ? null : String(amount),
             tokens,
             turns: result ? Number(result.num_turns) || 0 : 0,
             ok: Boolean(result && !result.is_error),
@@ -225,6 +255,8 @@ async function main(raw) {
     return {
         passed: graded.passed,
         cost_usd: agent.cost_usd,
+        cost_usd_atoms: agent.cost_usd_atoms ?? null,
+        model_evidence: agent.model_evidence || { status: 'unknown', actual_models: [] },
         ms: Date.now() - started,
         tokens: agent.tokens,
         turns: agent.turns,
@@ -253,4 +285,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts };

@@ -70,6 +70,40 @@ function sumMeasured(values) {
     return Number.isFinite(total) ? total : null;
 }
 
+// Fixed decimal scale representing every finite base-10 Number spelling, including subnormal spend.
+const USD_ATOMS = Symbol('ticket USD atoms');
+function usdAtoms(value) {
+    if (!Number.isFinite(value) || value < 0) return null;
+    const [coefficient, exponent = '0'] = String(value).toLowerCase().split('e');
+    const [whole, fraction = ''] = coefficient.split('.');
+    return BigInt(whole + fraction) * (10n ** BigInt(324 + Number(exponent) - fraction.length));
+}
+function sumUsdAtoms(values) {
+    if (!values.length) return null;
+    let sum = 0n;
+    for (const value of values) {
+        const atoms = typeof value === 'bigint' ? value : usdAtoms(value);
+        if (atoms == null) return null;
+        sum += atoms;
+    }
+    return sum;
+}
+function usdOf(atoms) {
+    const value = atoms == null ? null : Number(`${atoms}e-324`);
+    return Number.isFinite(value) ? value : null;
+}
+function sumUsd(values) { return usdOf(sumUsdAtoms(values)); }
+function modelId(value) {
+    const model = typeof value === 'string' ? value.trim() : '';
+    return model.length <= 300 && /^[a-z0-9][a-z0-9._:+@/-]*$/i.test(model)
+        && !/^(?:unknown|undefined|default|none|null|n\/a|auto|openvibe(?:\/(?:auto|balanced|economy|fast|private))?)$/i.test(model)
+        ? model : null;
+}
+function modelMatches(expected, actual) {
+    return expected === actual || (expected === 'deepseek-flash' && typeof actual === 'string'
+        && /^(?:deepseek(?:-ai)?\/)?deepseek-flash(?:@[a-z0-9._:+-]+)?$/i.test(actual));
+}
+
 class Problems {
     constructor() { this.list = []; }
     add(path, message) { this.list.push({ path, message }); return this; }
@@ -140,6 +174,7 @@ function validateSuite(doc) {
     if (doc.kind != null && doc.kind !== KIND) e.add('/kind', `must be ${KIND}`);
     if (doc.models != null) {
         if (!Array.isArray(doc.models) || !doc.models.length) e.add('/models', 'must be a non-empty array');
+        else if (new Set(doc.models).size !== doc.models.length) e.add('/models', 'must not repeat model ids');
         else doc.models.forEach((m, i) => {
             if (!isStr(m) || !m.trim()) e.add(`/models/${i}`, 'must be a model id');
             else if (!DEFAULT_MODELS.includes(m)) e.add(`/models/${i}`, `only ${DEFAULT_MODELS.join(' and ')} may run by default`);
@@ -205,7 +240,7 @@ function scoreTicket(trials) {
     const list = Array.isArray(trials) ? trials.filter((t) => t && t.score != null) : [];
     const n = list.length;
     const passes = list.filter((t) => num(t.score) > 0).length;
-    const cost = sumMeasured(list.map((t) => t.cost_usd));
+    const cost = sumUsd(list.map((t) => numOrNull(t.cost_usd)));
     const ms = sumMeasured(list.map((t) => t.ms));
     const tokens = sumMeasured(list.map((t) => t.tokens));
     return {
@@ -242,10 +277,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const runEffort = run.settings && run.settings.effort != null ? String(run.settings.effort) : null;
         if (effort != null && String(effort) !== (runEffort == null ? 'default' : runEffort)) continue;
         const key = `${String(run.model)}\u0000${runEffort == null ? 'default' : runEffort}`;
-        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
+        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
         const group = groups.get(key);
         group.runs++;
-        group.costs.push(numOrNull(run.cost_usd));
+        if (run.route?.models_verified === false) group.modelFailures++;
+        group.costs.push(run[USD_ATOMS] ?? numOrNull(run.cost_usd));
         group.times.push(numOrNull(run.ms));
         group.tokenCounts.push(numOrNull(run.tokens));
         if (!group.last_run || String(run.created_at || '') > group.last_run) group.last_run = String(run.created_at || '');
@@ -268,10 +304,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const passedPairs = perTicket.reduce((n, t) => n + t.passes, 0);
         const fullyPassed = perTicket.filter((t) => t.trials >= kk && t.pass_at_k).length;
         const solved = perTicket.filter((t) => t.passes > 0).length;
-        const cost = sumMeasured(group.costs);
+        const costAtoms = sumUsdAtoms(group.costs);
+        const cost = usdOf(costAtoms);
         const ms = sumMeasured(group.times);
         const tokens = sumMeasured(group.tokenCounts);
-        entries.push({
+        const entry = {
             model: group.model,
             effort: group.effort,
             runs: group.runs,
@@ -282,6 +319,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             pass_at_1: totalPairs ? passedPairs / totalPairs : null,
             pass_at_k: perTicket.length ? fullyPassed / perTicket.length : null,
             solved,
+            ...(group.modelFailures ? { model_attribution_failures: group.modelFailures } : {}),
             cost_usd: cost,
             cost_n: group.costs.filter((v) => v != null).length,
             cost_per_solved: solved && cost != null ? cost / solved : null,
@@ -300,7 +338,9 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
                 cost_n: t.cost_n,
             })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
             last_run: group.last_run || null,
-        });
+        };
+        Object.defineProperty(entry, USD_ATOMS, { value: costAtoms });
+        entries.push(entry);
     }
     entries.sort((a, b) => (b.pass_at_1 == null ? -1 : b.pass_at_1) - (a.pass_at_1 == null ? -1 : a.pass_at_1)
         || (a.cost_per_solved == null ? Infinity : a.cost_per_solved) - (b.cost_per_solved == null ? Infinity : b.cost_per_solved)
@@ -337,9 +377,11 @@ function evaluateGate(entries, thresholds = {}) {
         } else {
             if (minPass1 != null && e.pass_at_1 < minPass1) reasons.push(`pass@1 ${e.pass_at_1} below ${minPass1}`);
             if (minPassK != null && e.pass_at_k < minPassK) reasons.push(`pass^k ${e.pass_at_k} below ${minPassK}`);
+            if (e.model_attribution_failures) reasons.push(`requested model was not verified in ${e.model_attribution_failures} trial(s)`);
             if (maxCost != null) {
                 if (e.cost_per_solved == null) reasons.push(`cost per solved unmeasured (limit $${maxCost})`);
-                else if (e.cost_per_solved > maxCost) reasons.push(`cost per solved $${e.cost_per_solved} above $${maxCost}`);
+                else if (e[USD_ATOMS] != null && Number.isSafeInteger(e.solved) && e.solved > 0
+                    ? e[USD_ATOMS] > usdAtoms(maxCost) * BigInt(e.solved) : e.cost_per_solved > maxCost) reasons.push(`cost per solved $${e.cost_per_solved} above $${maxCost}`);
             }
         }
         return {
@@ -359,6 +401,7 @@ function evaluateGate(entries, thresholds = {}) {
 }
 
 module.exports = {
+    USD_ATOMS, usdAtoms, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
     validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate,
 };

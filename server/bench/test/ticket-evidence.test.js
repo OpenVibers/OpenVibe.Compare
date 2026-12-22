@@ -10,7 +10,7 @@ const { spawn } = require('child_process');
 const { test: check } = require('node:test');
 const tickets = require('../server/bench/tickets');
 const executor = require('../scripts/ticket-executor');
-const { executeWith } = require('../scripts/ticket-suite');
+const { executeWith, modelList, parseArgs } = require('../scripts/ticket-suite');
 const { runSuite } = require('../server/bench/ticket-runner');
 
 function kitchen() {
@@ -116,7 +116,7 @@ check('executor failure or signal discards a passing stdout result and its cost'
 check('gate compares positive sub-microdollar spend and both pass rates before rounding', async () => {
     const suite = kitchen();
     suite.tickets = ['alpha', 'beta', 'gamma'].map((id) => ({ ...suite.tickets[0], id }));
-    const out = await runSuite({ suite, run: true, execute: ({ ticket }) => ({ passed: ticket.id !== 'gamma', cost_usd: 1e-8 }) });
+    const out = await runSuite({ suite, run: true, execute: ({ ticket }) => ({ passed: ticket.id !== 'gamma', cost_usd: 1e-8, model_evidence: { status: 'verified', actual_models: ['local'] } }) });
     const near = 0.6666669;
     const bars = [{ max_cost_per_solved: 0 }, { min_pass_at_1: near }, { min_pass_at_k: near }];
     assert.deepStrictEqual(bars.map((bar) => tickets.evaluateGate(out.table, bar).ok), [false, false, false]);
@@ -159,7 +159,7 @@ check('publication and rankings failures preserve the completed local report and
     try {
         const suiteFile = path.join(dir, 'suite.json');
         fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
-        const stub = `cat >/dev/null && echo '{"passed":true,"cost_usd":0.001,"ms":1,"tokens":1}'`;
+        const stub = `cat >/dev/null && echo '{"passed":true,"cost_usd":0.001,"model_evidence":{"status":"verified","actual_models":["local"]},"ms":1,"tokens":1}'`;
         const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
         const spawnCli = () => new Promise((resolve) => {
             const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', stub, '--publish', 'http://127.0.0.1:' + stubServer.address().port, '--token', 'writer', '--out', reportFile, '--gate-min-pass1', '0.5']);
@@ -215,4 +215,103 @@ check('publication and rankings failures preserve the completed local report and
         }
         assert.deepStrictEqual(mismatches, []);
     } finally { stubServer.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+check('actual AI wire charges paid and zero once without treating OAuth, retries or fallbacks as free', async () => {
+    const model = 'deepseek-flash';
+    const complete = (cost, id, { rate = true, mismatch = false, fallback = false, actual = model } = {}) => {
+        const body = {
+            model: actual, choices: [{}],
+            x_openvibe: { run_id: id, receipt_id: 'receipt-' + id, provider: 'deepseek',
+                fallback_used: fallback, synthetic: false, cost_usd: cost },
+        };
+        const compact = { id: body.x_openvibe.receipt_id, run_id: mismatch ? 'other' : id, offer: 'deepseek/' + actual,
+            ...(rate ? { price: { in: 0, out: 0 } } : {}) };
+        return Response.json(body, { headers: { 'x-openvibe-receipt': JSON.stringify(compact) } });
+    };
+    const call = (meter, p = '/v1/chat/completions') => meter.fetch('https://fixture.invalid' + p, { method: 'POST' });
+    const controls = [
+        [[complete(.002, 'paid')], 1, .002, 'verified'],
+        [[complete(0, 'free')], 1, 0, 'verified'],
+        [[complete(0, 'norate', { rate: false })], 1, null, 'verified'],
+        [[complete(.002, 'bad', { mismatch: true })], 1, null, 'verified'],
+        [[complete(.002, 'routed', { fallback: true, actual: 'other' })], 1, null, 'fallback'],
+        [[Response.json({ access_token: 'inert' }), complete(.002, 'after-oauth')], 1, .002, 'verified', true],
+        [[complete(.002, 'one'), complete(.001, 'two'), complete(0, 'summary')], 2, .003, 'verified'],
+        [[new Error('lost fixture reply'), complete(.002, 'retry')], 1, null, 'verified'],
+        [[complete(.002, 'duplicate'), complete(.002, 'duplicate')], 2, null, 'verified'],
+        [[complete(.002, 'unknown', { actual: 'openvibe/auto' })], 1, .002, 'unknown'],
+    ];
+    for (const [replies, turns, want, status, oauth] of controls) {
+        const meter = executor.completionCosts(async () => {
+            const reply = replies.shift();
+            if (reply instanceof Error) throw reply;
+            return reply;
+        });
+        if (oauth) await call(meter, '/oauth/token');
+        while (replies.length) await call(meter).catch(() => {});
+        assert.strictEqual(meter.total(turns), want);
+        assert.strictEqual(meter.attribution(turns, model, true).status, status);
+    }
+});
+
+check('early stdin failure cannot turn an unexecuted task into a passing trial', async () => {
+    const result = await executeWith("echo '{\"passed\":true,\"cost_usd\":0}'; exit 0", { input: 'a'.repeat(1024 * 1024) });
+    assert.strictEqual(result.passed, false);
+    assert.strictEqual(result.cost_usd, null);
+    assert.match(result.check_output, /input could not be delivered/);
+});
+
+check('model inputs, verified model attribution, and exact decimal equality are fail closed', async () => {
+    for (const raw of [true, '', 'local,', 'local,local']) assert.throws(() => modelList(raw, ['local']), /--models/);
+    assert.throws(() => parseArgs(['--models', 'local', '--models=local']), /must not repeat/);
+    let calls = 0;
+    const suite = kitchen();
+    const run = (options) => runSuite({ suite, run: true, ...options });
+    for (const models of [[], ['local', 'local'], ['']]) {
+        const outcome = await run({ models, execute: () => { calls++; } });
+        assert.strictEqual(outcome.ok, false);
+    }
+    assert.strictEqual(calls, 0);
+    assert.strictEqual(tickets.validateSuite({ ...suite, models: ['local', 'local'] }).valid, false);
+    const local = { status: 'verified', actual_models: ['local'] };
+    const equal = await run({ execute: () => ({ passed: true, model_evidence: local, cost_usd: .0001 }) });
+    assert.strictEqual(tickets.evaluateGate(equal.table, { max_cost_per_solved: .0003 }).ok, true);
+    assert.strictEqual(tickets.evaluateGate(equal.table, { max_cost_per_solved: .0002999 }).ok, false);
+    const precise = await run({ execute: ({ trial }) => ({ passed: true, model_evidence: local,
+        cost_usd: trial === 1 ? 1 : 0,
+        cost_usd_atoms: trial === 1 ? String(tickets.usdAtoms(1) + tickets.usdAtoms(1e-20)) : '0' }) });
+    assert.strictEqual(tickets.evaluateGate(precise.table, { max_cost_per_solved: 1 }).ok, false);
+    for (const evidence of [null, { status: 'verified', actual_models: ['other'] }, { status: 'fallback', actual_models: ['other'] }]) {
+        const out = await run({ execute: () => ({ passed: true, model_evidence: evidence, cost_usd: .001 }) });
+        assert.strictEqual(out.runs[0].cost_usd, .001);
+        assert.strictEqual(out.runs[0].tasks[0].artifacts[0].graded_passed, true);
+        assert.strictEqual(out.runs[0].tasks[0].score, 0);
+        assert.strictEqual(tickets.evaluateGate(out.table, { min_pass_at_1: 0 }).ok, false);
+    }
+});
+
+check('the actual CLI persists the failed table when the executor exits before accepting a large valid ticket', () => {
+    const { spawnSync } = require('child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-early-child-'));
+    try {
+        const suite = kitchen();
+        suite.tickets[0].fixture.check_patch += 'a'.repeat(1024 * 1024);
+        const suiteFile = path.join(dir, 'suite.json');
+        const reportFile = path.join(dir, 'report.json');
+        fs.writeFileSync(suiteFile, JSON.stringify(suite));
+        const cli = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+        const fake = "printf '%s\\n' '{\"passed\":true,\"cost_usd\":0}'; exit 0";
+        const proc = spawnSync(process.execPath, [cli, '--suite', suiteFile, '--models', 'local', '--run',
+            '--executor', fake, '--out', reportFile, '--gate-min-pass1', '0.5'], { encoding: 'utf8', timeout: 15000 });
+        assert.strictEqual(proc.status, 1, proc.stderr);
+        assert.match(proc.stdout, /gate: FAIL/);
+        const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+        assert.strictEqual(report.gate.ok, false);
+        assert.strictEqual(report.table[0].trials, 3);
+        assert.strictEqual(report.table[0].pass_at_1, 0);
+        assert.strictEqual(report.table[0].cost_usd, null);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
