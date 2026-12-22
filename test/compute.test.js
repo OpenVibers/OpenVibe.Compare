@@ -132,10 +132,18 @@ test('the cache coalesces, lasts ten minutes, and a failed feed is not cached in
 });
 
 test('API, page, phone/table markup, filters, Markdown, discovery and CORS', async () => {
+    require('./helpers/netguard');
     const { createApp } = require('../server/app');
     const fixture = { market: { offers: [] }, harnesses: { harnesses: [] }, runs: { runs: [] }, plans: { plans: [] }, quality: { board: { rows: [] } } };
     const data = build(fixture, at);
-    const server = createApp({ getData: async () => data, getCompute: async () => compute }).listen(0, '127.0.0.1');
+    const server = createApp({
+        getData: async () => data,
+        getCompute: async () => compute,
+        // Every upstream client stubbed: llms/sitemap/home also read ai.comparison(), whose real
+        // clients fetch production Exchange/Bench/Report (hosted logs showed 429s; failures swallowed).
+        ai: { comparison: async () => ({ rows: [], tasks: [], updated_at: at }), leaderboard: async () => ({ rows: [] }) },
+        ways: { board: async () => ({}) },
+    }).listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
     const base = `http://127.0.0.1:${server.address().port}`;
     try {
@@ -178,6 +186,7 @@ test('API, page, phone/table markup, filters, Markdown, discovery and CORS', asy
         const homeMd = await (await fetch(base + '/', { headers: { Accept: 'text/markdown' } })).text();
         assert.match(homeMd, /\[Compute prices\]\(\/compute\)/);
         for (const url of ['/compute', '/api/v1/compute']) assert.equal((await fetch(base + url)).status, 200, url);
+        assert.deepEqual(globalThis.__outboundAttempts || [], [], 'no outbound fetch attempts (even caught ones)');
     } finally {
         await new Promise((r) => server.close(r));
     }
