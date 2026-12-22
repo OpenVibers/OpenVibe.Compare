@@ -271,6 +271,7 @@ function createRegistryApi(ctx) {
             tasks: Array.isArray(b.tasks) ? b.tasks : [],
             score: b.score,
             cost_usd: b.cost_usd == null ? null : Number(b.cost_usd),
+            cost_usd_atoms: typeof b.cost_usd_atoms === 'string' ? b.cost_usd_atoms : null,
             ms: b.ms == null ? null : Number(b.ms),
             tokens: b.tokens == null ? null : Number(b.tokens),
             provenance,

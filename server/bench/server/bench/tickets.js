@@ -67,7 +67,69 @@ function sumMeasured(values) {
         if (n == null) return null;
         total += n;
     }
-    return total;
+    return Number.isFinite(total) ? total : null;
+}
+
+// Fixed decimal scale representing every finite base-10 Number spelling, including subnormal spend.
+const USD_ATOMS = Symbol('ticket USD atoms');
+function usdAtoms(value) {
+    return Number.isFinite(value) && value >= 0 ? decimalUsdAtoms(String(value)) : null;
+}
+function decimalUsdAtoms(value) {
+    if (typeof value !== 'string' || value.length > 640 || !/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:e[+-]?[0-9]{1,3})?$/i.test(value)) return null;
+    const [coefficient, exponent = '0'] = value.toLowerCase().split('e');
+    const [whole, fraction = ''] = coefficient.split('.');
+    const scale = 324 + Number(exponent) - fraction.length;
+    return scale < 0 || scale > 632 ? null : BigInt(whole + fraction) * (10n ** BigInt(scale));
+}
+/** A CLI price keeps its decimal spelling; the Number is retained only for compatible report consumers. */
+function parseCostCap(raw) {
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (text.length > 640) return null;
+    const parts = /^\+?(?:(\d+)(?:\.(\d*))?|\.(\d+))(e[+-]?\d{1,3})?$/i.exec(text);
+    if (!parts) return null;
+    // Support ordinary CLI spellings (.3, 1., +1, 01), without rounding the coefficient or exponent.
+    const whole = (parts[1] || '0').replace(/^0+(?=\d)/, '');
+    const fraction = (parts[2] ?? parts[3] ?? '').replace(/0+$/, '');
+    const atoms = decimalUsdAtoms(whole + (fraction ? '.' + fraction : '') + (parts[4] || ''));
+    const number = Number(text);
+    return atoms != null && Number.isFinite(number) ? { text, atoms, number } : null;
+}
+function measuredUsdAtoms(cost, claimed) {
+    const atoms = typeof claimed === 'string' && /^(?:0|[1-9][0-9]{0,632})$/.test(claimed) ? BigInt(claimed) : null;
+    return cost != null && usdOf(atoms) === cost ? atoms : usdAtoms(cost);
+}
+function exactUsd(atoms) {
+    if (atoms == null) return null;
+    if (atoms === 0n) return '0';
+    const digits = String(atoms).padStart(325, '0');
+    const fraction = digits.slice(-324).replace(/0+$/, '');
+    return digits.slice(0, -324) + (fraction ? '.' + fraction : '');
+}
+function sumUsdAtoms(values) {
+    if (!values.length) return null;
+    let sum = 0n;
+    for (const value of values) {
+        const atoms = typeof value === 'bigint' ? value : usdAtoms(value);
+        if (atoms == null) return null;
+        sum += atoms;
+    }
+    return sum;
+}
+function usdOf(atoms) {
+    const value = atoms == null ? null : Number(`${atoms}e-324`);
+    return Number.isFinite(value) ? value : null;
+}
+function sumUsd(values) { return usdOf(sumUsdAtoms(values)); }
+function modelId(value) {
+    const model = typeof value === 'string' ? value.trim() : '';
+    return model.length <= 300 && /^[a-z0-9][a-z0-9._:+@/-]*$/i.test(model)
+        && !/^(?:unknown|undefined|default|none|null|n\/a|auto|openvibe(?:\/(?:auto|balanced|economy|fast|private))?)$/i.test(model)
+        ? model : null;
+}
+function modelMatches(expected, actual) {
+    return expected === actual || (expected === 'deepseek-flash' && typeof actual === 'string'
+        && /^(?:deepseek(?:-ai)?\/)?deepseek-flash(?:@[a-z0-9._:+-]+)?$/i.test(actual));
 }
 
 class Problems {
@@ -140,6 +202,7 @@ function validateSuite(doc) {
     if (doc.kind != null && doc.kind !== KIND) e.add('/kind', `must be ${KIND}`);
     if (doc.models != null) {
         if (!Array.isArray(doc.models) || !doc.models.length) e.add('/models', 'must be a non-empty array');
+        else if (new Set(doc.models).size !== doc.models.length) e.add('/models', 'must not repeat model ids');
         else doc.models.forEach((m, i) => {
             if (!isStr(m) || !m.trim()) e.add(`/models/${i}`, 'must be a model id');
             else if (!DEFAULT_MODELS.includes(m)) e.add(`/models/${i}`, `only ${DEFAULT_MODELS.join(' and ')} may run by default`);
@@ -205,7 +268,7 @@ function scoreTicket(trials) {
     const list = Array.isArray(trials) ? trials.filter((t) => t && t.score != null) : [];
     const n = list.length;
     const passes = list.filter((t) => num(t.score) > 0).length;
-    const cost = sumMeasured(list.map((t) => t.cost_usd));
+    const cost = usdOf(sumUsdAtoms(list.map((t) => t[USD_ATOMS] ?? decimalUsdAtoms(t.cost_usd_exact) ?? numOrNull(t.cost_usd))));
     const ms = sumMeasured(list.map((t) => t.ms));
     const tokens = sumMeasured(list.map((t) => t.tokens));
     return {
@@ -213,7 +276,7 @@ function scoreTicket(trials) {
         passes,
         pass_at_1: n ? passes / n : null,
         pass_at_k: n ? passes === n : false,
-        cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
+        cost_usd: cost,
         cost_n: list.filter((t) => numOrNull(t.cost_usd) != null).length,
         ms: ms == null ? null : Math.round(ms),
         ms_n: list.filter((t) => numOrNull(t.ms) != null).length,
@@ -242,10 +305,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const runEffort = run.settings && run.settings.effort != null ? String(run.settings.effort) : null;
         if (effort != null && String(effort) !== (runEffort == null ? 'default' : runEffort)) continue;
         const key = `${String(run.model)}\u0000${runEffort == null ? 'default' : runEffort}`;
-        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
+        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
         const group = groups.get(key);
         group.runs++;
-        group.costs.push(numOrNull(run.cost_usd));
+        if (run.route?.models_verified === false) group.modelFailures++;
+        group.costs.push(run[USD_ATOMS] ?? decimalUsdAtoms(run.cost_usd_exact) ?? numOrNull(run.cost_usd));
         group.times.push(numOrNull(run.ms));
         group.tokenCounts.push(numOrNull(run.tokens));
         if (!group.last_run || String(run.created_at || '') > group.last_run) group.last_run = String(run.created_at || '');
@@ -255,6 +319,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
                 score: num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
+                [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
                 tokens: numOrNull(task.tokens), run: run.id,
             });
         }
@@ -268,10 +333,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const passedPairs = perTicket.reduce((n, t) => n + t.passes, 0);
         const fullyPassed = perTicket.filter((t) => t.trials >= kk && t.pass_at_k).length;
         const solved = perTicket.filter((t) => t.passes > 0).length;
-        const cost = sumMeasured(group.costs);
+        const costAtoms = sumUsdAtoms(group.costs);
+        const cost = usdOf(costAtoms);
         const ms = sumMeasured(group.times);
         const tokens = sumMeasured(group.tokenCounts);
-        entries.push({
+        const entry = {
             model: group.model,
             effort: group.effort,
             runs: group.runs,
@@ -279,12 +345,14 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             task_trials: totalPairs,
             tickets: perTicket.length,
             k: kk,
-            pass_at_1: totalPairs ? Math.round((passedPairs / totalPairs) * 1e6) / 1e6 : null,
-            pass_at_k: perTicket.length ? Math.round((fullyPassed / perTicket.length) * 1e6) / 1e6 : null,
+            pass_at_1: totalPairs ? passedPairs / totalPairs : null,
+            pass_at_k: perTicket.length ? fullyPassed / perTicket.length : null,
             solved,
-            cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6,
+            ...(group.modelFailures ? { model_attribution_failures: group.modelFailures } : {}),
+            cost_usd: cost,
+            cost_usd_exact: cost == null ? null : exactUsd(costAtoms),
             cost_n: group.costs.filter((v) => v != null).length,
-            cost_per_solved: solved && cost != null ? Math.round((cost / solved) * 1e6) / 1e6 : null,
+            cost_per_solved: solved && cost != null ? cost / solved : null,
             ms: ms == null ? null : Math.round(ms),
             ms_n: group.times.filter((v) => v != null).length,
             tokens: tokens == null ? null : Math.round(tokens),
@@ -294,13 +362,15 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
                 task_id: t.task_id,
                 trials: t.trials,
                 passes: t.passes,
-                pass_at_1: t.pass_at_1 == null ? null : Math.round(t.pass_at_1 * 1e6) / 1e6,
+                pass_at_1: t.pass_at_1,
                 pass_at_k: t.pass_at_k,
                 cost_usd: t.cost_usd,
                 cost_n: t.cost_n,
             })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
             last_run: group.last_run || null,
-        });
+        };
+        Object.defineProperty(entry, USD_ATOMS, { value: costAtoms });
+        entries.push(entry);
     }
     entries.sort((a, b) => (b.pass_at_1 == null ? -1 : b.pass_at_1) - (a.pass_at_1 == null ? -1 : a.pass_at_1)
         || (a.cost_per_solved == null ? Infinity : a.cost_per_solved) - (b.cost_per_solved == null ? Infinity : b.cost_per_solved)
@@ -309,7 +379,74 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
     return { metric: 'tickets', entries };
 }
 
+/**
+ * The quality gate over a scoreRuns table (AL8: required before a ladder, role default or harness part changes).
+ * The bar is the caller's, never invented here: at least one of min_pass_at_1, min_pass_at_k (each 0-1) or
+ * max_cost_per_solved (USD, >= 0) must be set, and every row must meet every set threshold. A row on fewer than
+ * TRIAL_MIN trials, or with a metric a set threshold needs unmeasured, is `insufficient` — never a pass, however
+ * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free.
+ */
+function evaluateGate(entries, thresholds = {}) {
+    const read = (key, lo, hi) => {
+        const v = thresholds[key];
+        if (v == null) return null;
+        if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`gate threshold ${key} must be a number ${lo}-${hi}`);
+        return v;
+    };
+    const minPass1 = read('min_pass_at_1', 0, 1);
+    const minPassK = read('min_pass_at_k', 0, 1);
+    const numericCap = read('max_cost_per_solved', 0, Infinity);
+    const exactInput = thresholds.max_cost_per_solved_exact;
+    const exactCap = exactInput == null ? null : parseCostCap(exactInput);
+    if (exactInput != null && (!exactCap || (numericCap != null && numericCap !== exactCap.number))) {
+        throw new Error('gate threshold max_cost_per_solved_exact must be a supported non-negative USD decimal matching max_cost_per_solved');
+    }
+    const maxCost = exactCap?.number ?? numericCap;
+    const maxCostAtoms = exactCap?.atoms ?? usdAtoms(maxCost);
+    const capLabel = exactCap?.text ?? maxCost;
+    if (minPass1 == null && minPassK == null && maxCost == null) throw new Error('gate needs at least one threshold (min_pass_at_1, min_pass_at_k or max_cost_per_solved)');
+    const verdicts = (Array.isArray(entries) ? entries : []).map((e) => {
+        const reasons = [];
+        const insufficient = e.insufficient_trials === true || !(e.k >= TRIAL_MIN) || e.pass_at_1 == null || (minPassK != null && e.pass_at_k == null);
+        if (insufficient) {
+            reasons.push(`insufficient trials (k=${e.k == null ? '?' : e.k}, need at least ${TRIAL_MIN})`);
+            if (e.pass_at_1 == null) reasons.push('pass@1 unmeasured');
+            if (minPassK != null && e.pass_at_k == null) reasons.push('pass^k unmeasured');
+        } else {
+            if (minPass1 != null && e.pass_at_1 < minPass1) reasons.push(`pass@1 ${e.pass_at_1} below ${minPass1}`);
+            if (minPassK != null && e.pass_at_k < minPassK) reasons.push(`pass^k ${e.pass_at_k} below ${minPassK}`);
+            if (e.model_attribution_failures) reasons.push(`requested model was not verified in ${e.model_attribution_failures} trial(s)`);
+            if (maxCost != null) {
+                const exact = decimalUsdAtoms(e.cost_usd_exact);
+                const amount = e[USD_ATOMS] ?? (exact != null && usdOf(exact) === e.cost_usd ? exact : null);
+                const rate = usdAtoms(e.cost_per_solved);
+                const hasTotal = amount != null && Number.isSafeInteger(e.solved) && e.solved > 0;
+                if (rate == null) reasons.push(`cost per solved unmeasured (limit $${capLabel})`);
+                else if (hasTotal ? amount > maxCostAtoms * BigInt(e.solved) : rate > maxCostAtoms) {
+                    const measured = hasTotal && e.cost_per_solved <= maxCost ? `$${exactUsd(amount)} / ${e.solved}` : `$${e.cost_per_solved}`;
+                    reasons.push(`cost per solved ${measured} above $${capLabel}`);
+                }
+            }
+        }
+        return {
+            model: e.model, effort: e.effort || null, k: e.k == null ? null : e.k,
+            pass_at_1: e.pass_at_1 == null ? null : e.pass_at_1,
+            pass_at_k: e.pass_at_k == null ? null : e.pass_at_k,
+            cost_per_solved: e.cost_per_solved == null ? null : e.cost_per_solved,
+            verdict: insufficient ? 'insufficient' : reasons.length ? 'fail' : 'pass',
+            reasons,
+        };
+    });
+    return {
+        ok: verdicts.length > 0 && verdicts.every((v) => v.verdict === 'pass'),
+        thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost,
+            ...(exactCap ? { max_cost_per_solved_exact: exactCap.text } : {}) },
+        verdicts,
+    };
+}
+
 module.exports = {
+    USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate,
 };

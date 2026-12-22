@@ -10,7 +10,7 @@
  * everything under test/ (so the agent cannot grade itself), applies the pull request's test patch and runs the
  * check. It prints one JSON line on stdout:
  *
- *   { passed, cost_usd, ms, tokens, turns, check_output, model, effort, workspace }
+ *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
  *
  * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
  * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`) for the local model;
@@ -21,6 +21,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
+
+const { modelMatches, modelId, usdAtoms, sumUsdAtoms, usdOf } = require('../server/bench/tickets');
 
 const MAX_OUTPUT = 4000;
 
@@ -100,21 +102,131 @@ function promptFor(input) {
     ].filter((line) => line !== '').join('\n');
 }
 
+const validUsd = (value) => Number.isFinite(value) && value >= 0;
+
+function completionReceipt(body, headers) {
+    const x = body?.x_openvibe;
+    if (x?.synthetic !== false || !x.run_id || !x.receipt_id
+        || typeof x.provider !== 'string' || !/^[a-z0-9][a-z0-9._:-]*$/i.test(x.provider)) return null;
+    let receipt;
+    try { receipt = JSON.parse(headers?.get('x-openvibe-receipt') || 'null'); }
+    catch { return null; }
+    return receipt?.id === x.receipt_id && receipt.run_id === x.run_id
+        && typeof receipt.offer === 'string' && receipt.offer.startsWith(x.provider + '/')
+        && receipt.offer.length > x.provider.length + 1 ? receipt : null;
+}
+
+// A requested model/alias is not what answered. Compare the actual wire model to the matching
+// offer. A catalog artifact can be disclosed alongside its plain provider key, but a different
+// exact revision, quantization or model cannot be inferred from a similar name.
+const artifact = /^([^/@]+)\/([^/:@]+)(?::([^@]+))?@([^@/]+)$/;
+const aliasEcho = /^(?:auto|openvibe(?:\/(?:auto|balanced|economy|fast|private))?)$/i;
+function modelLabels(body, receipt) {
+    if (!receipt) return null;
+    const x = body.x_openvibe, prefix = x.provider + '/';
+    const offered = modelId(receipt.offer.slice(prefix.length));
+    const wire = modelId(body.model), disclosed = modelId(x.resolved_model);
+    if (!offered || (x.deployment && x.deployment !== x.provider)) return null;
+    const forms = (value) => [value, value.startsWith(prefix) ? value.slice(prefix.length) : prefix + value];
+    const agrees = (value) => {
+        if (forms(value).some((label) => forms(offered).includes(label))) return true;
+        const parse = (id) => id.includes('@') && forms(id).map((v) => artifact.exec(v)).find(Boolean);
+        const a = parse(value), b = parse(offered);
+        if (a && b || !a && !b) return false; // Either conflicting pins or two different plain models.
+        const [, org, model, quant] = a || b;
+        const names = [model, org + '/' + model];
+        if (quant) names.push(model + ':' + quant, org + '/' + model + ':' + quant);
+        return forms(a ? offered : value).some((name) => names.includes(name));
+    };
+    const pinnedWire = wire?.includes('@') ? wire : null;
+    const pinnedDisclosure = disclosed?.includes('@') ? disclosed : null;
+    if ((wire && !agrees(wire)) || (disclosed && !agrees(disclosed))
+        || (pinnedWire && pinnedDisclosure && !forms(pinnedWire).includes(pinnedDisclosure))) return null;
+    if (!wire && !(aliasEcho.test(body.model) && disclosed)) return null;
+    return [...new Set([pinnedDisclosure, pinnedWire, offered, receipt.offer, wire, disclosed].filter(Boolean))];
+}
+
+// Native AI exposes the answering offer's cost. Only complete itemization measures a fallback chain.
+function completionAtoms(body, receipt) {
+    const x = body?.x_openvibe;
+    if (x?.synthetic !== false) return null;
+    if (Array.isArray(x.attempts)) {
+        if (!x.attempts.length || (body.usage?.attempts != null && body.usage.attempts !== x.attempts.length)
+            || (x.fallback_used === true && x.attempts.length < 2)
+            || x.attempts.some((a) => !a || a.synthetic === true || !validUsd(a.cost_usd))) return null;
+        const total = sumUsdAtoms(x.attempts.map((a) => a.cost_usd));
+        return total != null && (!validUsd(x.cost_usd) || usdAtoms(x.cost_usd) <= total) ? total : null;
+    }
+    if (!receipt || x.fallback_used !== false || !validUsd(x.cost_usd)
+        || (body.usage?.attempts != null && body.usage.attempts !== 1)) return null;
+    // The compact receipt rounds its cost copy. Read unrounded USD and require explicit rate cards for zero.
+    if (x.cost_usd === 0 && !(validUsd(receipt.price?.in) && validUsd(receipt.price?.out))) return null;
+    return usdAtoms(x.cost_usd);
+}
+
+function completionCosts(fetch) {
+    const calls = [];
+    return {
+        async fetch(request, options) {
+            let slot = null;
+            try {
+                const method = options?.method || request?.method;
+                const pathname = new URL(request?.url || request).pathname;
+                if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
+                    slot = { cost: null, usable: false, models: null, run: null };
+                    calls.push(slot);
+                }
+            } catch { /* not a completion request of the supported transport */ }
+            const response = await fetch(request, options);
+            if (slot && response.ok && !response.redirected) {
+                try {
+                    const body = await response.clone().json();
+                    const receipt = completionReceipt(body, response.headers);
+                    slot.cost = completionAtoms(body, receipt);
+                    slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
+                    slot.usable = !!body?.choices?.[0];
+                    if (slot.usable) slot.models = modelLabels(body, receipt);
+                } catch { /* the caller still receives the original reply */ }
+            }
+            return response;
+        },
+        atoms(turns) {
+            if (!Number.isSafeInteger(turns) || turns < 1 || calls.length < turns) return null;
+            const ids = calls.map((call) => call.run).filter(Boolean);
+            return new Set(ids).size === ids.length ? sumUsdAtoms(calls.map((call) => call.cost)) : null;
+        },
+        total(turns) { return usdOf(this.atoms(turns)); },
+        attribution(turns, expected, answered) {
+            const usable = calls.filter((call) => call.usable);
+            const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
+            const actual_models = [...new Set(actual.filter(Boolean))];
+            const ids = usable.filter((call) => call.models).map((call) => call.run);
+            const status = !modelId(expected) ? 'unknown'
+                : actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
+                : answered && Number.isSafeInteger(turns) && turns >= 1 && usable.length >= turns
+                    && actual.every(Boolean) && new Set(ids).size === ids.length ? 'verified' : 'unknown';
+            return { status, actual_models };
+        },
+    };
+}
+
 /** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */
-async function runAgent(input, workspace) {
+async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     const codesDir = process.env.OPENVIBE_CODES_DIR || path.join(os.homedir(), 'openvibe', 'work', 'OpenVibe.Codes');
     let createHarness;
     try { ({ createHarness } = require(path.join(codesDir, 'harness'))); }
     catch (err) { throw new Error(`the OpenVibe.Codes harness is not readable at ${codesDir}: ${err.message}`); }
     const model = String(input.model);
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
-    const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || null) : model;
+    const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
     const budget = input.ticket.budget || {};
-    const harness = createHarness({ env: process.env });
+    const costs = completionCosts(fetch);
+    const harness = createHarness({ env: process.env, fetch: costs.fetch });
     const run = harness.run({
         prompt: promptFor(input),
         agent,
         model: modelName,
+        effort: input.effort || null,
         cwd: workspace,
         permission: 'full',
         handoff: false,
@@ -132,9 +244,14 @@ async function runAgent(input, workspace) {
             if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
         }
         const usage = (result && result.usage) || {};
+        const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
+        const amount = costs.atoms(result?.num_turns);
+        const cost = usdOf(amount);
         return {
-            cost_usd: result ? Number(result.total_cost_usd) || 0 : 0,
-            tokens: (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0),
+            model_evidence: costs.attribution(result?.num_turns, modelName, !!result && !result.is_error),
+            cost_usd: cost,
+            cost_usd_atoms: cost == null ? null : String(amount),
+            tokens,
             turns: result ? Number(result.num_turns) || 0 : 0,
             ok: Boolean(result && !result.is_error),
             text: result ? String(result.result || '') : '',
@@ -146,7 +263,7 @@ async function runAgent(input, workspace) {
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return { cost_usd: 0, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
+        return { cost_usd: null, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
     }
     return agentResult;
 }
@@ -171,12 +288,14 @@ async function main(raw) {
     const { workspace } = await prepare(input);
     let agent;
     try { agent = await runAgent(input, workspace); }
-    catch (err) { agent = { cost_usd: 0, tokens: 0, turns: 0, ok: false, text: err.message }; }
+    catch (err) { agent = { cost_usd: null, tokens: 0, turns: 0, ok: false, text: err.message }; }
     // A test command (a URL check and a rubric are graded by a person, not this executor) still needs a workspace.
     const graded = input.ticket.check.kind === 'command' ? await grade(input, workspace) : { passed: false, check_output: `a ${input.ticket.check.kind} check is not graded by the local executor` };
     return {
         passed: graded.passed,
-        cost_usd: Math.round(agent.cost_usd * 1e6) / 1e6,
+        cost_usd: agent.cost_usd,
+        cost_usd_atoms: agent.cost_usd_atoms ?? null,
+        model_evidence: agent.model_evidence || { status: 'unknown', actual_models: [] },
         ms: Date.now() - started,
         tokens: agent.tokens,
         turns: agent.turns,
@@ -199,10 +318,10 @@ if (require.main === module) {
             // A timed-out agent may leave a child holding a pipe: the result is out, so the process may stop.
             setTimeout(() => process.exit(0), 250).unref();
         }, (err) => {
-            process.stdout.write(JSON.stringify({ passed: false, cost_usd: 0, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
+            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
             setTimeout(() => process.exit(1), 250).unref();
         });
     });
 }
 
-module.exports = { main, prepare, promptFor, grade, cachedRepo };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts };
