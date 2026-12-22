@@ -59,6 +59,7 @@ function validateOptions(args) {
         if (key !== '_' && !KNOWN_FLAGS.has(key)) throw new Error(`unknown option --${key} (known: ${[...KNOWN_FLAGS].map((f) => `--${f}`).join(', ')})`);
     }
     if (args.run !== undefined && args.run !== true) throw new Error('--run takes no value: pass --run alone to run trials; without it only the plan prints and nothing is spent');
+    if (args.out != null && (typeof args.out !== 'string' || !args.out.trim())) throw new Error('--out needs a report file path');
 }
 
 function modelList(value, fallback) {
@@ -104,7 +105,7 @@ function gateLines(verdict) {
 
 /** A stable line the report quotes: pass@1, pass^k and cost per solved for each model and effort. */
 function tableLines(entries) {
-    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + e.cost_per_solved.toFixed(4)}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
+    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + (e.cost_per_solved > 0 && e.cost_per_solved < 0.0001 ? String(e.cost_per_solved) : e.cost_per_solved.toFixed(4))}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
 function rankingsTable(body, benchmark, effort) {
@@ -126,6 +127,20 @@ function rankingsTable(body, benchmark, effort) {
     return entries;
 }
 
+// Probe the directory and staging write without creating or truncating the named report.
+function preflightReport(file) {
+    if (!file) return;
+    let temp;
+    try {
+        const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (existing && !existing.isFile()) throw new Error('destination is not a regular file');
+        if (existing) fs.accessSync(file, fs.constants.W_OK);
+        temp = fs.mkdtempSync(path.join(path.dirname(file), '.ticket-report-'));
+        fs.writeFileSync(path.join(temp, 'probe'), '', { mode: 0o600, flag: 'wx' });
+    } catch (err) { throw new Error('--out cannot be written: ' + err.message); }
+    finally { if (temp) fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
 // Write the completed local session first; an interrupted later update must not destroy that report.
 function writeReport(file, report) {
     if (!file) return;
@@ -137,6 +152,14 @@ function writeReport(file, report) {
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }
 
+function printReport(table, verdict) {
+    for (const line of tableLines(table)) process.stdout.write(line + '\n');
+    if (verdict) for (const line of gateLines(verdict)) process.stdout.write(line + '\n');
+}
+function publishedCost(item) {
+    const atoms = item[tickets.USD_ATOMS];
+    return atoms == null || item.cost_usd == null ? item : { ...item, cost_usd_atoms: String(atoms) };
+}
 async function callJson(base, pathname, { method = 'GET', body, token } = {}) {
     const response = await fetch(new URL(pathname, base), {
         method,
@@ -227,6 +250,8 @@ async function main() {
         process.stdout.write('not run: pass --run to spend money on these trials\n');
         return;
     }
+    const reportFile = args.out ? path.resolve(args.out) : null;
+    preflightReport(reportFile);
     if (args.publish && !args.token) throw new Error('--publish needs --token (or BENCH_SERVICE_TOKEN)');
     const base = args.publish ? String(args.publish).replace(/\/+$/, '') : null;
     const token = args.token && args.token !== true ? String(args.token) : process.env.BENCH_SERVICE_TOKEN;
@@ -254,8 +279,11 @@ async function main() {
         suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials,
         runs: [], table: out.table, model_evidence: out.runs.map(({ route }) => route), ...(verdict ? { gate: verdict } : {}),
     };
-    const reportFile = args.out ? path.resolve(String(args.out)) : null;
-    writeReport(reportFile, report);
+    try { writeReport(reportFile, report); }
+    catch (err) {
+        printReport(out.table, verdict);
+        throw new Error('local report could not be saved; publication skipped: ' + err.message);
+    }
     let publicationFailed = false;
     if (base) {
         const key = benchmark.id + '@' + benchmark.version;
@@ -263,7 +291,8 @@ async function main() {
             const { ulid } = require('openvibe-sdk/core');
             for (const run of out.runs) {
                 const id = 'brn_' + ulid();
-                const body = { ...run, id, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version };
+                const body = { ...publishedCost(run), tasks: run.tasks.map(publishedCost),
+                    id, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version };
                 const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body });
                 const ack = made?.run;
                 if (ack?.id !== id || report.runs.includes(id) || ack.benchmark !== key
@@ -287,10 +316,14 @@ async function main() {
                 log('rankings readback unavailable (' + err.message + '); gate and report use this session’s table');
             }
         }
-        writeReport(reportFile, report);
+        try { writeReport(reportFile, report); }
+        catch (err) {
+            publicationFailed = true;
+            report.table = out.table;
+            log('report update failed (kept the initial report and local verdict): ' + err.message);
+        }
     }
-    for (const line of tableLines(report.table)) process.stdout.write(line + '\n');
-    if (verdict) for (const line of gateLines(verdict)) process.stdout.write(line + '\n');
+    printReport(report.table, verdict);
     if (publicationFailed || (verdict && !verdict.ok)) process.exitCode = 1;
 }
 

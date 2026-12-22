@@ -203,6 +203,53 @@ function kitchen(over = {}) {
         assert.strictEqual(wrong.status, 400, wrong.text);
     });
 
+    await check('mounted publish, run readback and ranked gates retain unknown, zero, tiny and exact decimal costs', async () => {
+        const definition = tickets.benchmarkDefinition(kitchen({ tickets: [ticketDoc('alpha')] }));
+        const made = await t.get('/api/v1/benchmarks', { bearer: writer, json: definition });
+        assert.equal(made.status, 201, made.text);
+        const id = made.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.equal(frozen.status, 201, frozen.text);
+        const benchmark = id + '@' + frozen.json().version.version;
+        const cases = [
+            ['unknown', [null, 0, 1e-8], null, 0, false],
+            ['zero', [0, 0, 0], '0', 0, true],
+            ['tiny', [1e-8, 1e-8, 1e-8], '0.00000003', 3e-8, true],
+            ['equality', [0.1, 0.1, 0.1], '0.3', 0.3, true],
+            ['residual', [1, 0, 0], '1.00000000000000000001', 1, false,
+                String(tickets.usdAtoms(1) + tickets.usdAtoms(1e-20))],
+        ];
+        for (const [model, values, exact, cap, passes, atoms] of cases) {
+            for (const [trial, cost_usd] of values.entries()) {
+                const extra = trial === 0 && atoms ? { cost_usd_atoms: atoms } : {};
+                const run = { benchmark, model, provider: 'fixture', harness: { name: 'codes', version: '1' },
+                    settings: { effort: 'high' }, executor: { kind: 'codes', id: 'fixture' },
+                    score: 100, cost_usd, ...extra, tasks: [{ task_id: 'alpha', score: 100, cost_usd, artifacts: [], ...extra }] };
+                const saved = await t.get('/api/v1/runs', { bearer: writer, json: run });
+                assert.equal(saved.status, 201, saved.text);
+                const reply = saved.json().run;
+                assert.equal(reply.cost_usd, cost_usd);
+                assert.equal(reply.tasks[0].cost_usd, cost_usd);
+                const read = await t.get('/api/v1/runs/' + reply.id, { bearer: writer });
+                assert.equal(read.status, 200, read.text);
+                assert.equal(read.json().run.cost_usd, cost_usd);
+                assert.equal(read.json().run.tasks[0].cost_usd, cost_usd);
+            }
+        }
+        const ranked = await t.get('/api/v1/rankings?' + new URLSearchParams({ benchmark, metric: 'tickets', effort: 'high' }), { bearer: writer });
+        assert.equal(ranked.status, 200, ranked.text);
+        const { entries } = ranked.json().rankings;
+        for (const [model, , exact, cap, passes] of cases) {
+            const row = entries.find((e) => e.model === model);
+            assert.ok(row, model);
+            assert.equal(row.cost_usd_exact, exact, model);
+            assert.equal(row.cost_usd, exact == null ? null : Number(exact), model);
+            assert.equal(row.per_ticket[0].cost_usd, row.cost_usd, model);
+            assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: cap }).ok, passes, model);
+            if (model === 'tiny') assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: 0 }).ok, false);
+        }
+    });
+
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
         const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
         const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };

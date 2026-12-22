@@ -141,6 +141,8 @@ check('publication and rankings failures preserve the completed local report and
                 const posted = JSON.parse(body);
                 const run = { ...posted, id: posted.id || 'run' + attempts };
                 postedIds.push(run.id);
+                assert.equal(posted.cost_usd_atoms, String(tickets.usdAtoms(0.001)));
+                assert.equal(posted.tasks[0].cost_usd_atoms, posted.cost_usd_atoms);
                 if (attempts === 1 && fs.existsSync(reportFile)) beforeFirstPublish = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
                 if (attempts === cell.failAt) return send(503, { detail: 'publication unavailable' });
                 if (attempts === cell.badAckAt) return send(201, { run: {} });
@@ -161,8 +163,13 @@ check('publication and rankings failures preserve the completed local report and
         fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
         const stub = `cat >/dev/null && echo '{"passed":true,"cost_usd":0.001,"model_evidence":{"status":"verified","actual_models":["local"]},"ms":1,"tokens":1}'`;
         const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
-        const spawnCli = () => new Promise((resolve) => {
-            const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', stub, '--publish', 'http://127.0.0.1:' + stubServer.address().port, '--token', 'writer', '--out', reportFile, '--gate-min-pass1', '0.5']);
+        const injector = path.join(dir, 'write-fixture.js');
+        fs.writeFileSync(injector, `const fs=require('node:fs');let count=0;const rename=fs.renameSync;
+            fs.renameSync=(a,b)=>{if(b===process.env.REPORT_FILE && ++count===Number(process.env.FAIL_WRITE))
+                throw Object.assign(new Error('fixture disk full'),{code:'ENOSPC'});return rename(a,b);};`);
+        const spawnCli = (out = ['--out', reportFile]) => new Promise((resolve) => {
+            const ch = spawn(process.execPath, ['--require', injector, cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', stub, '--publish', 'http://127.0.0.1:' + stubServer.address().port, '--token', 'writer', ...out, '--gate-min-pass1', '0.5'],
+                { env: { ...process.env, REPORT_FILE: reportFile, FAIL_WRITE: String(cell?.failWrite || 0) } });
             let stdout = '', stderr = '';
             const timer = setTimeout(() => ch.kill('SIGKILL'), 30000);
             ch.stdout.on('data', (d) => { stdout += d; });
@@ -188,15 +195,38 @@ check('publication and rankings failures preserve the completed local report and
             { label: 'empty entries', rankings: { rankings: { ...rankings, entries: [] } } },
             { label: 'bad row in otherwise valid rankings', rankings: { rankings: { ...rankings, entries: [historic, { ...historic, pass_at_1: '0.5' }] } } },
             { label: 'valid readback', rankings: good, healthy: true },
+            { label: 'report is lost before initial commit', failWrite: 1 },
+            { label: 'write fails after publication', failWrite: 2, rankings: good },
         ];
+        cell = {};
+        const nonFile = path.join(dir, 'directory-report');
+        fs.mkdirSync(nonFile);
+        for (const bad of [['--out', nonFile], ['--out', dir + '/missing/report.json'], ['--out', suiteFile + '/report.json'], ['--out'], ['--out=']]) {
+            const out = await spawnCli(bad);
+            assert.equal(out.status, 1);
+            assert.match(out.stderr, /--out/);
+            assert.doesNotMatch(out.stderr, /alpha · local · trial/, 'no trial begins');
+            assert.doesNotMatch(out.stderr, /created bmk_/, 'no benchmark is published');
+        }
         const mismatches = [];
         for (cell of cells) {
             attempts = rankingReads = 0;
             postedIds = [];
             beforeFirstPublish = null;
             fs.rmSync(reportFile, { force: true });
+            if (cell.failWrite === 1) fs.writeFileSync(reportFile, 'previous valid report');
             const outcome = await spawnCli();
             try {
+                if (cell.failWrite) {
+                    assert.equal(outcome.status, 1);
+                    assert.match(outcome.stdout, /gate: PASS/);
+                    assert.doesNotMatch(outcome.stdout, /historic-model/);
+                    assert.match(outcome.stderr, /fixture disk full/);
+                    assert.equal(attempts, cell.failWrite === 1 ? 0 : 3);
+                    if (cell.failWrite === 1) assert.equal(fs.readFileSync(reportFile, 'utf8'), 'previous valid report');
+                    else assert.deepEqual(JSON.parse(fs.readFileSync(reportFile, 'utf8')).runs, []);
+                    continue;
+                }
                 const badPublication = !!(cell.failAt || cell.badAckAt || cell.wrongAt);
                 assert.strictEqual(outcome.status, badPublication ? 1 : 0, outcome.stdout + outcome.stderr);
                 assert.strictEqual(attempts, cell.failAt || cell.badAckAt || cell.wrongAt || 3);
@@ -234,12 +264,12 @@ check('actual AI wire charges paid and zero once without treating OAuth, retries
         [[complete(.002, 'paid')], 1, .002, 'verified'],
         [[complete(0, 'free')], 1, 0, 'verified'],
         [[complete(0, 'norate', { rate: false })], 1, null, 'verified'],
-        [[complete(.002, 'bad', { mismatch: true })], 1, null, 'verified'],
+        [[complete(.002, 'bad', { mismatch: true })], 1, null, 'unknown'],
         [[complete(.002, 'routed', { fallback: true, actual: 'other' })], 1, null, 'fallback'],
         [[Response.json({ access_token: 'inert' }), complete(.002, 'after-oauth')], 1, .002, 'verified', true],
         [[complete(.002, 'one'), complete(.001, 'two'), complete(0, 'summary')], 2, .003, 'verified'],
         [[new Error('lost fixture reply'), complete(.002, 'retry')], 1, null, 'verified'],
-        [[complete(.002, 'duplicate'), complete(.002, 'duplicate')], 2, null, 'verified'],
+        [[complete(.002, 'duplicate'), complete(.002, 'duplicate')], 2, null, 'unknown'],
         [[complete(.002, 'unknown', { actual: 'openvibe/auto' })], 1, .002, 'unknown'],
     ];
     for (const [replies, turns, want, status, oauth] of controls) {
@@ -313,5 +343,28 @@ check('the actual CLI persists the failed table when the executor exits before a
         assert.strictEqual(report.table[0].cost_usd, null);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+check('model gates require actual wire-and-receipt evidence, not aliases, requested pins or conflicting offers', async () => {
+    const base = 'family-model', old = 'org/family-model:Q4@build-1', next = 'org/family-model:Q4@build-2';
+    const cases = [
+        [base, base, undefined, base, 'verified'], [base, base, old, old, 'verified'],
+        ['openvibe/auto', base, old, old, 'verified'], ['openvibe/auto', base, old, 'openvibe/auto', 'unknown'],
+        ['openvibe/auto', base, undefined, base, 'unknown'], [base, null, old, base, 'unknown'],
+        [base, base, old, base, 'unknown', { run_id: 'other' }],
+        [base, base, undefined, base, 'unknown', { provider: 'other' }],
+        [base, '', old, base, 'unknown'], [base, base, old, base, 'unknown', { synthetic: undefined }],
+        ['substitute', 'substitute', undefined, base, 'fallback'], ['substitute', 'substitute', old, old, 'unknown'],
+        [base, 'substitute', old, old, 'unknown'], [base, base, next, old, 'fallback'],
+        [next, base, old, old, 'unknown'], [base, next, old, old, 'unknown'],
+    ];
+    for (const [wire, offer, resolved_model, expected, status, extra] of cases) {
+        const headers = offer == null ? {} : { 'x-openvibe-receipt': JSON.stringify({ id: 'receipt', run_id: 'run', offer: 'deployment/' + offer }) };
+        const x_openvibe = { synthetic: false, run_id: 'run', receipt_id: 'receipt', provider: 'deployment', resolved_model, ...extra };
+        const meter = executor.completionCosts(async () => Response.json({ model: wire, x_openvibe, choices: [{}] }, { headers }));
+        await meter.fetch('https://fixture.invalid/v1/chat/completions', { method: 'POST' });
+        const got = meter.attribution(1, expected, true);
+        assert.equal(got.status, status, JSON.stringify({ wire, offer, resolved_model, expected, extra, got }));
     }
 });

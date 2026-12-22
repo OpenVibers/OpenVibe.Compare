@@ -104,8 +104,50 @@ function promptFor(input) {
 
 const validUsd = (value) => Number.isFinite(value) && value >= 0;
 
+function completionReceipt(body, headers) {
+    const x = body?.x_openvibe;
+    if (x?.synthetic !== false || !x.run_id || !x.receipt_id
+        || typeof x.provider !== 'string' || !/^[a-z0-9][a-z0-9._:-]*$/i.test(x.provider)) return null;
+    let receipt;
+    try { receipt = JSON.parse(headers?.get('x-openvibe-receipt') || 'null'); }
+    catch { return null; }
+    return receipt?.id === x.receipt_id && receipt.run_id === x.run_id
+        && typeof receipt.offer === 'string' && receipt.offer.startsWith(x.provider + '/')
+        && receipt.offer.length > x.provider.length + 1 ? receipt : null;
+}
+
+// A requested model/alias is not what answered. Compare the actual wire model to the matching
+// offer. A catalog artifact can be disclosed alongside its plain provider key, but a different
+// exact revision, quantization or model cannot be inferred from a similar name.
+const artifact = /^([^/@]+)\/([^/:@]+)(?::([^@]+))?@([^@/]+)$/;
+const aliasEcho = /^(?:auto|openvibe(?:\/(?:auto|balanced|economy|fast|private))?)$/i;
+function modelLabels(body, receipt) {
+    if (!receipt) return null;
+    const x = body.x_openvibe, prefix = x.provider + '/';
+    const offered = modelId(receipt.offer.slice(prefix.length));
+    const wire = modelId(body.model), disclosed = modelId(x.resolved_model);
+    if (!offered || (x.deployment && x.deployment !== x.provider)) return null;
+    const forms = (value) => [value, value.startsWith(prefix) ? value.slice(prefix.length) : prefix + value];
+    const agrees = (value) => {
+        if (forms(value).some((label) => forms(offered).includes(label))) return true;
+        const parse = (id) => id.includes('@') && forms(id).map((v) => artifact.exec(v)).find(Boolean);
+        const a = parse(value), b = parse(offered);
+        if (a && b || !a && !b) return false; // Either conflicting pins or two different plain models.
+        const [, org, model, quant] = a || b;
+        const names = [model, org + '/' + model];
+        if (quant) names.push(model + ':' + quant, org + '/' + model + ':' + quant);
+        return forms(a ? offered : value).some((name) => names.includes(name));
+    };
+    const pinnedWire = wire?.includes('@') ? wire : null;
+    const pinnedDisclosure = disclosed?.includes('@') ? disclosed : null;
+    if ((wire && !agrees(wire)) || (disclosed && !agrees(disclosed))
+        || (pinnedWire && pinnedDisclosure && !forms(pinnedWire).includes(pinnedDisclosure))) return null;
+    if (!wire && !(aliasEcho.test(body.model) && disclosed)) return null;
+    return [...new Set([pinnedDisclosure, pinnedWire, offered, receipt.offer, wire, disclosed].filter(Boolean))];
+}
+
 // Native AI exposes the answering offer's cost. Only complete itemization measures a fallback chain.
-function completionAtoms(body, headers) {
+function completionAtoms(body, receipt) {
     const x = body?.x_openvibe;
     if (x?.synthetic !== false) return null;
     if (Array.isArray(x.attempts)) {
@@ -115,13 +157,8 @@ function completionAtoms(body, headers) {
         const total = sumUsdAtoms(x.attempts.map((a) => a.cost_usd));
         return total != null && (!validUsd(x.cost_usd) || usdAtoms(x.cost_usd) <= total) ? total : null;
     }
-    if (x.fallback_used !== false || !validUsd(x.cost_usd) || !x.run_id || !x.receipt_id || !x.provider
+    if (!receipt || x.fallback_used !== false || !validUsd(x.cost_usd)
         || (body.usage?.attempts != null && body.usage.attempts !== 1)) return null;
-    let receipt;
-    try { receipt = JSON.parse(headers?.get('x-openvibe-receipt') || 'null'); }
-    catch { return null; }
-    if (receipt?.id !== x.receipt_id || receipt.run_id !== x.run_id
-        || typeof receipt.offer !== 'string' || !receipt.offer.startsWith(x.provider + '/')) return null;
     // The compact receipt rounds its cost copy. Read unrounded USD and require explicit rate cards for zero.
     if (x.cost_usd === 0 && !(validUsd(receipt.price?.in) && validUsd(receipt.price?.out))) return null;
     return usdAtoms(x.cost_usd);
@@ -136,7 +173,7 @@ function completionCosts(fetch) {
                 const method = options?.method || request?.method;
                 const pathname = new URL(request?.url || request).pathname;
                 if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
-                    slot = { cost: null, usable: false, model: null, run: null };
+                    slot = { cost: null, usable: false, models: null, run: null };
                     calls.push(slot);
                 }
             } catch { /* not a completion request of the supported transport */ }
@@ -144,12 +181,11 @@ function completionCosts(fetch) {
             if (slot && response.ok && !response.redirected) {
                 try {
                     const body = await response.clone().json();
-                    slot.cost = completionAtoms(body, response.headers);
+                    const receipt = completionReceipt(body, response.headers);
+                    slot.cost = completionAtoms(body, receipt);
                     slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
                     slot.usable = !!body?.choices?.[0];
-                    if (slot.usable && body?.x_openvibe?.synthetic !== true) {
-                        slot.model = modelId(body?.x_openvibe?.resolved_model ?? body?.model);
-                    }
+                    if (slot.usable) slot.models = modelLabels(body, receipt);
                 } catch { /* the caller still receives the original reply */ }
             }
             return response;
@@ -162,10 +198,13 @@ function completionCosts(fetch) {
         total(turns) { return usdOf(this.atoms(turns)); },
         attribution(turns, expected, answered) {
             const usable = calls.filter((call) => call.usable);
-            const actual_models = [...new Set(usable.map((call) => call.model).filter(Boolean))];
-            const status = actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
+            const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
+            const actual_models = [...new Set(actual.filter(Boolean))];
+            const ids = usable.filter((call) => call.models).map((call) => call.run);
+            const status = !modelId(expected) ? 'unknown'
+                : actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
                 : answered && Number.isSafeInteger(turns) && turns >= 1 && usable.length >= turns
-                    && usable.every((call) => call.model) ? 'verified' : 'unknown';
+                    && actual.every(Boolean) && new Set(ids).size === ids.length ? 'verified' : 'unknown';
             return { status, actual_models };
         },
     };

@@ -82,8 +82,6 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 const passed = out.passed === true && modelStatus === 'verified';
                 const evidence = { requested: model, expected, actual_models: actualModels, status: modelStatus };
                 const cost = Number.isFinite(out.cost_usd) && out.cost_usd >= 0 ? out.cost_usd : null;
-                const supplied = typeof out.cost_usd_atoms === 'string' && /^(?:0|[1-9][0-9]{0,632})$/.test(out.cost_usd_atoms)
-                    ? BigInt(out.cost_usd_atoms) : null;
                 results.push({
                     task_id: ticket.id,
                     score: passed ? 100 : 0,
@@ -91,7 +89,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                     // a measured zero is a non-negative number the executor reported; anything else under a
                     // cost cap must fail the gate, not look free.
                     cost_usd: cost,
-                    [tickets.USD_ATOMS]: cost != null && tickets.usdOf(supplied) === cost ? supplied : tickets.usdAtoms(cost),
+                    [tickets.USD_ATOMS]: tickets.measuredUsdAtoms(cost, out.cost_usd_atoms),
                     ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
                     tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
                     artifacts: [{ kind: 'check', passed, graded_passed: out.passed === true, model_evidence: evidence, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
@@ -123,7 +121,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 tokens,
                 created_at: now().toISOString(),
             };
-            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, ms: r.ms, tokens: r.tokens })));
+            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, [tickets.USD_ATOMS]: r[tickets.USD_ATOMS], ms: r.ms, tokens: r.tokens })));
             runs.push(runDoc);
         }
     }
