@@ -100,8 +100,38 @@ function promptFor(input) {
     ].filter((line) => line !== '').join('\n');
 }
 
+/**
+ * Codes' result can be a price estimate or the sum of only some responses. Both selected API adapters use
+ * the injected transport for completions, summaries and retries. A dispatch with no explicit USD cost may
+ * still have been billed, so keep the trial total unknown. Persist neither response text nor request data.
+ */
+function completionCosts(fetch) {
+    const calls = [];
+    return {
+        async fetch(request, options) {
+            const index = calls.push(null) - 1;
+            const response = await fetch(request, options);
+            try {
+                const method = options?.method || request?.method;
+                const pathname = new URL(request?.url || request).pathname;
+                if (method === 'POST' && /\/chat\/completions\/?$/.test(pathname) && response.ok && !response.redirected) {
+                    const body = await response.clone().json();
+                    const cost = body?.x_openvibe?.cost_usd;
+                    if (Number.isFinite(cost) && cost >= 0) calls[index] = cost;
+                }
+            } catch { /* telemetry must not change what the adapter receives */ }
+            return response;
+        },
+        total(turns) {
+            if (!Number.isSafeInteger(turns) || turns < 1 || calls.length < turns || calls.includes(null)) return null;
+            const sum = calls.reduce((n, cost) => n + cost, 0);
+            return Number.isFinite(sum) ? sum : null;
+        },
+    };
+}
+
 /** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */
-async function runAgent(input, workspace) {
+async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     const codesDir = process.env.OPENVIBE_CODES_DIR || path.join(os.homedir(), 'openvibe', 'work', 'OpenVibe.Codes');
     let createHarness;
     try { ({ createHarness } = require(path.join(codesDir, 'harness'))); }
@@ -110,7 +140,8 @@ async function runAgent(input, workspace) {
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
     const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || null) : model;
     const budget = input.ticket.budget || {};
-    const harness = createHarness({ env: process.env });
+    const costs = completionCosts(fetch);
+    const harness = createHarness({ env: process.env, fetch: costs.fetch });
     const run = harness.run({
         prompt: promptFor(input),
         agent,
@@ -134,13 +165,8 @@ async function runAgent(input, workspace) {
         }
         const usage = (result && result.usage) || {};
         const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
-        // Cost is measured only when the result carries a finite, non-negative numeric total backed by
-        // telemetry: blank/false/negative/missing totals are unknown (null), and a bare $0 with no usage
-        // behind it is the adapter's no-telemetry default, also unknown. A $0 with tokens is a measured zero.
-        const rawCost = result ? result.total_cost_usd : null;
-        const measured = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 && (rawCost > 0 || tokens > 0) ? rawCost : null;
         return {
-            cost_usd: measured,
+            cost_usd: costs.total(result?.num_turns),
             tokens,
             turns: result ? Number(result.num_turns) || 0 : 0,
             ok: Boolean(result && !result.is_error),

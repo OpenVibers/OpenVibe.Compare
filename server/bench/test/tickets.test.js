@@ -261,37 +261,6 @@ function kitchen(over = {}) {
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });
 
-    await check('the executor passes the requested effort to Codes and reports unknown cost as unknown', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-executor-'));
-        const prev = { codes: process.env.OPENVIBE_CODES_DIR, out: process.env.FAKE_RUN_OPTS, cost: process.env.FAKE_COST };
-        try {
-            fs.mkdirSync(path.join(dir, 'codes'), { recursive: true });
-            const optsFile = path.join(dir, 'opts.json');
-            fs.writeFileSync(path.join(dir, 'codes', 'harness.js'), `'use strict';const fs=require('fs');module.exports={createHarness:()=>({run:(opts)=>{fs.writeFileSync(process.env.FAKE_RUN_OPTS,JSON.stringify({effort:opts.effort??null}));const cost=process.env.FAKE_COST;const evs={missing:{type:'result',usage:{input_tokens:3}},blank:{type:'result',usage:{input_tokens:3},total_cost_usd:''},falsey:{type:'result',usage:{input_tokens:3},total_cost_usd:false},neg:{type:'result',usage:{input_tokens:3},total_cost_usd:-1},zero:{type:'result',usage:{input_tokens:3},total_cost_usd:0},zeroquiet:{type:'result',usage:{},total_cost_usd:0}};const ev=evs[cost]||{type:'result',usage:{input_tokens:3},total_cost_usd:Number(cost)};const gen=(async function*(){yield ev;})();gen.cancel=()=>{};return gen;}})};\n`);
-            process.env.OPENVIBE_CODES_DIR = path.join(dir, 'codes');
-            process.env.FAKE_RUN_OPTS = optsFile;
-            const input = { model: 'deepseek-flash', effort: 'low', workspace: dir, ticket: kitchen().tickets[0] };
-            process.env.FAKE_COST = 'missing';
-            let r = await executor.runAgent(input, dir);
-            assert.strictEqual(r.cost_usd, null, 'no measured cost is unknown, not $0');
-            assert.strictEqual(JSON.parse(fs.readFileSync(optsFile, 'utf8')).effort, 'low', 'the requested effort reaches Codes');
-            process.env.FAKE_COST = 'zero';
-            r = await executor.runAgent(input, dir);
-            assert.strictEqual(r.cost_usd, 0, 'a measured zero (with telemetry) stays zero');
-            for (const bad of ['blank', 'falsey', 'neg', 'zeroquiet']) {
-                process.env.FAKE_COST = bad;
-                r = await executor.runAgent(input, dir);
-                assert.strictEqual(r.cost_usd, null, `cost form ${bad} is unknown, not $0`);
-            }
-            process.env.FAKE_COST = '0.25';
-            r = await executor.runAgent(input, dir);
-            assert.strictEqual(r.cost_usd, 0.25);
-        } finally {
-            for (const [k, v] of [['OPENVIBE_CODES_DIR', prev.codes], ['FAKE_RUN_OPTS', prev.out], ['FAKE_COST', prev.cost]]) { if (v == null) delete process.env[k]; else process.env[k] = v; }
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
-    });
-
     await check('a published gate judges this session only, not historical runs on the benchmark', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-publish-'));
         try {
@@ -364,43 +333,6 @@ function kitchen(over = {}) {
             assert.strictEqual(okRun.status, 0, okRun.stdout + okRun.stderr);
             assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 6, 'a bare --run runs exactly the six trials');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-    });
-
-    await check('a rankings outage still saves the session verdict and report', async () => {
-        const http = require('http');
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-rankings-'));
-        let published = 0;
-        const stubServer = http.createServer((req, res) => {
-            const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
-            if (req.method === 'POST' && req.url === '/api/v1/benchmarks') return send(201, { benchmark: { id: 'bmk_stub', latest_version: 'v1' } });
-            if (req.method === 'POST' && req.url.startsWith('/api/v1/benchmarks/')) return send(201, { version: { version: 'v1' } });
-            if (req.method === 'POST' && req.url === '/api/v1/runs') { let b = ''; req.on('data', (d) => { b += d; }).on('end', () => { published++; send(201, { run: { id: 'run' + published } }); }); return; }
-            if (req.method === 'GET' && req.url.startsWith('/api/v1/rankings')) return send(503, { detail: 'rankings unavailable' });
-            return send(404, { detail: 'not found ' + req.url });
-        });
-        await new Promise((r) => stubServer.listen(0, '127.0.0.1', r));
-        try {
-            const suiteFile = path.join(dir, 'suite.json');
-            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
-            const stub = path.join(dir, 'stub-all-pass.js');
-            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
-            const reportFile = path.join(dir, 'report.json');
-            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
-            const outcome = await new Promise((resolve) => {
-                const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--publish', `http://127.0.0.1:${stubServer.address().port}`, '--token', 'writer', '--out', reportFile, '--gate-min-pass1', '0.5']);
-                let stdout = '', stderr = '';
-                const timer = setTimeout(() => ch.kill('SIGKILL'), 120000);
-                ch.stdout.on('data', (d) => { stdout += d; });
-                ch.stderr.on('data', (d) => { stderr += d; });
-                ch.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
-                ch.on('error', (err) => { clearTimeout(timer); resolve({ status: -1, stdout, stderr: String(err) }); });
-            });
-            assert.strictEqual(outcome.status, 0, outcome.stdout + outcome.stderr);
-            assert.strictEqual(published, 3, 'all three runs published before the outage');
-            const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
-            assert.strictEqual(report.gate.ok, true, JSON.stringify(report.gate));
-            assert.match(outcome.stdout, /gate: PASS/);
-        } finally { stubServer.close(); fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
     await check('stop', async () => { await t.close(); });

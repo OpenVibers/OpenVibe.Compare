@@ -101,6 +101,31 @@ function tableLines(entries) {
     return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + e.cost_per_solved.toFixed(4)}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
+function rankingsTable(body) {
+    const entries = body?.rankings?.entries;
+    const metric = (value, max = Infinity) => value === null || (Number.isFinite(value) && value >= 0 && value <= max);
+    if (!Array.isArray(entries) || !entries.length || !entries.every((row) => row
+        && typeof row.model === 'string' && row.model.trim()
+        && (row.effort === null || typeof row.effort === 'string')
+        && Number.isSafeInteger(row.k) && row.k >= 0
+        && metric(row.pass_at_1, 1) && metric(row.pass_at_k, 1) && metric(row.cost_per_solved)
+        && typeof row.insufficient_trials === 'boolean')) {
+        throw new Error('rankings returned no valid entries');
+    }
+    return entries;
+}
+
+// Write the completed local session first; an interrupted later update must not destroy that report.
+function writeReport(file, report) {
+    if (!file) return;
+    const temp = fs.mkdtempSync(path.join(path.dirname(file), '.ticket-report-'));
+    const staged = path.join(temp, 'report.json');
+    try {
+        fs.writeFileSync(staged, JSON.stringify(report, null, 2), { mode: 0o600 });
+        fs.renameSync(staged, file);
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
 async function callJson(base, pathname, { method = 'GET', body, token } = {}) {
     const response = await fetch(new URL(pathname, base), {
         method,
@@ -202,35 +227,43 @@ async function main() {
     });
     if (!out.ok) throw new Error(`${out.code}: ${out.detail}`);
 
-    let published = [];
-    if (base) {
-        for (const run of out.runs) {
-            const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body: { ...run, benchmark: `${benchmark.id}@${benchmark.version}`, benchmark_id: benchmark.id, benchmark_version: benchmark.version } });
-            published.push(made.run.id);
-        }
-        log(`published ${published.length} runs on ${benchmark.id}@${benchmark.version}`);
-    }
-    let table = out.table;
-    if (base) {
-        try {
-            const read = await callJson(base, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmark.id + '@' + benchmark.version)}&metric=tickets&effort=${encodeURIComponent(effort)}`, { token });
-            table = read.rankings.entries;
-        } catch (err) {
-            // The completed session, its gate verdict and its report must survive a rankings outage: the
-            // readback only widens the printed table, it never judges the gate (which reads out.table).
-            log(`rankings readback unavailable (${err.message}); gate and report use this session's table`);
-        }
-    }
-    // The gate judges this session's completed trials only (out.table), never the published readback above:
-    // historical runs on a reused benchmark, and models this session did not run, must not pass or fail it.
+    // Judge this local session only. Historical rows may widen the display, never the gate.
     const verdict = gate ? tickets.evaluateGate(out.table, gate) : null;
-    const report = { suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials, runs: published, table, ...(verdict ? { gate: verdict } : {}) };
-    if (args.out) fs.writeFileSync(path.resolve(String(args.out)), JSON.stringify(report, null, 2));
-    for (const line of tableLines(table)) process.stdout.write(line + '\n');
-    if (verdict) {
-        for (const line of gateLines(verdict)) process.stdout.write(line + '\n');
-        if (!verdict.ok) process.exitCode = 1;
+    const report = {
+        suite: suite.suite, session: out.session, benchmark, effort, models, trials: plan.trials,
+        runs: [], table: out.table, ...(verdict ? { gate: verdict } : {}),
+    };
+    const reportFile = args.out ? path.resolve(String(args.out)) : null;
+    writeReport(reportFile, report);
+    let publicationFailed = false;
+    if (base) {
+        const key = benchmark.id + '@' + benchmark.version;
+        try {
+            for (const run of out.runs) {
+                const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body: { ...run, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version } });
+                const id = made?.run?.id;
+                if (typeof id !== 'string' || !id.trim()) throw new Error('publication did not return a run ID');
+                report.runs.push(id);
+            }
+            log('published ' + report.runs.length + ' runs on ' + key);
+        } catch (err) {
+            publicationFailed = true;
+            report.publish_error = err.message;
+            log('publication stopped after ' + report.runs.length + ' confirmed runs (' + err.message + '); kept the local verdict');
+        }
+        if (!publicationFailed) {
+            try {
+                const query = new URLSearchParams({ benchmark: key, metric: 'tickets', effort });
+                report.table = rankingsTable(await callJson(base, '/api/v1/rankings?' + query, { token }));
+            } catch (err) {
+                log('rankings readback unavailable (' + err.message + '); gate and report use this session’s table');
+            }
+        }
+        writeReport(reportFile, report);
     }
+    for (const line of tableLines(report.table)) process.stdout.write(line + '\n');
+    if (verdict) for (const line of gateLines(verdict)) process.stdout.write(line + '\n');
+    if (publicationFailed || (verdict && !verdict.ok)) process.exitCode = 1;
 }
 
 if (require.main === module) {
