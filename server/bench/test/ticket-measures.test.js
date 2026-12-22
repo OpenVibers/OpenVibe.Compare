@@ -20,15 +20,16 @@ function ticketDoc(id) {
     };
 }
 
-const suite = { format: tickets.FORMAT, suite: 'measure-suite', title: 'Measure suite', models: ['local'], trials: 3, tickets: ['alpha', 'beta', 'gamma'].map(ticketDoc) };
+const model_evidence = { status: 'verified', actual_models: ['deepseek-ai/deepseek-flash'] };
+const suite = { format: tickets.FORMAT, suite: 'measure-suite', title: 'Measure suite', models: ['deepseek-flash'], trials: 3, tickets: ['alpha', 'beta', 'gamma'].map(ticketDoc) };
 
 test('a crashed or silent attempt is a failed attempt with unknown cost and time, never 0', async () => {
     const out = await runner.runSuite({
-        suite, run: true, trials: 3, models: ['local'],
+        suite, run: true, trials: 3, models: ['deepseek-flash'],
         execute: ({ ticket, trial }) => {
             if (ticket.id === 'beta' && trial === 2) throw new Error('the harness died');
-            if (ticket.id === 'gamma' && trial === 3) return { passed: true, failed: true };
-            return { passed: true, cost_usd: 0.002, ms: trial === 1 ? 9000 : 1000 + trial * 100, tokens: 50, resolved_model: 'qwen3-coder-30b-q4' };
+            if (ticket.id === 'gamma' && trial === 3) return { passed: true, failed: true, model_evidence };
+            return { passed: true, cost_usd: 0.002, ms: trial === 1 ? 9000 : 1000 + trial * 100, tokens: 50, model_evidence };
         },
     });
     assert.equal(out.ok, true);
@@ -47,23 +48,26 @@ test('a crashed or silent attempt is a failed attempt with unknown cost and time
     assert.equal(row.cost_per_solved, null, 'no spurious cost per solved');
     assert.equal(row.cost_n, 1, 'one of three trials has a known cost');
     assert.match(cli.tableLines(out.table)[0], /failed attempts 2/);
+    assert.equal(JSON.parse(JSON.stringify(out.runs[1].tasks[1])).failed, undefined, 'local failure marker does not expand the publication schema');
 });
 
-test('route.ran is the model the executor says ran, and unknown when it does not say', async () => {
-    const said = await runner.runSuite({ suite, run: true, models: ['local'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1, resolved_model: 'qwen3-coder-30b-q4' }) });
-    assert.equal(said.runs[0].route.requested, 'local');
-    assert.equal(said.runs[0].route.ran, 'qwen3-coder-30b-q4');
+test('route.ran keeps main’s verified attribution, not a bare model label', async () => {
+    const said = await runner.runSuite({ suite, run: true, models: ['deepseek-flash'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1, model_evidence }) });
+    assert.equal(said.runs[0].route.requested, 'deepseek-flash');
+    assert.equal(said.runs[0].route.models_verified, true);
+    assert.equal(said.runs[0].route.ran, 'deepseek-ai/deepseek-flash');
     assert.equal(said.runs[0].cost_usd, 0, 'a measured 0 stays 0');
-    const silent = await runner.runSuite({ suite, run: true, models: ['local'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1 }) });
+    const silent = await runner.runSuite({ suite, run: true, models: ['deepseek-flash'], execute: () => ({ passed: true, cost_usd: 0, ms: 5, tokens: 1, resolved_model: 'deepseek-ai/deepseek-flash' }) });
     assert.equal(silent.runs[0].route.ran, null, 'the requested alias is not assumed to be what ran');
-    const mixed = await runner.runSuite({ suite, run: true, models: ['local'], execute: ({ ticket }) => ({ passed: true, ms: 5, resolved_model: ticket.id === 'alpha' ? 'a' : 'b' }) });
+    const mixed = await runner.runSuite({ suite, run: true, models: ['deepseek-flash'], execute: ({ ticket }) => ({ passed: true, ms: 5, model_evidence: { status: 'verified', actual_models: [ticket.id === 'alpha' ? 'deepseek-ai/deepseek-flash' : 'fixture-other'] } }) });
     assert.equal(mixed.runs[0].route.ran, null, 'two different models in one trial is not one model');
+    assert.equal(mixed.runs[0].route.models_verified, false, 'mixed model evidence never proves the requested model');
     assert.equal(silent.table[0].failed_attempts, 0, 'every attempt recorded and none failed');
 });
 
 test('cold and warm times have their own median and IQR, and need three measured trials', async () => {
     const out = await runner.runSuite({
-        suite, run: true, trials: 3, models: ['local'],
+        suite, run: true, trials: 3, models: ['deepseek-flash'],
         execute: ({ ticket, trial }) => ({ passed: true, cost_usd: 0.001, tokens: 10, ms: trial === 1 ? { alpha: 9000, beta: 10000, gamma: 12000 }[ticket.id] : { alpha: 1000, beta: 1200, gamma: 1400 }[ticket.id] + (trial - 2) * 100 }),
     });
     const { cold, warm } = out.table[0].latency;
@@ -85,4 +89,35 @@ test('runs read back without an attempt mark give no failed-attempt count, not 0
     assert.equal(row.latency.cold.n, 1, 'the oldest run is the cold trial, whatever order the rows came in');
     assert.equal(row.latency.cold.median, null);
     assert.equal(row.latency.warm.n, 2);
+});
+
+test('null and invalid times stay unknown; verified zero and measured failure are distinct', async () => {
+    for (const v of [null, undefined, ' ', '', [], {}, false, NaN, Infinity, -1]) assert.equal(runner.measured(v), null);
+    assert.equal(runner.measured(0), 0);
+    assert.equal(runner.measured('0'), 0);
+    const out = await runner.runSuite({
+        suite, run: true, execute: ({ ticket }) => ticket.id === 'alpha'
+            ? null
+            : { failed: ticket.id === 'beta', passed: true, model_evidence, cost_usd: 0, ms: 0, tokens: 0 },
+    });
+    assert.equal(out.runs[0].tasks[0].ms, null);
+    assert.equal(out.runs[0].tasks[1].ms, 0);
+    assert.equal(out.runs[0].tasks[1].score, 0);
+    assert.equal(out.runs[0].tasks[2].score, 100);
+    assert.equal(out.runs[0].ms, null);
+    assert.equal(out.table[0].failed_attempts, 6);
+});
+
+test('a decimal above the cap cannot round down to the cap when timings are unknown', () => {
+    const spends = ['0.100000000000000005', '0', '0'];
+    const runs = spends.map((cost, i) => ({ id: `j${i}`, model: 'deepseek-flash', cost_usd: Number(cost), cost_usd_exact: cost, ms: i ? 0 : null, created_at: `2026-12-2${i}T00:00:00Z` }));
+    const tasks = new Map(runs.map((r) => [r.id, [{ task_id: 'alpha', score: 100, cost_usd: r.cost_usd, cost_usd_exact: r.cost_usd_exact, ms: r.ms }]]));
+    const { entries } = tickets.scoreRuns([...runs].reverse(), tasks);
+    assert.equal(entries[0].cost_usd, 0.1);
+    assert.equal(entries[0].cost_usd_exact, spends[0]);
+    assert.equal(entries[0].failed_attempts, null);
+    assert.deepEqual(entries[0].latency.cold, { n: 0, unmeasured: 1, median: null, q1: null, q3: null, iqr: null });
+    assert.equal(entries[0].latency.warm.n, 2);
+    assert.equal(tickets.evaluateGate(entries, { max_cost_per_solved_exact: '0.1' }).verdicts[0].verdict, 'fail');
+    assert.equal(tickets.evaluateGate(entries, { max_cost_per_solved_exact: spends[0] }).verdicts[0].verdict, 'pass');
 });

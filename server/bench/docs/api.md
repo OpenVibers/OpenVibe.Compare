@@ -78,6 +78,8 @@ median and IQR need three measured times. The runner records the model the execu
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
 scheduled.
 
+The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
+
 ## Voting without signing in
 
 A person who has not signed in may still judge a pairwise round (`human_pairwise` kinds only). There are two ways in,
