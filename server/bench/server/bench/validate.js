@@ -116,7 +116,8 @@ function validateRun(doc) {
             if (t.ms != null && (!isNum(t.ms) || t.ms < 0)) e.add(`/tasks/${i}/ms`, 'must be null, or 0 or more');
             if (t.tokens != null && (!isNum(t.tokens) || t.tokens < 0)) e.add(`/tasks/${i}/tokens`, 'must be null, or 0 or more');
             if (!Array.isArray(t.artifacts)) e.add(`/tasks/${i}/artifacts`, 'must be an array');
-            if (t.failed != null && typeof t.failed !== 'boolean') e.add(`/tasks/${i}/failed`, 'must be true, false or absent');
+            // The mark is a boolean or left out: an explicit null is refused, not read as "not recorded" (CMP-02).
+            if (t.failed !== undefined && typeof t.failed !== 'boolean') e.add(`/tasks/${i}/failed`, 'must be true or false, or left out (null is refused)');
             else if (t.failed === true && isNum(t.score) && t.score > 0) e.add(`/tasks/${i}/failed`, 'a failed attempt cannot have a score above 0');
         });
     }

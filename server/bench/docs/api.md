@@ -82,9 +82,11 @@ The CLI report keeps its current-run measurements in `session_table`, even if `t
 
 Each task in `POST /api/v1/runs` may carry `failed`: `true` when the attempt crashed, timed out or gave no result,
 `false` when it finished. Bench stores the mark with the task and returns it on the task when the run is read back;
-it is not part of the `bench.run` document. Any other value is refused, and so is `failed: true` with a score above
-0. `failed_attempts` counts the marked tasks of the stored runs; tasks published without the mark (older runs,
-imports) are not counted either way, and when none has it the count is null. `scripts/ticket-suite.js --publish`
+it is not part of the `bench.run` document. Any other value is refused, `null` included (leave the field out when
+the attempt's outcome was not recorded), and so is `failed: true` with a score above 0. `failed_attempts` counts the
+marked tasks of the stored runs; a `failed: true` task counts even when its score is null, as a failed attempt and a
+trial that did not solve the ticket. Tasks published without the mark (older runs, imports) are not counted either
+way, and when none has it the count is null. `scripts/ticket-suite.js --publish`
 sends the mark for every task.
 
 ## Voting without signing in
