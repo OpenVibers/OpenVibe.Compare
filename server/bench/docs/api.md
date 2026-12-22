@@ -60,7 +60,7 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "cost_per_solved": 0.103333,  // every trial's cost ÷ the tickets solved at least once
       "insufficient_trials": false,
       "failed_attempts": null,      // attempts that crashed or gave no result; null when the runs do not record it
-      "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
+      "latency": {                  // ms per task trial: a ticket's first trial in each session is cold, the rest warm
         "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
         "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
       },

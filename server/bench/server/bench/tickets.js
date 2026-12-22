@@ -337,7 +337,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             group.trialsByTicket.get(id).push({
                 score: num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
                 [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
-                tokens: numOrNull(task.tokens), run: run.id,
+                tokens: numOrNull(task.tokens), run: run.id, session: run.session == null ? null : String(run.session),
                 at: Number.isFinite(at) ? at : 0, failed: typeof task.failed === 'boolean' ? task.failed : null,
             });
         }
@@ -351,8 +351,17 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const passedPairs = perTicket.reduce((n, t) => n + t.passes, 0);
         const fullyPassed = perTicket.filter((t) => t.trials >= kk && t.pass_at_k).length;
         const solved = perTicket.filter((t) => t.passes > 0).length;
-        // Fresh/mixed API replies may present trials out of order. Order a copy per ticket, leaving the gate inputs intact.
-        const trials = [...group.trialsByTicket.values()].map((list) => [...list].sort((a, b) => a.at - b.at));
+        // A session starts cold once per ticket: the first trial of each (ticket, session) is cold, its later trials
+        // warm, so stored rows from several sessions are not read as one long warm streak. Fresh/mixed API replies may
+        // present trials out of order: order a copy, leaving the gate inputs intact. Runs without a session share one.
+        const trials = [...group.trialsByTicket.values()].flatMap((list) => {
+            const bySession = new Map();
+            for (const t of list) {
+                if (!bySession.has(t.session)) bySession.set(t.session, []);
+                bySession.get(t.session).push(t);
+            }
+            return [...bySession.values()].map((s) => s.sort((a, b) => a.at - b.at));
+        });
         const marked = trials.flat().filter((t) => t.failed != null);
         const costAtoms = sumUsdAtoms(group.costs);
         const cost = usdOf(costAtoms);

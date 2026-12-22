@@ -121,3 +121,23 @@ test('a decimal above the cap cannot round down to the cap when timings are unkn
     assert.equal(tickets.evaluateGate(entries, { max_cost_per_solved_exact: '0.1' }).verdicts[0].verdict, 'fail');
     assert.equal(tickets.evaluateGate(entries, { max_cost_per_solved_exact: spends[0] }).verdicts[0].verdict, 'pass');
 });
+
+test('multi-session-cold-warm: each stored session starts cold once per ticket', () => {
+    // Three stored sessions, each [10000, 1000, 1000] ms, read back newest first as the results API rows are.
+    const runs = [];
+    for (const s of [1, 2, 3]) {
+        for (const t of [1, 2, 3]) runs.push({ id: `s${s}t${t}`, model: 'deepseek-flash', settings: { effort: 'high' }, session: `ticket-measure-${s}`, cost_usd: 0.001, ms: t === 1 ? 10000 : 1000, tokens: 1, created_at: `2026-12-2${s}T00:00:0${t}Z` });
+    }
+    const tasksByRun = new Map(runs.map((r) => [r.id, [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms: r.ms, tokens: 1 }]]));
+    const row = tickets.scoreRuns([...runs].reverse(), tasksByRun).entries[0];
+    assert.deepEqual(row.latency.cold, { n: 3, unmeasured: 0, median: 10000, q1: 10000, q3: 10000, iqr: 0 });
+    assert.deepEqual(row.latency.warm, { n: 6, unmeasured: 0, median: 1000, q1: 1000, q3: 1000, iqr: 0 });
+    assert.equal(row.k, 9, 'the gate inputs still see every trial');
+
+    // Sessions interleaved in time keep their own first trial.
+    const mixed = runs.map((r, i) => ({ ...r, created_at: `2026-12-22T00:00:${String(10 + (i % 3) * 3 + Math.floor(i / 3)).padStart(2, '0')}Z` }));
+    const again = tickets.scoreRuns(mixed, tasksByRun).entries[0];
+    assert.equal(again.latency.cold.n, 3);
+    assert.equal(again.latency.cold.median, 10000);
+    assert.equal(again.latency.warm.median, 1000);
+});
