@@ -21,7 +21,7 @@ const { isHeldOut, addedOn, humanMinutes, humanMinutesSource } = require('./task
 const { cutoffFor } = require('./model-cutoffs');
 const { contaminationFor } = require('./contamination');
 const { estimateHorizon } = require('./horizon');
-const { scoreRuns } = require('./tickets');
+const { scoreRuns, measuredUsdAtoms, exactUsd } = require('./tickets');
 
 /** The metric names the gate answers to. `tickets` is the API's name; pass@k aliases are what callers type. */
 const TICKET_METRICS = Object.freeze(['tickets', 'pass_k', 'pass@k', 'pass^k']);
@@ -758,6 +758,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
         const score = doc.score == null ? null : numOrNull(doc.score);
         const cost = numOrNull(doc.cost_usd);
+        const storedCost = exactUsd(measuredUsdAtoms(cost, doc.cost_usd_atoms)) ?? cost;
         const ms = numOrNull(doc.ms);
         const tokens = numOrNull(doc.tokens);
         await db.tx(async () => {
@@ -767,17 +768,19 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                  VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19::timestamptz)`,
                 [id, benchmarkId, version, model, JSON.stringify(doc.route || {}), provider,
                     JSON.stringify(doc.harness || {}), JSON.stringify(doc.settings || {}), JSON.stringify(executor),
-                    doc.hardware == null ? null : JSON.stringify(doc.hardware), score, cost, ms, tokens, provenance,
+                    doc.hardware == null ? null : JSON.stringify(doc.hardware), score, storedCost, ms, tokens, provenance,
                     JSON.stringify(doc.source || {}),
                     doc.session == null ? null : String(doc.session).slice(0, 120), String(subject || 'unknown'), s.iso()],
             );
             for (const t of storedTasks) {
                 const meta = taskMetaById.get(String(t.task_id)) || {};
+                const taskCost = numOrNull(t.cost_usd);
+                const storedTaskCost = exactUsd(measuredUsdAtoms(taskCost, t.cost_usd_atoms)) ?? taskCost;
                 await db.exec(
                     `INSERT INTO bench_run_tasks (id, run_id, task_id, score, cost_usd, ms, tokens, artifacts, transcript_url,
                          added_on, held_out, human_minutes, human_minutes_source, created_at)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14::timestamptz)`,
-                    [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), numOrNull(t.cost_usd), numOrNull(t.ms), numOrNull(t.tokens),
+                    [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), storedTaskCost, numOrNull(t.ms), numOrNull(t.tokens),
                         JSON.stringify(Array.isArray(t.artifacts) ? t.artifacts : []), t.transcript_url == null ? null : String(t.transcript_url),
                         addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta), s.iso()],
                 );
@@ -889,7 +892,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
 
         const params = [ref.id, wanted];
-        let sql = `SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
+        const ticketMetric = TICKET_METRICS.includes(metric);
+        let sql = `SELECT *${ticketMetric ? ", cost_usd::text AS cost_usd_exact" : ""} FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
         if (!includeSubmitted) sql += " AND provenance = 'verified'";
         // Each filter takes the next placeholder: `since` alone is $3, not $4.
         if (harness) { params.push(String(harness)); sql += ` AND harness->>'name' = $${params.length}`; }
@@ -900,7 +904,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const rows = await db.many(sql, params);
         const runIds = rows.map((row) => String(row.id));
         const taskRows = runIds.length
-            ? await db.many('SELECT * FROM bench_run_tasks WHERE run_id = ANY($1::text[]) ORDER BY created_at, id', [runIds])
+            ? await db.many(`SELECT *${ticketMetric ? ', cost_usd::text AS cost_usd_exact' : ''} FROM bench_run_tasks WHERE run_id = ANY($1::text[]) ORDER BY created_at, id`, [runIds])
             : [];
         const tasksByRun = new Map();
         for (const row of taskRows) {
@@ -909,11 +913,12 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
         // The AL8 gate reads the same stored runs, one row per model and effort. A ticket is a task; a run is one
         // trial of the whole suite, so pass^k needs every trial's task row.
-        if (TICKET_METRICS.includes(metric)) {
-            const scored = scoreRuns(rows.map((row) => wireRun(row)), tasksByRun, { effort });
+        if (ticketMetric) {
+            const scored = scoreRuns(rows.map((row) => ({ ...wireRun(row), cost_usd_exact: row.cost_usd_exact })), tasksByRun, { effort });
             const latest = definitions.get(Math.max(...wanted));
             return {
                 benchmark: ref.id,
+                benchmark_version: ref.version,
                 metric: 'tickets',
                 kind: latest ? latest.kind : null,
                 effort: effort == null ? null : String(effort),

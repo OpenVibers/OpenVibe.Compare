@@ -7,7 +7,9 @@
  */
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawn, spawnSync } = require('child_process');
 const { boot, check, done } = require('./helpers/boot');
 const tickets = require('../server/bench/tickets');
 const runner = require('../server/bench/ticket-runner');
@@ -127,7 +129,7 @@ function kitchen(over = {}) {
     await check('three trials make a table of pass@1, pass^3 and cost per solved', async () => {
         const out = await runner.runSuite({
             suite: kitchen(), run: true, trials: 3, models: ['deepseek-flash'],
-            execute: ({ ticket, trial, model }) => ({ passed: ticket.id === 'alpha' || trial === 1, cost_usd: model === 'deepseek-flash' ? 0.001 : 0, ms: 5, tokens: 7, check_output: 'ok' }),
+            execute: ({ ticket, trial, model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: ticket.id === 'alpha' || trial === 1, cost_usd: model === 'deepseek-flash' ? 0.001 : 0, ms: 5, tokens: 7, check_output: 'ok' }),
         });
         assert.strictEqual(out.ok, true);
         assert.strictEqual(out.runs.length, 3, 'one run per trial');
@@ -137,7 +139,7 @@ function kitchen(over = {}) {
         const row = out.table.find((e) => e.model === 'deepseek-flash' && e.effort === 'high');
         assert.ok(row, 'the table has the model and effort');
         assert.strictEqual(row.k, 3);
-        assert.strictEqual(row.pass_at_1, 0.666667);
+        assert.strictEqual(row.pass_at_1, 2 / 3);
         assert.strictEqual(row.pass_at_k, 0.5);
         assert.strictEqual(row.cost_usd, 0.006);
         assert.strictEqual(row.cost_per_solved, 0.003);
@@ -199,6 +201,186 @@ function kitchen(over = {}) {
         assert.strictEqual(other.json().rankings.entries[0].insufficient_trials, true, 'one trial is not a gate result');
         const wrong = await t.get(`/api/v1/rankings?benchmark=${encodeURIComponent(benchmark)}&metric=sideways`, { bearer: writer });
         assert.strictEqual(wrong.status, 400, wrong.text);
+    });
+
+    await check('mounted publish, run readback and ranked gates retain unknown, zero, tiny and exact decimal costs', async () => {
+        const definition = tickets.benchmarkDefinition(kitchen({ tickets: [ticketDoc('alpha')] }));
+        const made = await t.get('/api/v1/benchmarks', { bearer: writer, json: definition });
+        assert.equal(made.status, 201, made.text);
+        const id = made.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.equal(frozen.status, 201, frozen.text);
+        const benchmark = id + '@' + frozen.json().version.version;
+        const cases = [
+            ['unknown', [null, 0, 1e-8], null, 0, false],
+            ['zero', [0, 0, 0], '0', 0, true],
+            ['tiny', [1e-8, 1e-8, 1e-8], '0.00000003', 3e-8, true],
+            ['equality', [0.1, 0.1, 0.1], '0.3', 0.3, true],
+            ['residual', [1, 0, 0], '1.00000000000000000001', 1, false,
+                String(tickets.usdAtoms(1) + tickets.usdAtoms(1e-20))],
+        ];
+        for (const [model, values, exact, cap, passes, atoms] of cases) {
+            for (const [trial, cost_usd] of values.entries()) {
+                const extra = trial === 0 && atoms ? { cost_usd_atoms: atoms } : {};
+                const run = { benchmark, model, provider: 'fixture', harness: { name: 'codes', version: '1' },
+                    settings: { effort: 'high' }, executor: { kind: 'codes', id: 'fixture' },
+                    score: 100, cost_usd, ...extra, tasks: [{ task_id: 'alpha', score: 100, cost_usd, artifacts: [], ...extra }] };
+                const saved = await t.get('/api/v1/runs', { bearer: writer, json: run });
+                assert.equal(saved.status, 201, saved.text);
+                const reply = saved.json().run;
+                assert.equal(reply.cost_usd, cost_usd);
+                assert.equal(reply.tasks[0].cost_usd, cost_usd);
+                const read = await t.get('/api/v1/runs/' + reply.id, { bearer: writer });
+                assert.equal(read.status, 200, read.text);
+                assert.equal(read.json().run.cost_usd, cost_usd);
+                assert.equal(read.json().run.tasks[0].cost_usd, cost_usd);
+            }
+        }
+        const ranked = await t.get('/api/v1/rankings?' + new URLSearchParams({ benchmark, metric: 'tickets', effort: 'high' }), { bearer: writer });
+        assert.equal(ranked.status, 200, ranked.text);
+        const { entries } = ranked.json().rankings;
+        for (const [model, , exact, cap, passes] of cases) {
+            const row = entries.find((e) => e.model === model);
+            assert.ok(row, model);
+            assert.equal(row.cost_usd_exact, exact, model);
+            assert.equal(row.cost_usd, exact == null ? null : Number(exact), model);
+            assert.equal(row.per_ticket[0].cost_usd, row.cost_usd, model);
+            assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: cap }).ok, passes, model);
+            if (model === 'tiny') assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: 0 }).ok, false);
+        }
+    });
+
+    await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
+        const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
+        const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };
+        const pass = tickets.evaluateGate([row()], th);
+        assert.strictEqual(pass.ok, true);
+        assert.strictEqual(pass.verdicts[0].verdict, 'pass');
+        assert.strictEqual(tickets.evaluateGate([row({ pass_at_k: 0.2 })], th).verdicts[0].verdict, 'fail');
+        assert.strictEqual(tickets.evaluateGate([row({ pass_at_1: 0.2 })], th).ok, false);
+        const ins = tickets.evaluateGate([row({ k: 1, insufficient_trials: true, pass_at_1: 1, pass_at_k: 1 })], th);
+        assert.strictEqual(ins.verdicts[0].verdict, 'insufficient', 'a high score on too few trials is still not a gate result');
+        assert.strictEqual(ins.ok, false);
+        assert.strictEqual(tickets.evaluateGate([row({ cost_per_solved: null })], th).verdicts[0].verdict, 'fail', 'unmeasured cost is not free');
+        assert.strictEqual(tickets.evaluateGate([row({ cost_per_solved: 99 })], { min_pass_at_1: 0.5 }).ok, true, 'no cost limit set, cost does not gate');
+        assert.strictEqual(tickets.evaluateGate([], th).ok, false, 'no rows, no gate pass');
+        assert.throws(() => tickets.evaluateGate([row()], {}), /at least one/, 'a gate with no bar is not a gate');
+        assert.throws(() => tickets.evaluateGate([row()], { min_pass_at_1: 2 }), /min_pass_at_1/);
+    });
+
+    await check('the CLI gate passes a stub run that meets the bar and fails one that does not', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const stub = path.join(dir, 'stub-executor.js');
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{const t=JSON.parse(b);process.stdout.write(JSON.stringify({passed:t.ticket.id!=='beta'||t.trial<3,model_evidence:{status:'verified',actual_models:['local']},cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            // alpha passes every trial, beta two of three: pass@1 5/6, pass^3 1/2, cost per solved $0.003.
+            const run = (extra) => spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'ticket-suite.js'), '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--out', path.join(dir, 'report.json'), ...extra], { encoding: 'utf8', timeout: 120000 });
+            const okRun = run(['--gate-min-pass1', '0.5', '--gate-min-passk', '0.4', '--gate-max-cost', '0.01']);
+            assert.strictEqual(okRun.status, 0, okRun.stdout + okRun.stderr);
+            const report = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+            assert.strictEqual(report.gate.ok, true, JSON.stringify(report.gate));
+            assert.strictEqual(report.gate.verdicts[0].verdict, 'pass');
+            const badRun = run(['--gate-min-pass1', '0.9']);
+            assert.strictEqual(badRun.status, 1, badRun.stdout + badRun.stderr);
+            assert.match(badRun.stdout, /gate:/);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    await check('gate flags are validated before any trial: bare, empty, misspelled and = forms', async () => {
+        assert.deepStrictEqual(cli.gateThresholds(cli.parseArgs(['--gate-min-pass1=0.5'])), { min_pass_at_1: 0.5 });
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass1'])), /gate-min-pass1 needs a number/, 'a bare flag is not the number 1');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass1='])), /needs a number/, 'an empty value is not the number 0');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-min-pass', '0.5'])), /unknown gate flag/, 'a misspelled gate flag must not silently disable the gate');
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate-max-cost', 'abc'])), /needs a number/);
+        assert.throws(() => cli.gateThresholds(cli.parseArgs(['--gate'])), /at least one/);
+    });
+
+    await check('unknown executor cost stays unknown, measured zero stays zero', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        const noCost = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, ms: 1, tokens: 1 }) });
+        assert.strictEqual(noCost.runs[0].cost_usd, null, 'a missing cost is unknown, not free');
+        assert.strictEqual(noCost.runs[0].tasks[0].cost_usd, null);
+        assert.strictEqual(noCost.table[0].cost_per_solved, null);
+        const zero = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        assert.strictEqual(zero.runs[0].cost_usd, 0, 'a measured zero stays zero');
+        assert.strictEqual(zero.table[0].cost_per_solved, 0);
+    });
+
+    await check('a published gate judges this session only, not historical runs on the benchmark', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-publish-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const stub = path.join(dir, 'stub-all-pass.js');
+            fs.writeFileSync(stub, "'use strict';let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{JSON.parse(b);process.stdout.write(JSON.stringify({passed:true,model_evidence:{status:'verified',actual_models:['local']},cost_usd:0.001,ms:1,tokens:1})+'\\n');});\n");
+            const writer2 = t.network.serviceToken({ sub: 'svc:codes', audience: 'openvibe.bench', cap: ['bench.benchmark.write', 'bench.run.publish'] });
+            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+            // Async spawn: the server under test lives in this process, so a synchronous spawn would starve it.
+            const spawnCli = (extra, outName) => new Promise((resolve) => {
+                const ch = spawn(process.execPath, [cliScript, '--run', '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, '--publish', t.base, '--token', writer2, '--out', path.join(dir, outName), ...extra]);
+                let stdout = '', stderr = '';
+                const timer = setTimeout(() => ch.kill('SIGKILL'), 180000);
+                ch.stdout.on('data', (d) => { stdout += d; });
+                ch.stderr.on('data', (d) => { stderr += d; });
+                ch.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
+                ch.on('error', (err) => { clearTimeout(timer); resolve({ status: -1, stdout, stderr: String(err) }); });
+            });
+            const first = await spawnCli([], 'report1.json');
+            assert.strictEqual(first.status, 0, first.stdout + first.stderr);
+            const report1 = JSON.parse(fs.readFileSync(path.join(dir, 'report1.json'), 'utf8'));
+            const benchmark = `${report1.benchmark.id}@${report1.benchmark.version}`;
+            const historical = {
+                benchmark, model: 'deepseek-flash', provider: 'deepseek',
+                route: { requested: 'deepseek-flash', ran: 'deepseek-flash', effort: 'high' },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' },
+                executor: { kind: 'codes', id: 'test' }, session: 'historical-failure',
+                tasks: [['alpha', 0], ['beta', 0]].map(([task_id, score]) => ({ task_id, score, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [] })),
+                score: 0, cost_usd: 0.002, ms: 200, tokens: 20,
+            };
+            const made = await t.get('/api/v1/runs', { bearer: writer2, json: historical });
+            assert.strictEqual(made.status, 201, made.text);
+            const second = await spawnCli(['--benchmark', report1.benchmark.id, '--gate-min-pass1', '0.9'], 'report2.json');
+            assert.strictEqual(second.status, 0, `this session passes; historical rows must not judge it: ${second.stdout} ${second.stderr}`);
+            const report2 = JSON.parse(fs.readFileSync(path.join(dir, 'report2.json'), 'utf8'));
+            assert.ok(report2.table.some((row) => row.model === 'deepseek-flash'), 'the matching historical table reads back from the real API');
+            assert.strictEqual(report2.gate.ok, true, JSON.stringify(report2.gate));
+            assert.deepStrictEqual(report2.gate.verdicts.map((v) => v.model), ['local'], 'only this session\'s model is judged');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    await check('blank, false and negative costs are unknown in the runner; measured zero stays zero', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        for (const bad of ['', false, -1, '0.25']) {
+            const out = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: bad, ms: 1, tokens: 1 }) });
+            assert.strictEqual(out.runs[0].cost_usd, null, `cost ${JSON.stringify(bad)} is unknown`);
+            assert.strictEqual(out.table[0].cost_per_solved, null);
+        }
+        const zero = await runner.runSuite({ ...base, execute: async ({ model }) => ({ model_evidence: { status: 'verified', actual_models: [model] }, passed: true, cost_usd: 0, ms: 1, tokens: 1 }) });
+        assert.strictEqual(zero.runs[0].cost_usd, 0);
+        assert.strictEqual(zero.table[0].cost_per_solved, 0);
+    });
+
+    await check('the CLI requires an explicit --run and rejects unknown options before any trial', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-opts-'));
+        try {
+            const suiteFile = path.join(dir, 'suite.json');
+            fs.writeFileSync(suiteFile, JSON.stringify(kitchen()));
+            const counter = path.join(dir, 'calls.txt');
+            const stub = path.join(dir, 'counting-stub.js');
+            fs.writeFileSync(stub, `'use strict';const fs=require('fs');fs.appendFileSync(${JSON.stringify(counter)},'x');let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{process.stdout.write(JSON.stringify({passed:true,cost_usd:0,ms:1,tokens:1})+'\\n');});\n`);
+            const cliScript = path.join(__dirname, '..', 'scripts', 'ticket-suite.js');
+            const runCli = (extra) => spawnSync(process.execPath, [cliScript, '--suite', suiteFile, '--models', 'local', '--trials', '3', '--executor', `node ${JSON.stringify(stub)}`, ...extra], { encoding: 'utf8', timeout: 60000 });
+            for (const extra of [['--run=false'], ['--run=0'], ['--run=true'], ['--run', '--bogus'], ['--publsh', 'x']]) {
+                const r = runCli(extra);
+                assert.strictEqual(r.status, 1, `${extra.join(' ')}: ${r.stdout} ${r.stderr}`);
+            }
+            assert.ok(!fs.existsSync(counter), 'no trial started for any rejected invocation');
+            const okRun = runCli(['--run']);
+            assert.strictEqual(okRun.status, 0, okRun.stdout + okRun.stderr);
+            assert.strictEqual(fs.readFileSync(counter, 'utf8').length, 6, 'a bare --run runs exactly the six trials');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
     await check('stop', async () => { await t.close(); });
