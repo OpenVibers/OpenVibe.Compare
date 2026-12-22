@@ -10,6 +10,20 @@ const board = require('../server/rating/board');
 const results = require('../server/views/results');
 
 (async () => {
+    await check('the opt-out and unknown-cost migrations are numbered after main\'s ticket migrations, each number once (review #258 round 4)', () => {
+        // The runner refuses two files with one number, and a migration numbered below one production already applied
+        // (0020_ticket_cost_precision, 0021_ticket_failed_attempts): this branch's two follow them in order.
+        const fs = require('fs');
+        const path = require('path');
+        const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql')).sort();
+        const numbers = files.map((f) => f.split('_')[0]);
+        assert.strictEqual(new Set(numbers).size, numbers.length, 'every migration number is used once: ' + files.join(', '));
+        const at = (name) => files.indexOf(name);
+        assert.ok(at('0021_ticket_failed_attempts.sql') >= 0 && at('0020_ticket_cost_precision.sql') >= 0, 'main\'s ticket migrations are present');
+        assert.ok(at('0022_model_optouts.sql') > at('0021_ticket_failed_attempts.sql'), 'the opt-outs table follows main\'s 0021');
+        assert.ok(at('0023_entry_unknown_cost.sql') > at('0022_model_optouts.sql'), 'unknown cost follows the opt-outs');
+    });
+
     await check('loadVotes drops every vote touching an opted-out model', async () => {
         const row = (id, l, r) => ({
             id, at: '2026-01-01T00:00:00Z', kind_id: 'k', round_id: 'r1', outcome: 'left',

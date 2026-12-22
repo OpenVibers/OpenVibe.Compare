@@ -31,6 +31,25 @@ const num = (v, d = 0) => (v == null || v === '' || Number.isNaN(Number(v)) ? d 
 /** A reported measurement: a finite, non-negative number, else null (unknown is not zero). */
 const measured = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
 const iso = (v) => (v == null ? null : (v instanceof Date ? v.toISOString() : String(v)));
+/**
+ * Cost over a set of entries, honest about the unknown ones (review #258 round 4): `cost_n` of `entries` have a
+ * reported cost. The reported subtotal is kept and marked partial when any cost is unknown, so [$0.02, unknown] is
+ * not a complete $0.02 and [$0, unknown] is not free. A figure that needs every cost (a median, a cost per solved or
+ * per entry) is null until each one is known.
+ */
+function costParts(c) {
+    const entries = num(c && c.entries);
+    const known = Math.min(entries, num(c && c.cost_n));
+    const total = known && c.total_cost != null ? num(c.total_cost) : null;
+    const complete = entries > 0 && known === entries && total != null;
+    return {
+        total, complete,
+        total_cost_usd: total == null ? null : Math.round(total * 1e6) / 1e6,
+        cost_known_entries: known,
+        total_cost_partial: known > 0 && known < entries,
+        median_cost_usd: complete && c.median_cost != null ? num(c.median_cost) : null,
+    };
+}
 const refusal = (status, code, message) => ({ ok: false, status, code, message });
 const sha256 = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
 
@@ -888,6 +907,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const rows = await db.many(
             `SELECT e.model,
                     COUNT(*)::int AS entries,
+                    COUNT(e.cost_usd)::int AS cost_n,
                     SUM(e.cost_usd)::numeric AS total_cost,
                     COUNT(*) FILTER (WHERE e.error IS NULL)::int AS usable,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY e.cost_usd) AS median_cost,
@@ -974,27 +994,27 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
         let rows;
         if (wanted === 'elo') {
-            rows = eloRows.map((r) => ({ ...r, median_cost_usd: cost.get(r.subject)?.median_cost == null ? null : num(cost.get(r.subject)?.median_cost), median_ms: cost.get(r.subject)?.median_ms == null ? null : num(cost.get(r.subject)?.median_ms) }));
+            rows = eloRows.map((r) => ({ ...r, median_cost_usd: costParts(cost.get(r.subject)).median_cost_usd, median_ms: cost.get(r.subject)?.median_ms == null ? null : num(cost.get(r.subject)?.median_ms) }));
         } else if (wanted === 'pareto') {
             const subjects = await subjectsFor(kindId);
             rows = subjects.map((subject) => {
                 const e = eloRows.find((x) => x.subject === subject) || {};
                 const p = pass.get(subject);
                 const quality = p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : (num(e.win_rate) || 0);
-                const medianCost = cost.get(subject)?.median_cost == null ? null : num(cost.get(subject)?.median_cost);
+                const medianCost = costParts(cost.get(subject)).median_cost_usd;
                 return { subject, quality, win_rate: num(e.win_rate) || 0, pass_rate: p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : 0, cost: medianCost, median_cost_usd: medianCost, median_ms: cost.get(subject)?.median_ms == null ? null : num(cost.get(subject)?.median_ms), provisional: num(e.games) < 10 };
             });
             rows = ratingLib.pareto(rows, { x: 'quality', y: 'cost' });
         } else if (wanted === 'cost') {
             rows = [...cost.values()].filter((r) => !optedOut.has(r.model)).map((r) => {
                 const solved = num(pass.get(r.model)?.passed) || num(r.usable) || 0;
-                const totalCost = r.total_cost == null ? null : num(r.total_cost);
+                const c = costParts(r);
                 return {
                     subject: r.model, entries: num(r.entries), usable: num(r.usable),
-                    total_cost_usd: totalCost == null ? null : Math.round(totalCost * 1e6) / 1e6,
+                    total_cost_usd: c.total_cost_usd, cost_known_entries: c.cost_known_entries, total_cost_partial: c.total_cost_partial,
                     solved,
-                    cost_per_solved: solved && totalCost != null ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                    median_cost_usd: r.median_cost == null ? null : num(r.median_cost),
+                    cost_per_solved: solved && c.complete ? Math.round((c.total / solved) * 1e6) / 1e6 : null,
+                    median_cost_usd: c.median_cost_usd,
                     median_ms: r.median_ms == null ? null : num(r.median_ms),
                 };
             });
@@ -1035,7 +1055,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             const trials = num(p && p.trials);
             const passed = num(p && p.passed);
             const quality = trials ? passed / trials : (num(e.win_rate) || 0);
-            const totalCost = c.total_cost == null ? null : num(c.total_cost);
+            const parts = costParts(c);
             const solved = passed || num(c.usable);
             rows.push({
                 subject: model,
@@ -1046,8 +1066,11 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 runs: num(c.usable),
                 entries: num(c.entries),
                 solved,
-                cost_per_solved: solved && totalCost != null ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                median_cost_usd: c.median_cost == null ? null : num(c.median_cost),
+                // A model with any unpriced answer has no cost per solved: the pick never reads a partial sum as cheap or free.
+                cost_per_solved: solved && parts.complete ? Math.round((parts.total / solved) * 1e6) / 1e6 : null,
+                cost_known_entries: parts.cost_known_entries,
+                total_cost_partial: parts.total_cost_partial,
+                median_cost_usd: parts.median_cost_usd,
                 median_ms: c.median_ms == null ? null : num(c.median_ms),
             });
         }
@@ -1085,9 +1108,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             `SELECT e.*, r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 ORDER BY e.created_at DESC LIMIT 100`,
             [name],
         )).map((e) => ({ ...wireEntry(e), kind_id: e.kind_id }));
-        const rawCost = await db.value('SELECT SUM(cost_usd)::numeric AS n FROM bench_entries WHERE model = $1', [name]);
-        const cost = rawCost == null ? null : num(rawCost);
-        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: cost == null ? null : Math.round(cost * 1e6) / 1e6 };
+        const [costRow] = await db.many('SELECT COUNT(*)::int AS entries, COUNT(cost_usd)::int AS cost_n, SUM(cost_usd)::numeric AS total_cost FROM bench_entries WHERE model = $1', [name]);
+        const cost = costParts(costRow);
+        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: cost.total_cost_usd, cost_known_entries: cost.cost_known_entries, total_cost_partial: cost.total_cost_partial };
     }
 
     // ── Dataset (open, no voter ids) ─────────────────────────

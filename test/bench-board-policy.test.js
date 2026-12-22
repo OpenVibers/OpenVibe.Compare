@@ -117,3 +117,17 @@ test('a wholly unmeasured Total cost column is not drawn; one value earns it bac
     assert.ok(page(0.01).includes('Total cost'), 'a measured total earns the column back');
     assert.ok(page(0).includes('Total cost'), 'a measured $0 is a value');
 });
+
+test('Cost/Pick/Showcase::known-unknown-zero: a partly priced Total cost is drawn as a marked partial subtotal (review #258 round 4)', () => {
+    const page = (row) => String(views.boardPage({
+        kindId: 'chat.arena', kind: { id: 'chat.arena', name: 'Arena', judge: 'human_pairwise', room: 'exchange' }, tab: 'cost',
+        board: { data: { board: { rows: [eloRow('alpha-1', 1100)] } } },
+        cost: { data: { board: { rows: [{ subject: 'alpha-1', solved: 2, entries: 2, cost_per_solved: null, median_ms: null, ...row }] } } },
+    }));
+    const priced = page({ total_cost_usd: 0.02, total_cost_partial: true, cost_known_entries: 1 });
+    assert.match(priced, /\$0\.02 <span class="ai-fine">partial: 1 of 2 priced<\/span>/, '[$0.02, unknown] is a marked partial subtotal');
+    const zero = page({ total_cost_usd: 0, total_cost_partial: true, cost_known_entries: 1 });
+    assert.match(zero, /\$0 <span class="ai-fine">partial: 1 of 2 priced<\/span>/, '[$0, unknown] is not shown as free');
+    const whole = page({ total_cost_usd: 0.04, total_cost_partial: false, cost_known_entries: 2 });
+    assert.ok(whole.includes('$0.04') && !whole.includes('partial:'), 'a fully priced total carries no mark');
+});

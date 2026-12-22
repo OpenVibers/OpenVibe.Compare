@@ -110,7 +110,7 @@ async function loadStats(ctx) {
     }
     const costs = await db.many(
         "SELECT r.kind_id AS kind_id, e.model AS model, COUNT(*)::int AS entries,"
-        + " SUM(e.cost_usd)::numeric AS total_cost,"
+        + " COUNT(e.cost_usd)::int AS cost_n, SUM(e.cost_usd)::numeric AS total_cost,"
         + " percentile_cont(0.5) WITHIN GROUP (ORDER BY e.cost_usd) AS median_cost,"
         + " percentile_cont(0.5) WITHIN GROUP (ORDER BY e.ms) AS median_ms,"
         + " percentile_cont(0.95) WITHIN GROUP (ORDER BY e.ms) AS p95_ms,"
@@ -127,7 +127,11 @@ async function loadStats(ctx) {
         if (!SHOWCASE_KIND_IDS.includes(r.kind_id)) continue;
         const c = byKey.get(r.kind_id + '|' + r.subject) || {};
         const entries = num(c.entries);
-        const totalCost = c.total_cost == null ? null : num(c.total_cost);
+        // An unpriced answer leaves the total a marked partial subtotal and every per-entry figure unknown (review #258
+        // round 4): [$0.02, unknown] is not a complete $0.02, [$0, unknown] not free.
+        const known = Math.min(entries, num(c.cost_n));
+        const totalCost = known && c.total_cost != null ? num(c.total_cost) : null;
+        const costComplete = entries > 0 && known === entries && totalCost != null;
         const row = {
             kind_id: r.kind_id, model: r.subject, elo: num(r.elo, 1000),
             elo_ci_lower: r.ci_lower == null ? null : num(r.ci_lower),
@@ -135,8 +139,9 @@ async function loadStats(ctx) {
             games: num(r.games), wins: num(r.wins), losses: num(r.losses), ties: num(r.ties),
             win_rate: num(r.win_rate), provisional: num(r.games) < 10, entries,
             total_cost_usd: totalCost == null ? null : Math.round(totalCost * 1e6) / 1e6,
-            cost_per_entry_usd: entries && totalCost != null ? Math.round((totalCost / entries) * 1e6) / 1e6 : null,
-            median_cost_usd: c.median_cost == null ? null : num(c.median_cost),
+            cost_known_entries: known, total_cost_partial: known > 0 && known < entries,
+            cost_per_entry_usd: costComplete ? Math.round((totalCost / entries) * 1e6) / 1e6 : null,
+            median_cost_usd: costComplete && c.median_cost != null ? num(c.median_cost) : null,
             median_ms: c.median_ms == null ? null : num(c.median_ms),
             p95_ms: c.p95_ms == null ? null : num(c.p95_ms),
             tokens_per_entry: entries && c.tokens != null ? Math.round(num(c.tokens) / entries) : null,

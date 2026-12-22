@@ -636,6 +636,9 @@ const dayTime = (s) => { const t = Date.parse(String(s || '')); return Number.is
 const usd = (x) => { const n = value(x); if (n == null) return '—'; if (!n) return '$0'; const a = Math.abs(n); if (a >= 1000) return `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`; if (a >= 1) return `$${n.toFixed(2)}`; return `$${Number(n.toPrecision(2))}`; };
 const scoreText = (x) => value(x) == null ? '—' : `${Math.round(Number(x) * 10) / 10}`;
 const scoreCell = (x) => value(x) == null ? '—' : `<span title="${esc(String(x))} / score from Bench">${esc(scoreText(x))}</span>`;
+// A total with unpriced answers is the priced part only and says so (review #258 round 4): never a complete or free total.
+const partialTotal = (r) => (value(r.total_cost_usd) != null && r.total_cost_partial === true
+    ? `${esc(usd(r.total_cost_usd))} <span class="ai-fine">partial: ${esc(Number(r.cost_known_entries) || 0)} of ${esc(Number(r.entries) || 0)} priced</span>` : usd(r.total_cost_usd));
 const moneyCell = (x) => value(x) == null ? '—' : `<span title="${esc(String(x))} USD from Bench">${esc(usd(x))}</span>`;
 function msText(x) {
     const n = value(x);
@@ -749,7 +752,7 @@ function boardPage(data = {}) {
             { key: 'm', label: 'Model', primary: true, html: true }, { key: 'solved', label: 'Solved', num: true, fmt: 'int' },
             { key: 'entries', label: 'Entries', num: true, fmt: 'int' }, ...(crows.some((r) => value(r.total_cost_usd) != null) ? [{ key: 'total', label: 'Total cost', num: true, html: true }] : []),
             ...(crows.some((r) => r.cost_per_solved != null) ? [{ key: 'per', label: 'Cost per solved', num: true, html: true }] : []), ...(crows.some((r) => r.median_ms != null) ? [{ key: 'speed', label: 'Speed/run', num: true, html: true }] : []),
-        ], rows: crows.map((r) => ({ m: modelLink(r.subject), solved: r.solved, entries: r.entries, total: usd(r.total_cost_usd), per: usd(r.cost_per_solved), speed: benchSpeedCell(r.median_ms) })) });
+        ], rows: crows.map((r) => ({ m: modelLink(r.subject), solved: r.solved, entries: r.entries, total: partialTotal(r), per: usd(r.cost_per_solved), speed: benchSpeedCell(r.median_ms) })) });
     } else {
         // Bench's ratings rows carry no price or time: the measured medians come from the cost board, by model, and
         // a row's own value wins when it has one (review #258 (4)). Unmeasured stays null, never $0 or 0 ms.
