@@ -10,7 +10,13 @@
  * everything under test/ (so the agent cannot grade itself), applies the pull request's test patch and runs the
  * check. It prints one JSON line on stdout:
  *
- *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
+ *   { passed, failed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model,
+ *     resolved_model, effort, workspace }
+ *
+ * `resolved_model` is the exact model the Codes harness says answered (its result event's `resolved_model`, else
+ * its init event's), and null when the harness did not say: a requested alias is never reported as what ran.
+ * When the agent timed out, could not start or ended without a result, `failed` is true and cost, time, tokens
+ * and turns are null (unknown), never 0, so a failed attempt cannot read as a free, instant one.
  *
  * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
  * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`) for the local model;
@@ -210,8 +216,18 @@ function completionCosts(fetch) {
     };
 }
 
-/** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */
-async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
+const resolvedOf = (event) => (event && event.resolved_model ? String(event.resolved_model).slice(0, 300) : null);
+
+/** An agent that timed out, could not start or left no result: what it spent and how long it took are unknown. */
+function failedAgent(text) {
+    return { failed: true, cost_usd: null, cost_usd_atoms: null, tokens: null, turns: null, ok: false, text: String(text || ''), resolved_model: null };
+}
+
+/**
+ * Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns, the final text and the model the
+ * harness resolved. `deadlineMs` replaces the wall clock (tests only).
+ */
+async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs: deadlineOverride = null } = {}) {
     const codesDir = process.env.OPENVIBE_CODES_DIR || path.join(os.homedir(), 'openvibe', 'work', 'OpenVibe.Codes');
     let createHarness;
     try { ({ createHarness } = require(path.join(codesDir, 'harness'))); }
@@ -235,26 +251,32 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
         stallMs: 4 * 60 * 1000,
     });
     // A hard wall clock: the harness's quiet timer cancels a model call but a command's grandchild can hold its
-    // pipe open forever, so one trial is never allowed to outlive its budget. The agent's own spend still counts.
-    const deadlineMs = Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
+    // pipe open forever, so one trial is never allowed to outlive its budget. Its spend by then is not known here,
+    // so the trial reports failed with null cost and time.
+    const deadlineMs = deadlineOverride || Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
     const consumer = (async () => {
         let result = null;
+        let init = null;
         for await (const event of run) {
             if (event.type === 'result') result = event;
+            if (event.type === 'system' && event.subtype === 'init') init = event;
             if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
         }
-        const usage = (result && result.usage) || {};
+        if (!result) return failedAgent('the agent ended without a result');
+        const usage = result.usage || {};
         const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
         const amount = costs.atoms(result?.num_turns);
         const cost = usdOf(amount);
         return {
-            model_evidence: costs.attribution(result?.num_turns, modelName, !!result && !result.is_error),
+            failed: false,
+            resolved_model: resolvedOf(result) || resolvedOf(init),
+            model_evidence: costs.attribution(result.num_turns, modelName, !result.is_error),
             cost_usd: cost,
             cost_usd_atoms: cost == null ? null : String(amount),
             tokens,
-            turns: result ? Number(result.num_turns) || 0 : 0,
-            ok: Boolean(result && !result.is_error),
-            text: result ? String(result.result || '') : '',
+            turns: Number(result.num_turns) || 0,
+            ok: !result.is_error,
+            text: String(result.result || ''),
         };
     })();
     let timer;
@@ -263,7 +285,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return { cost_usd: null, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
+        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`);
     }
     return agentResult;
 }
@@ -288,24 +310,36 @@ async function main(raw) {
     const { workspace } = await prepare(input);
     let agent;
     try { agent = await runAgent(input, workspace); }
-    catch (err) { agent = { cost_usd: null, tokens: 0, turns: 0, ok: false, text: err.message }; }
+    catch (err) { agent = failedAgent(err.message); }
     // A test command (a URL check and a rubric are graded by a person, not this executor) still needs a workspace.
     const graded = input.ticket.check.kind === 'command' ? await grade(input, workspace) : { passed: false, check_output: `a ${input.ticket.check.kind} check is not graded by the local executor` };
+    return report(input, agent, graded, { ms: Date.now() - started, workspace });
+}
+
+/** The one line a trial prints. A failed agent's cost and time are null: the check still ran, the spend is unknown. */
+function report(input, agent, graded, { ms, workspace }) {
     return {
         passed: graded.passed,
+        failed: agent.failed === true,
         cost_usd: agent.cost_usd,
         cost_usd_atoms: agent.cost_usd_atoms ?? null,
         model_evidence: agent.model_evidence || { status: 'unknown', actual_models: [] },
-        ms: Date.now() - started,
+        ms: agent.failed === true ? null : ms,
         tokens: agent.tokens,
         turns: agent.turns,
         agent_ok: agent.ok,
         agent_text: agent.text.slice(0, 2000),
         check_output: String(graded.check_output || '').slice(-MAX_OUTPUT),
         model: input.model,
+        resolved_model: agent.resolved_model || null,
         effort: input.effort,
         workspace,
     };
+}
+
+/** The line printed when the trial could not run at all (bad input, no checkout): unknown, not free. */
+function failure(err) {
+    return { passed: false, failed: true, cost_usd: null, ms: null, tokens: null, resolved_model: null, check_output: String(err && err.message || err).slice(0, 2000) };
 }
 
 if (require.main === module) {
@@ -318,10 +352,10 @@ if (require.main === module) {
             // A timed-out agent may leave a child holding a pipe: the result is out, so the process may stop.
             setTimeout(() => process.exit(0), 250).unref();
         }, (err) => {
-            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
+            process.stdout.write(JSON.stringify(failure(err)) + '\n');
             setTimeout(() => process.exit(1), 250).unref();
         });
     });
 }
 
-module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, failedAgent, report, failure };
