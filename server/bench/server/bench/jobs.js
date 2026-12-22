@@ -94,17 +94,35 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
         const ev = await bench.getEval(run.eval_id, { owner: null });
         if (!ev) throw new Error(`eval run ${run.id} has no eval`);
         const results = [];
+        // The spending cap (plan item 280). A task's cost is known only once it answers, so before each task the run
+        // holds back the costliest task it has run so far: it starts a task only while what it spent plus that stays
+        // within the cap. A task whose cost is not known (no cost reported, or a failed call) ends a capped run, since
+        // it could have spent anything. Every task not run is written down with why.
+        const cap = run.max_usd == null ? null : Number(run.max_usd);
+        let spent = 0;
+        let costliest = 0;
+        let known = true;
+        let stopped = null;
         for (const task of (ev.test_suite || [])) {
             const offer = (run.offers && run.offers[0]) || { provider: 'ai', model: null };
+            const text = String(task.prompt || task).slice(0, 500);
+            if (cap != null && !stopped && spent + costliest > cap) stopped = 'spending_cap';
+            if (stopped) { results.push({ task: text, offer, skipped: stopped }); continue; }
             try {
                 const out = await ai.generate({ prompt: String(task.prompt || task), kind: (await bench.getKind(ev.kind_id)).entry, slot: offer, roundId: run.id, index: results.length });
-                results.push({ task: String(task.prompt || task).slice(0, 500), offer, provider: out.provider, model: out.model, payload: out.payload, cost_usd: out.cost_usd, ms: out.ms });
+                const cost = out.cost_known === false ? null : Number(out.cost_usd);
+                if (cost != null && Number.isFinite(cost) && cost >= 0) { spent += cost; costliest = Math.max(costliest, cost); } else { known = false; if (cap != null) stopped = 'cost_unknown'; }
+                results.push({ task: text, offer, provider: out.provider, model: out.model, payload: out.payload, cost_usd: cost, ms: out.ms });
             } catch (err) {
-                results.push({ task: String(task.prompt || task).slice(0, 500), offer, error: String((err && (err.detail || err.message)) || err).slice(0, ERROR_MAX) });
+                known = false;
+                if (cap != null) stopped = 'cost_unknown';
+                results.push({ task: text, offer, error: String((err && (err.detail || err.message)) || err).slice(0, ERROR_MAX) });
             }
         }
-        await s.db.exec("UPDATE bench_eval_runs SET status = 'ready', results = $1::jsonb, finished_at = $2::timestamptz WHERE id = $3",
-            [JSON.stringify(results), s.iso(), run.id]);
+        // A spend with an unknown part is not written as a smaller known number: it stays NULL.
+        const spentUsd = known ? Math.round(spent * 1e6) / 1e6 : null;
+        await s.db.exec("UPDATE bench_eval_runs SET status = 'ready', results = $1::jsonb, finished_at = $2::timestamptz, spent_usd = $4 WHERE id = $3",
+            [JSON.stringify(results), s.iso(), run.id, spentUsd]);
         return results.length;
     }
 

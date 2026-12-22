@@ -402,7 +402,7 @@ function createApi(ctx) {
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const owner = subjectOf(req) || req.principal.requester;
         try {
-            const run = await bench.runEval({ evalId: String(req.params.id || ''), offers: b.offers, owner });
+            const run = await bench.runEval({ evalId: String(req.params.id || ''), offers: b.offers, owner, maxUsd: b.max_usd == null ? null : b.max_usd });
             res.set('Cache-Control', 'private, no-store');
             return res.status(202).json({ run });
         } catch (err) { return failed(res, err); }

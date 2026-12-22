@@ -295,3 +295,17 @@ field (null when unmeasured). The dry run and the cap are the owner's switch: fi
 Bench also serves kinds, tasks, rounds, entries, judgements, the boards, the models, the open dataset and the private
 evals. Those are the round-based engine; the registry above is the versioned, forkable set the platform grows on.
 See `/docs` on the site for the live list.
+
+### A private eval's spending cap
+
+`POST /api/v1/evals/:id/run` takes an optional `max_usd` (above 0, at most 1000): the most the run may spend. A task's
+cost is known only once it answers, so before each task the run holds back the costliest task it has run so far and
+starts the task only while what it spent plus that stays within the cap; the first task is the only one that can carry
+a run past it. A task whose cost the AI did not report, or that failed, ends a capped run. Every task not run is listed
+with `skipped: "spending_cap"` or `"cost_unknown"`, and the run's `spent_usd` is what it spent (`null` while it waits
+or when a cost is not known, never a guessed 0).
+
+`BENCH_EVAL_FREE_USD_PER_DAY` is a person's free private evals per UTC day, in dollars; `0`, the default, is off. Set,
+every run is capped at what is left of it (a waiting run holds its whole cap, a run with an unknown spend counts its
+cap) and a run is refused with `429 bench.eval_spend_limit` once it is gone. Nothing is charged past it: paid private
+evals wait for the owner's prices. Public voting is untouched and stays free.

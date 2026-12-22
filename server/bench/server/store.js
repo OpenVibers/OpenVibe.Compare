@@ -172,7 +172,8 @@ function wireEvalRun(row) {
     let results = row.results;
     if (typeof offers === 'string') { try { offers = JSON.parse(offers); } catch { offers = []; } }
     if (typeof results === 'string') { try { results = JSON.parse(results); } catch { results = null; } }
-    return { id: row.id, eval_id: row.eval_id, offers: Array.isArray(offers) ? offers : [], status: row.status, results, created_at: iso(row.created_at), finished_at: iso(row.finished_at) };
+    const usd = (v) => (v == null ? null : num(v, null));
+    return { id: row.id, eval_id: row.eval_id, offers: Array.isArray(offers) ? offers : [], status: row.status, max_usd: usd(row.max_usd), spent_usd: usd(row.spent_usd), results, created_at: iso(row.created_at), finished_at: iso(row.finished_at) };
 }
 
 function shuffle(list, random = Math.random) {
@@ -1166,20 +1167,59 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         ));
     }
 
-    async function runEval({ evalId, offers, owner }) {
+    /**
+     * What the owner's private eval runs hold of today's free allowance: a finished run counts what it spent, a queued
+     * or running run its whole cap, and a finished run whose spend is not known counts its cap.
+     */
+    async function evalDailySpend(owner) {
+        return num(await db.value(
+            `SELECT COALESCE(SUM(CASE WHEN r.status IN ('queued', 'running') THEN COALESCE(r.max_usd, 0)
+                                      ELSE COALESCE(r.spent_usd, r.max_usd, 0) END), 0)::float8 AS n
+             FROM bench_eval_runs r JOIN bench_evals e ON e.id = r.eval_id
+             WHERE e.owner = $1 AND r.created_at >= $2::timestamptz`,
+            [owner, dayStart()],
+        ));
+    }
+
+    const CAP_INVALID = 'max_usd must be a number above 0 and at most 1000.';
+    const usdText = (v) => `$${v.toFixed(2)}`;
+
+    /**
+     * Queue a run of a private eval. `maxUsd` is the caller's own spending cap for the run. With the owner's free daily
+     * allowance set (BENCH_EVAL_FREE_USD_PER_DAY, off by default), every run is capped at what is left of it, and a run
+     * is refused once it is gone: Bench charges nobody, so a private eval past the allowance does not run at all.
+     */
+    async function runEval({ evalId, offers, owner, maxUsd = null }) {
+        let asked = null;
+        if (maxUsd != null) {
+            asked = typeof maxUsd === 'number' || (typeof maxUsd === 'string' && maxUsd.trim()) ? Math.round(Number(maxUsd) * 1e6) / 1e6 : NaN;
+            if (!Number.isFinite(asked) || asked <= 0 || asked > 1000) throw new BenchError(422, 'bench.eval_cap_invalid', CAP_INVALID);
+        }
         const ev = await getEval(evalId, { owner });
         if (!ev) throw new BenchError(404, 'bench.eval_not_found', 'No such eval (or it is not yours).');
-        const used = await evalDailyCount(owner);
-        const cap = config ? config.bench.evalsPerDay : 20;
-        if (used >= cap) throw new BenchError(429, 'bench.eval_limit', `You can run ${cap} private evals a day.`);
         const off = Array.isArray(offers) ? offers.map((o) => ({ provider: String(o.provider || ''), model: o.model == null ? null : String(o.model) })) : [];
-        const id = s.newId('ber');
-        const row = await db.maybe(
-            `INSERT INTO bench_eval_runs (id, eval_id, offers, status, created_at)
-             VALUES ($1, $2, $3::jsonb, 'queued', $4::timestamptz) RETURNING *`,
-            [id, ev.id, JSON.stringify(off), s.iso()],
-        );
-        return wireEvalRun(row);
+        const free = config ? num(config.bench.evalFreeUsdPerDay, 0) : 0;
+        // The counts and the insert hold the owner's evals locked, so two runs started at once cannot both take the
+        // last of the day's runs or allowance.
+        return s.tx(async () => {
+            await db.many('SELECT id FROM bench_evals WHERE owner = $1 ORDER BY id FOR UPDATE', [owner]);
+            const used = await evalDailyCount(owner);
+            const cap = config ? config.bench.evalsPerDay : 20;
+            if (used >= cap) throw new BenchError(429, 'bench.eval_limit', `You can run ${cap} private evals a day.`);
+            let runCap = asked;
+            if (free > 0) {
+                const left = Math.floor((free - await evalDailySpend(owner)) * 1e6) / 1e6;
+                if (left <= 0) throw new BenchError(429, 'bench.eval_spend_limit', `Today's free private evals are used up (${usdText(free)} a day). Try again tomorrow.`);
+                runCap = asked == null ? left : Math.min(asked, left);
+            }
+            const id = s.newId('ber');
+            const row = await db.maybe(
+                `INSERT INTO bench_eval_runs (id, eval_id, offers, status, max_usd, created_at)
+                 VALUES ($1, $2, $3::jsonb, 'queued', $4, $5::timestamptz) RETURNING *`,
+                [id, ev.id, JSON.stringify(off), runCap, s.iso()],
+            );
+            return wireEvalRun(row);
+        });
     }
 
     async function evalResults(evalId, { owner = null } = {}) {
@@ -1245,7 +1285,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         createRound, createArenaRound, getRound, addEntry, maybeReady, finishRound, clipPolicies,
         nextJudgement, castJudgement, pairwiseGames, recordMatch, matchesFor,
         board, ratings, valueRows, modelSummary, dataset, datasetJsonl,
-        createEval, getEval, runEval, evalResults, evalDailyCount,
+        createEval, getEval, runEval, evalResults, evalDailyCount, evalDailySpend,
         KINDS, JUDGES, WINNERS, BASE_ELO, CATEGORY_DEFAULT, shuffle,
     };
 }

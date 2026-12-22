@@ -91,6 +91,10 @@ function load(env = process.env) {
             pollMs: Math.max(250, int(env.BENCH_POLL_MS, 20_000)),
             maxPrompt: Math.max(20, int(env.BENCH_MAX_PROMPT, 4000)),
             evalsPerDay: Math.max(1, int(env.BENCH_EVALS_PER_DAY, 20)),
+            // A person's free private evals per UTC day, in US dollars (plan item 280). 0, the default, is off: no
+            // allowance is applied and a run is capped only when its caller asks. Set, every run is capped at what is
+            // left of it and refused once it is gone; nothing is charged past it (the owner sets prices first).
+            evalFreeUsdPerDay: Math.max(0, float(env.BENCH_EVAL_FREE_USD_PER_DAY, 0)),
             // The Arena's own cap: its rounds skip a person's daily quota (the Exchange already paces its
             // people), so the day's total is the guard.
             arenaRoundsDaily: Math.max(1, int(env.BENCH_ARENA_ROUNDS_DAILY, 2000)),

@@ -69,6 +69,7 @@ function toolsInput() {
                 kind: { type: 'string' },
                 test_suite: { type: 'array', items: { type: 'object' } },
                 offers: { type: 'array', items: { type: 'object' } },
+                max_usd: { type: 'number', exclusiveMinimum: 0, maximum: 1000, description: 'The most the run may spend, in US dollars.' },
             },
         },
     };
@@ -158,7 +159,7 @@ async function callTool(id, params, req, ctx) {
             const owner = subjectOf(req);
             const ev = await bench.createEval({ owner, kindId: args.kind, name: `MCP eval ${args.kind}`, testSuite: args.test_suite });
             if (!ev.ok) return { response: result(id, { content: [{ type: 'text', text: ev.message }], isError: true }) };
-            const run = await bench.runEval({ evalId: ev.eval.id, offers: args.offers, owner });
+            const run = await bench.runEval({ evalId: ev.eval.id, offers: args.offers, owner, maxUsd: args.max_usd == null ? null : args.max_usd });
             return { response: result(id, { content: [{ type: 'text', text: `Eval ${ev.eval.id}, run ${run.id} (${run.status}).` }], structuredContent: { eval: ev.eval, run }, isError: false }) };
         }
         default:

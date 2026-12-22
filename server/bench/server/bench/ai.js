@@ -253,6 +253,8 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         return {
             payload,
             html,
+            // Whether the AI reported a cost at all: cost_usd falls back to 0 for the boards, a spending cap must not.
+            cost_known: [usage.cost_usd, usage.cost, run.cost_usd, run.cost].some((v) => v != null && v !== '' && Number.isFinite(Number(v))),
             cost_usd: Number(usage.cost_usd != null ? usage.cost_usd
                 : usage.cost != null ? usage.cost
                     : run.cost_usd != null ? run.cost_usd
