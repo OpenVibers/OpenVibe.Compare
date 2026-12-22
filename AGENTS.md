@@ -125,6 +125,10 @@ file and `test/compute.test.js` plus the repository checks the harness adds.
   model, not one provider's serving; under 20 calls or a failed feed is a dash, never zero.
 - Coding agents: only `provenance === 'verified'` runs; benchmark version and model form separate
   criteria; newest verified run per harness/cohort.
+- Model receipts (Bench rounds): each generated entry's `route` keeps `requested` (the slot asked for), `ran` (what
+  OpenVibe.AI reported) and `receipt` (`matched`, `substituted`, `unpinned`, `unreported`, `no_answer`;
+  [server/bench/server/bench/receipts.js](server/bench/server/bench/receipts.js)). A revealed round's `panel` claims
+  several models only when OpenVibe.AI reported two different ones; the battle reveal says so when it did not.
 - Plans: packages and memberships have separate units and are never ranked together.
 - Ranking: min–max within the comparison then a weighted mean on 0–100; equal values get 50;
   criteria with no measurements are excluded; all-zero weights leave everything unranked.

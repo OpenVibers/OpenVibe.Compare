@@ -1,5 +1,6 @@
 'use strict';
 const { PRIVATE_KIND_IDS } = require('../kinds');
+const { failedReceipt } = require('./receipts');
 
 /**
  * Bench's generation workers. A round (or private eval run) is created as `queued`; this loop claims it, asks
@@ -47,7 +48,7 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                 const out = await ai.generate({ prompt: task.prompt, kind: kind.entry, slot, roundId: round.id, index: i });
                 const entry = await bench.addEntry({
                     roundId: round.id, provider: out.provider, model: out.model,
-                    route: { provider: out.provider, model: out.model },
+                    route: { provider: out.provider, model: out.model, requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported' },
                     payload: out.payload, costUsd: out.cost_usd, ms: out.ms, tokens: out.tokens,
                     uiCheck: out.ui_check, runId: out.run_id,
                 });
@@ -59,7 +60,7 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                     roundId: round.id,
                     provider: String((slot && slot.provider) || 'ai').slice(0,80),
                     model: String((slot && slot.model) || 'unknown').slice(0,120),
-                    route: { provider: slot && slot.provider, model: slot && slot.model },
+                    route: { provider: slot && slot.provider, model: slot && slot.model, ...failedReceipt(slot) },
                     payload: {}, error: detail,
                 });
             }
@@ -98,7 +99,7 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
             const offer = (run.offers && run.offers[0]) || { provider: 'ai', model: null };
             try {
                 const out = await ai.generate({ prompt: String(task.prompt || task), kind: (await bench.getKind(ev.kind_id)).entry, slot: offer, roundId: run.id, index: results.length });
-                results.push({ task: String(task.prompt || task).slice(0, 500), offer, provider: out.provider, model: out.model, payload: out.payload, cost_usd: out.cost_usd, ms: out.ms });
+                results.push({ task: String(task.prompt || task).slice(0, 500), offer, provider: out.provider, model: out.model, receipt: out.receipt || 'unreported', payload: out.payload, cost_usd: out.cost_usd, ms: out.ms });
             } catch (err) {
                 results.push({ task: String(task.prompt || task).slice(0, 500), offer, error: String((err && (err.detail || err.message)) || err).slice(0, ERROR_MAX) });
             }

@@ -15,6 +15,7 @@ const ratingLib = require('./rating');
 const styleLib = require('./rating/style');
 const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
+const { panelOf } = require('./bench/receipts');
 const { createWillingReader } = require('./bench/willing');
 
 const BASE_ELO = ratingLib.BASE_ELO;
@@ -407,6 +408,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             .map((e) => (isPrivateKind(r.kind_id) ? { ...e, payload: clipLib.forViewer(e.payload, { now: s.now(), playback: false }) } : e));
         const out = { ...wireRound(r), entries, votes };
         if (!revealed) out.blind = true;
+        // Once the names are open, what the answers prove: several models only when OpenVibe.AI reported them.
+        else if (!isPrivateKind(r.kind_id)) out.panel = panelOf(entries);
         return out;
     }
 

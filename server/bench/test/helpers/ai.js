@@ -64,10 +64,12 @@ function listen(handler) {
     });
 }
 
-async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, tokensIn = 120, tokensOut = 480, textFor = null, market = { offers: [] }, marketStatus = 200, willingness = DEFAULT_WILLINGNESS, abliterationTax = DEFAULT_TAX, willingnessStatus = 200, abliterationTaxStatus = 200 } = {}) {
-    const st = { models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
+async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, tokensIn = 120, tokensOut = 480, textFor = null, market = { offers: [] }, marketStatus = 200, willingness = DEFAULT_WILLINGNESS, abliterationTax = DEFAULT_TAX, willingnessStatus = 200, abliterationTaxStatus = 200, substitute = null, noProvenance = false } = {}) {
+    const st = { substitute, noProvenance, models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
 
     function modelFor(body) {
+        // Like production AI without its catalogue: the named model is ignored and another one answers.
+        if (st.substitute) return st.substitute;
         const asked = body && body.route;
         if (asked && typeof asked === 'object') {
             const hit = st.models.find((x) => x.provider === asked.provider && (asked.model == null || x.model === asked.model));
@@ -124,7 +126,7 @@ async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, to
             const text = make ? make(body, pick, st) : `<!doctype html><html><body><h1>Generated output</h1><p>${String(body.prompt || '').split('\n')[0].slice(0, 200)}</p></body></html>`;
             const run = {
                 id, status: 'succeeded', workflow: { key: 'ai.generate', version: 1 },
-                provenance: { provider: pick.provider, model: pick.model, run_id: id },
+                provenance: st.noProvenance ? {} : { provider: pick.provider, model: pick.model, run_id: id },
                 output: { text },
                 usage: { tokens_in: st.tokensIn, tokens_out: st.tokensOut, cost_usd: st.costUsd, attempts: 1 },
                 started_at: new Date(Date.now() - st.ms).toISOString(), finished_at: new Date().toISOString(), created_at: new Date().toISOString(),
