@@ -10,7 +10,7 @@ const { spawn } = require('child_process');
 const { test: check } = require('node:test');
 const tickets = require('../server/bench/tickets');
 const executor = require('../scripts/ticket-executor');
-const { executeWith, modelList, parseArgs } = require('../scripts/ticket-suite');
+const { executeWith, gateThresholds, modelList, parseArgs } = require('../scripts/ticket-suite');
 const { runSuite } = require('../server/bench/ticket-runner');
 
 function kitchen() {
@@ -319,6 +319,52 @@ check('model inputs, verified model attribution, and exact decimal equality are 
         assert.strictEqual(out.runs[0].tasks[0].score, 0);
         assert.strictEqual(tickets.evaluateGate(out.table, { min_pass_at_1: 0 }).ok, false);
     }
+});
+
+check('CLI decimal cap is exact below, equal and above the measured cost per solved', async () => {
+    const limit = (text) => gateThresholds(parseArgs(['--gate-max-cost', text]));
+    const local = { status: 'verified', actual_models: ['local'] };
+    const score = (value, suite = kitchen()) => runSuite({ suite, run: true, execute: (args) => ({
+        passed: true, model_evidence: local, ...value(args),
+    }) });
+    const one = await score(({ trial }) => ({ cost_usd: trial === 1 ? 1 : 0 }));
+    const roundedDown = '0.99999999999999999999';
+    const below = tickets.evaluateGate(one.table, limit(roundedDown));
+    assert.equal(below.ok, false, 'a decimal cap slightly below $1 must fail even when its Number is 1');
+    assert.match(below.verdicts[0].reasons[0], /above \$0\.99999999999999999999/);
+    assert.equal(below.thresholds.max_cost_per_solved, 1, 'the numeric report field stays compatible');
+    assert.equal(below.thresholds.max_cost_per_solved_exact, roundedDown);
+    assert.equal(tickets.evaluateGate(one.table, JSON.parse(JSON.stringify(below.thresholds))).ok, false, 'the saved threshold still gates exactly');
+    assert.equal(tickets.evaluateGate(one.table, { max_cost_per_solved: 1 }).ok, true, 'the existing numeric API still works');
+
+    const exact = '1.00000000000000000001';
+    const precise = await score(({ trial }) => ({ cost_usd: trial === 1 ? 1 : 0,
+        cost_usd_atoms: trial === 1 ? String(tickets.decimalUsdAtoms(exact)) : '0' }));
+    const persisted = JSON.parse(JSON.stringify(precise.table));
+    for (const table of [precise.table, persisted]) {
+        assert.deepEqual(['1', exact, '1.00000000000000000002'].map((cap) => tickets.evaluateGate(table, limit(cap)).ok),
+            [false, true, true], 'a measured fractional atom difference survives local and JSON-table comparisons');
+    }
+
+    const three = kitchen();
+    three.tickets = ['alpha', 'beta', 'gamma'].map((id) => ({ ...three.tickets[0], id }));
+    const oneOverThree = await score(({ trial, ticket }) => ({ cost_usd: trial === 1 && ticket.id === 'alpha' ? 1 : 0 }), three);
+    assert.equal(oneOverThree.table[0].solved, 3);
+    assert.deepEqual(['0.3333333333333333333333', '0.3333333333333333333334'].map((cap) => tickets.evaluateGate(oneOverThree.table, limit(cap)).ok),
+        [false, true], 'compare total cost to cap times solved rather than using a rounded division');
+
+    const ordinary = await score(() => ({ cost_usd: 0.0001 }));
+    for (const cap of ['0.0003', '.0003', '3e-4', '+0.00030', '00.0003']) {
+        assert.equal(tickets.evaluateGate(ordinary.table, limit(cap)).ok, true, cap);
+    }
+    assert.equal(tickets.evaluateGate(ordinary.table, limit('0.0002999999999999999999')).ok, false);
+    assert.equal(tickets.evaluateGate((await score(() => ({ cost_usd: 0 }))).table, limit('0')).ok, true);
+    assert.equal(tickets.evaluateGate((await score(({ trial }) => ({ cost_usd: trial === 2 ? null : 0 }))).table, limit('0')).ok, false);
+    for (const invalid of ['', ' ', '-0.01', '1e309', '1e-325', '0x1', '0.1 USD']) {
+        assert.throws(() => limit(invalid), /--gate-max-cost needs a number/);
+    }
+    assert.throws(() => gateThresholds(parseArgs(['--gate-max-cost'])), /--gate-max-cost needs a number/);
+    assert.throws(() => tickets.evaluateGate(one.table, { ...limit('1'), max_cost_per_solved: 2 }), /max_cost_per_solved_exact/);
 });
 
 check('the actual CLI persists the failed table when the executor exits before accepting a large valid ticket', () => {

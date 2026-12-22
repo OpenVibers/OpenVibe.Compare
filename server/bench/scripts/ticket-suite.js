@@ -87,6 +87,13 @@ function gateThresholds(args) {
     for (const [flag, key] of keys) {
         if (args[flag] == null) continue;
         const raw = args[flag];
+        if (key === 'max_cost_per_solved') {
+            const cap = tickets.parseCostCap(raw);
+            if (!cap) throw new Error(`--${flag} needs a number: a supported non-negative USD decimal, got ${JSON.stringify(raw)}`);
+            out[key] = cap.number;
+            out.max_cost_per_solved_exact = cap.text;
+            continue;
+        }
         // A bare flag parses to true and an empty = to '': neither is a number, and Number(true)===1 / Number('')===0
         // must never silently become a bar. Only a non-blank numeric string counts.
         if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(Number(raw))) throw new Error(`--${flag} needs a number, got ${JSON.stringify(raw)}`);

@@ -82,6 +82,19 @@ function decimalUsdAtoms(value) {
     const scale = 324 + Number(exponent) - fraction.length;
     return scale < 0 || scale > 632 ? null : BigInt(whole + fraction) * (10n ** BigInt(scale));
 }
+/** A CLI price keeps its decimal spelling; the Number is retained only for compatible report consumers. */
+function parseCostCap(raw) {
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (text.length > 640) return null;
+    const parts = /^\+?(?:(\d+)(?:\.(\d*))?|\.(\d+))(e[+-]?\d{1,3})?$/i.exec(text);
+    if (!parts) return null;
+    // Support ordinary CLI spellings (.3, 1., +1, 01), without rounding the coefficient or exponent.
+    const whole = (parts[1] || '0').replace(/^0+(?=\d)/, '');
+    const fraction = (parts[2] ?? parts[3] ?? '').replace(/0+$/, '');
+    const atoms = decimalUsdAtoms(whole + (fraction ? '.' + fraction : '') + (parts[4] || ''));
+    const number = Number(text);
+    return atoms != null && Number.isFinite(number) ? { text, atoms, number } : null;
+}
 function measuredUsdAtoms(cost, claimed) {
     const atoms = typeof claimed === 'string' && /^(?:0|[1-9][0-9]{0,632})$/.test(claimed) ? BigInt(claimed) : null;
     return cost != null && usdOf(atoms) === cost ? atoms : usdAtoms(cost);
@@ -382,7 +395,15 @@ function evaluateGate(entries, thresholds = {}) {
     };
     const minPass1 = read('min_pass_at_1', 0, 1);
     const minPassK = read('min_pass_at_k', 0, 1);
-    const maxCost = read('max_cost_per_solved', 0, Infinity);
+    const numericCap = read('max_cost_per_solved', 0, Infinity);
+    const exactInput = thresholds.max_cost_per_solved_exact;
+    const exactCap = exactInput == null ? null : parseCostCap(exactInput);
+    if (exactInput != null && (!exactCap || (numericCap != null && numericCap !== exactCap.number))) {
+        throw new Error('gate threshold max_cost_per_solved_exact must be a supported non-negative USD decimal matching max_cost_per_solved');
+    }
+    const maxCost = exactCap?.number ?? numericCap;
+    const maxCostAtoms = exactCap?.atoms ?? usdAtoms(maxCost);
+    const capLabel = exactCap?.text ?? maxCost;
     if (minPass1 == null && minPassK == null && maxCost == null) throw new Error('gate needs at least one threshold (min_pass_at_1, min_pass_at_k or max_cost_per_solved)');
     const verdicts = (Array.isArray(entries) ? entries : []).map((e) => {
         const reasons = [];
@@ -398,11 +419,12 @@ function evaluateGate(entries, thresholds = {}) {
             if (maxCost != null) {
                 const exact = decimalUsdAtoms(e.cost_usd_exact);
                 const amount = e[USD_ATOMS] ?? (exact != null && usdOf(exact) === e.cost_usd ? exact : null);
-                if (e.cost_per_solved == null) reasons.push(`cost per solved unmeasured (limit $${maxCost})`);
-                else if (amount != null && Number.isSafeInteger(e.solved) && e.solved > 0
-                    ? amount > usdAtoms(maxCost) * BigInt(e.solved) : e.cost_per_solved > maxCost) {
-                    const measured = amount != null && e.cost_per_solved <= maxCost ? `$${exactUsd(amount)} / ${e.solved}` : `$${e.cost_per_solved}`;
-                    reasons.push(`cost per solved ${measured} above $${maxCost}`);
+                const rate = usdAtoms(e.cost_per_solved);
+                const hasTotal = amount != null && Number.isSafeInteger(e.solved) && e.solved > 0;
+                if (rate == null) reasons.push(`cost per solved unmeasured (limit $${capLabel})`);
+                else if (hasTotal ? amount > maxCostAtoms * BigInt(e.solved) : rate > maxCostAtoms) {
+                    const measured = hasTotal && e.cost_per_solved <= maxCost ? `$${exactUsd(amount)} / ${e.solved}` : `$${e.cost_per_solved}`;
+                    reasons.push(`cost per solved ${measured} above $${capLabel}`);
                 }
             }
         }
@@ -417,13 +439,14 @@ function evaluateGate(entries, thresholds = {}) {
     });
     return {
         ok: verdicts.length > 0 && verdicts.every((v) => v.verdict === 'pass'),
-        thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost },
+        thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost,
+            ...(exactCap ? { max_cost_per_solved_exact: exactCap.text } : {}) },
         verdicts,
     };
 }
 
 module.exports = {
-    USD_ATOMS, usdAtoms, decimalUsdAtoms, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
+    USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
     validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate,
 };
