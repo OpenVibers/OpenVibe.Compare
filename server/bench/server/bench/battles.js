@@ -134,6 +134,7 @@ function createBattles(ctx) {
             `SELECT r.id, r.kind_id, t.prompt
              FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id
              WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) AND r.created_by <> $2
+               AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)
                AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2
                AND NOT EXISTS (SELECT 1 FROM bench_judgements j WHERE j.round_id = r.id AND j.subject = $2)
                AND NOT EXISTS (SELECT 1 FROM bench_battle_seen v WHERE v.subject = $2 AND v.round_id = r.id)
@@ -219,9 +220,16 @@ function createBattles(ctx) {
     }
 
     /** The battle as it was shown, for the reveal and the share card. */
+    /** A daily round's answers are public by name, so a ballot issued for one can never be voted blind
+     *  (FIX round 2): pickPair excludes new ones, and already-issued ones die here, at read and at vote. */
+    async function isDailyRound(roundId) {
+        if (!roundId) return false;
+        return Boolean(await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [String(roundId)]));
+    }
+
     async function battleOf(id, subject = null) {
         const seen = await db.maybe('SELECT * FROM bench_battle_seen WHERE id = $1', [String(id || '')]);
-        if (!seen) return null;
+        if (!seen || await isDailyRound(seen.round_id)) return null;
         if (subject && seen.subject !== subject) return null;
         const round = await db.maybe(
             'SELECT r.id, r.kind_id, r.created_at, t.prompt FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.id = $1',
@@ -250,6 +258,7 @@ function createBattles(ctx) {
     async function recordVote({ subject, battleId, outcome, answer = null, netHash = null }) {
         const seen = await db.maybe('SELECT * FROM bench_battle_seen WHERE id = $1', [String(battleId || '')]);
         if (!seen) return { ok: false, status: 404, code: 'bench.battle_not_found', message: 'That battle is gone.' };
+        if (await isDailyRound(seen.round_id)) return { ok: false, status: 404, code: 'bench.battle_not_found', message: 'That battle is gone.' };
         if (seen.subject !== subject) return { ok: false, status: 403, code: 'bench.battle_not_yours', message: 'That battle belongs to someone else.' };
         if (seen.voted_at) return { ok: false, status: 409, code: 'bench.already_voted', message: 'You have already voted on this pair.' };
         const map = { A: 'left', B: 'right', tie: 'tie', both_bad: 'both_bad' };
