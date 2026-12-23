@@ -89,12 +89,14 @@ async function extraExport(db, subject) {
         WHERE e.owner = $1 ORDER BY r.created_at DESC LIMIT 5000`, [subject]);
     if (evalRuns.length) {
         const usd = (n) => (n == null ? null : Number(`${n}e-9`));
+        // As on the wire (store.js wireEvalRun): a run without a charge_day ran before its spend was recorded.
+        const unknown = (r) => Number(r.unknown_tasks) > 0 || (r.charge_day == null && r.status !== 'queued');
         files.push({ name: 'bench_eval_runs.json', content: evalRuns.map((r) => ({
             ...r,
             max_usd: usd(r.max_nano),
-            spent_usd: Number(r.unknown_tasks) > 0 ? null : usd(r.spent_nano),
+            spent_usd: unknown(r) ? null : usd(r.spent_nano),
             held_usd: usd(r.held_nano),
-            cost: Number(r.unknown_tasks) > 0 ? 'unknown' : (r.status === 'queued' || r.status === 'running') ? 'pending' : 'known',
+            cost: unknown(r) ? 'unknown' : (r.status === 'queued' || r.status === 'running') ? 'pending' : 'known',
         })) });
     }
     // The files they uploaded: the bytes are theirs too, so the export carries them.

@@ -331,12 +331,15 @@ kept in whole nano-dollars (the unit OpenVibe.AI settles in), so a cap, a remain
   repeats a finished task. A worker that lost its lease can no longer write.
 - **Receipts are typed.** A task's `cost` is `known` (one well-formed amount; a true 0 is a known 0; a failed call
   counts the cost it reports; a request AI refused with a 4xx costs a known 0) or `unknown` with a `cost_reason`
-  (`not_reported`, `malformed`, `ambiguous` when two cost fields disagree, `no_answer` when the answer was lost). An
+  (`not_reported`, `malformed`, `ambiguous` when two cost fields disagree, `no_answer` when the answer was lost,
+  `resend_refused` when a task resent after a restart is refused: its first send may have run). An
   unknown cost ends a capped run (`"cost_unknown"`), and a task that cost more than its ceiling ends it too
   (`"ceiling_exceeded"`). While any cost is unknown the run's `spent_usd` is `null`, never the smaller known part.
 - **Late receipts** are read again from AI without starting anything; once AI has a final, well-formed cost it is
   added to the run's spend exactly once (`reconciled: "late_receipt"`), and a final run with no usable cost stays
-  unknown (`"final_unknown"`).
+  unknown (`"final_unknown"`). The run read least recently goes first, so one AI cannot answer for never holds up
+  another. A run from before the spending cap (no `charge_day`) has `spent_usd: null` and `cost: "unknown"`: its spend
+  was not recorded.
 - **Retries.** An `Idempotency-Key` header (MCP: `idempotency_key`) makes a retried start return the run it started
   (`Idempotent-Replayed: true`); another request under the same key is `409 bench.idempotency_conflict`. The cap and
   the key are checked before anything is created, so a refused MCP call leaves no eval behind.
@@ -345,6 +348,7 @@ kept in whole nano-dollars (the unit OpenVibe.AI settles in), so a cap, a remain
 every run is capped at what is left of it and a run is refused with `429 bench.eval_spend_limit` once it is gone. A
 run counts against the day it was admitted on (`charge_day`), past midnight too: an open run holds its whole cap, a
 finished one what it spent, or its cap while a cost is unknown. A run admitted while the allowance was off and claimed
-after it was turned on is capped at what is left then; a run admitted under the allowance keeps its cap if it is turned
-off. Nothing is charged past it: paid private evals wait for the owner's prices. Public voting is untouched and stays
-free. The owner's account export carries their eval runs with what each may spend, spent and held.
+or resumed after it was turned on is capped at what is left then (what it spent already counts); a run admitted under
+the allowance keeps its cap if it is turned off. A run the release before this one left running is not taken over.
+Nothing is charged past it: paid private evals wait for the owner's prices. Public voting is untouched and stays free.
+The owner's account export carries their eval runs with what each may spend, spent and held.

@@ -176,7 +176,9 @@ function wireEvalRun(row) {
     // Money is kept in nano-dollars (eval-money.js). The spend so far is known unless a task's cost is not: then
     // spent_usd is null, never the smaller known part. held_usd is the ceiling of the task in flight.
     const nano = (v) => (v == null ? null : num(v, null));
-    const unknown = num(row.unknown_tasks, 0) > 0;
+    // A run with no charge_day was run by the release before the spending cap: its spend was never recorded, so it is
+    // not known (not the $0 of the column's default). The claim gives every run it starts a charge_day.
+    const unknown = num(row.unknown_tasks, 0) > 0 || (row.charge_day == null && row.status !== 'queued');
     const open = row.status === 'queued' || row.status === 'running';
     return {
         id: row.id, eval_id: row.eval_id, offers: Array.isArray(offers) ? offers : [], status: row.status,
@@ -1343,9 +1345,10 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     }
 
     /**
-     * A queued run admitted without a cap while the allowance was off, claimed after it was turned on: nothing is
-     * charged past the allowance, so it is capped at what is left today (and counts against today), or told it gets
-     * nothing. Runs inside the claim's transaction. Returns { max_nano, charge_day } or { gone: true }.
+     * A run admitted without a cap while the allowance was off, claimed (queued, or resumed part-way) after it was
+     * turned on: nothing is charged past the allowance, so it is capped at what is left today (and counts against
+     * today, what it spent already included), or told it gets nothing. Runs inside the claim's transaction. Returns
+     * { max_nano, charge_day } or { gone: true }.
      */
     async function capUnderAllowance(run) {
         if (run.max_nano != null || evalFreeNano() <= 0) return null;

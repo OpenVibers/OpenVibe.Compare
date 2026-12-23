@@ -35,7 +35,8 @@ const DAY = 86_400_000;
     });
     const st = t.ai.state;
     const defaults = { costUsd: 0.000001, shape: null, refuse: null, pollStatus: null, replayKeys: false };
-    const reset = () => Object.assign(st, defaults);
+    // Each check starts from the fake AI's defaults with the allowance off, whatever a failed check before it left.
+    const reset = () => { Object.assign(st, defaults); t.config.bench.evalFreeUsdPerDay = 0; };
     const db = t.ctx.s.db;
     const entry = (await t.ctx.bench.getKind('vision.answer')).entry;
     const system = t.ctx.ai.systemPrompt(entry);
@@ -412,6 +413,140 @@ const DAY = 86_400_000;
         assert.strictEqual(file.content[0].max_usd, 1);
         assert.strictEqual(file.content[0].spent_usd, 0.000001);
         assert.ok(Array.isArray(file.content[0].results) && file.content[0].results[0].cost === 'known');
+    });
+
+    // ── follow-ups of the review of 0565b316 ───────────────
+    const quiet = { warn() {}, info() {}, log() {} };
+
+    await check('recovery-rollover: a running run without a cap, resumed after the allowance is switched on, is capped', async () => {
+        reset();
+        st.costUsd = 0.004;
+        setFree(0);
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER] });
+        assert.strictEqual(run.max_usd, null);
+        let jobs;
+        const ai = { ...t.ctx.ai, generate: async (args) => { const out = await t.ctx.ai.generate(args); jobs.stop(); return out; } };
+        jobs = createBenchJobs({ s: t.ctx.s, bench: t.ctx.bench, ai, config: t.config, log: quiet });
+        assert.strictEqual(await jobs.tickEval(), null, 'the worker stopped after the first task');
+        setFree(0.004); // the operator turns the allowance on and restarts
+        const before = generated();
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(r.status, 'ready');
+        assert.strictEqual(generated() - before, 0, 'nothing is spent past the allowance');
+        assert.strictEqual(r.max_usd, 0.004);
+        assert.deepStrictEqual(r.results.map((x) => x.skipped || x.state), ['done', 'spending_cap', 'spending_cap']);
+        assert.strictEqual(r.spent_usd, 0.004);
+        setFree(0);
+    });
+
+    await check('recovery-rollover: a run told the allowance is gone, stopped part-way, stays without a call when resumed', async () => {
+        reset();
+        const free = usd(ceilingOf(P3[0]));
+        st.costUsd = free; // the first run spends the whole allowance
+        setFree(free);
+        const who = person();
+        const first = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+        await t.tick();
+        assert.strictEqual((await runOf(who, first.evalId, first.run.id)).spent_usd, free);
+        setFree(0);
+        const { evalId, run } = await started(who, P3, { offers: [OFFER] });
+        setFree(free);
+        // What a worker leaves when it is stopped after the first task was skipped for the allowance being gone.
+        await db.exec(`UPDATE bench_eval_runs SET status = 'running', lease_token = 'stopped', lease_until = NULL, results = $2::jsonb WHERE id = $1`,
+            [run.id, JSON.stringify([{ task: P3[0], offer: OFFER, state: 'skipped', skipped: 'spending_cap' }])]);
+        const before = generated();
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(generated() - before, 0, 'the resumed run spends nothing');
+        assert.strictEqual(r.status, 'ready');
+        assert.deepStrictEqual(r.results.map((x) => x.skipped || x.state), ['spending_cap', 'spending_cap', 'spending_cap']);
+        setFree(0);
+    });
+
+    await check('recovery-rollover: a run the previous release left running is not taken over and run again', async () => {
+        reset();
+        const who = person();
+        const evalId = await newEval(who, P3);
+        const id = t.ctx.s.newId('ber');
+        // The previous release claimed it (no lease token: it knew none) and may still be working on it, without
+        // idempotency keys: a takeover would send every task again as a new, charged run.
+        await db.exec(`INSERT INTO bench_eval_runs (id, eval_id, offers, status, created_at) VALUES ($1, $2, $3::jsonb, 'running', $4::timestamptz)`,
+            [id, evalId, JSON.stringify([OFFER]), new Date(clock - 60_000).toISOString()]);
+        const before = generated();
+        await t.tick();
+        assert.strictEqual(generated() - before, 0);
+        assert.strictEqual(await db.value('SELECT status FROM bench_eval_runs WHERE id = $1', [id]), 'running');
+        await db.exec("UPDATE bench_eval_runs SET status = 'failed' WHERE id = $1", [id]);
+    });
+
+    await check('typed-late-receipt: a run finished before the spending cap shows its spend as unknown, not $0', async () => {
+        reset();
+        const who = person();
+        const evalId = await newEval(who, P3.slice(0, 1));
+        const id = t.ctx.s.newId('ber');
+        await db.exec(`INSERT INTO bench_eval_runs (id, eval_id, offers, status, results, created_at, finished_at) VALUES ($1, $2, $3::jsonb, 'ready', $4::jsonb, $5::timestamptz, $5::timestamptz)`,
+            [id, evalId, JSON.stringify([OFFER]), JSON.stringify([{ task: P3[0], offer: OFFER, provider: 'acme', model: 'alpha-1', cost_usd: 0.0012 }]), new Date(clock - DAY).toISOString()]);
+        const r = await runOf(who, evalId, id);
+        assert.strictEqual(r.spent_usd, null, 'its spend was never recorded');
+        assert.strictEqual(r.cost, 'unknown');
+        const part = await t.ctx.accountData.exportPart(who.subject);
+        const row = part.files.find((f) => f.name === 'bench_eval_runs.json').content.find((x) => x.id === id);
+        assert.strictEqual(row.spent_usd, null);
+        assert.strictEqual(row.cost, 'unknown');
+    });
+
+    await check('typed-late-receipt: runs whose receipt cannot be read do not starve a newer late receipt', async () => {
+        reset();
+        const who = person();
+        const evalId = await newEval(who, P3.slice(0, 1));
+        for (let i = 0; i < 6; i++) {
+            // AI no longer knows these runs (404): reading their receipt fails every time.
+            await db.exec(`INSERT INTO bench_eval_runs (id, eval_id, offers, status, results, unknown_tasks, charge_day, created_at, finished_at)
+                VALUES ($1, $2, $3::jsonb, 'ready', $4::jsonb, 1, '2020-01-01', $5::timestamptz, $5::timestamptz)`,
+            [t.ctx.s.newId('ber'), evalId, JSON.stringify([OFFER]), JSON.stringify([{ task: 'x', offer: OFFER, state: 'error', cost: 'unknown', cost_usd: null, cost_reason: 'no_answer', ai_run_id: `run_gone${i}` }]),
+                new Date(Date.parse('2020-01-01T00:00:00Z') + i * 1000).toISOString()]);
+        }
+        st.shape = (run) => ({ ...run, status: 'running', output: null, usage: {} });
+        st.pollStatus = 500;
+        const late = await oneTask();
+        st.pollStatus = null;
+        st.shape = null;
+        Object.assign(st.runs.get(late.run.results[0].ai_run_id), { status: 'succeeded', output: { text: '4' }, usage: { cost_usd: 0.0003 } });
+        let settled = 0;
+        for (let pass = 0; pass < 3; pass++) settled += await t.ctx.jobs.reconcileEvalRuns();
+        assert.strictEqual(settled, 1);
+        assert.strictEqual((await runOf(late.who, late.evalId, late.run.id)).spent_usd, 0.0003);
+        await db.exec("UPDATE bench_eval_runs SET unknown_tasks = 0 WHERE eval_id = $1", [evalId]);
+    });
+
+    await check('recovery-rollover: a resent task that AI refuses is a cost not known, not a known 0', async () => {
+        reset();
+        st.costUsd = 0.000003;
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER], max_usd: 1 });
+        // The first worker's task 0 reached AI, which ran and charged it; the worker dies before writing it down.
+        let reached;
+        let release;
+        const atAi = new Promise((r) => { reached = r; });
+        const gate = new Promise((r) => { release = r; });
+        const ai = { ...t.ctx.ai, generate: async (args) => { const out = await t.ctx.ai.generate(args); reached(); await gate; return out; } };
+        const crashed = createBenchJobs({ s: t.ctx.s, bench: t.ctx.bench, ai, config: t.config, log: quiet });
+        const stale = crashed.tickEval();
+        await atAi;
+        // The resend under the same key is refused (here: AI sees a different request under it after an upgrade).
+        st.refuse = (body) => (body.idempotency_key === `${run.id}_0` ? { status: 409, body: { code: 'idempotency.conflict', detail: 'this idempotency_key was used with a different input' } } : null);
+        clock += 11 * 60_000;
+        const before = generated();
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(generated() - before, 1, 'only the resend went out');
+        assert.strictEqual(r.results[0].cost, 'unknown', 'the first send may have been charged');
+        assert.strictEqual(r.spent_usd, null);
+        assert.deepStrictEqual(r.results.slice(1).map((x) => x.skipped), ['cost_unknown', 'cost_unknown']);
+        release();
+        assert.strictEqual(await stale, null);
     });
 
     await check('stop', async () => { await t.close(); });

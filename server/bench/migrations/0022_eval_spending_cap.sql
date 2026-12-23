@@ -11,6 +11,8 @@
 --   request_hash   what was asked under that key, so another request under the same key is refused
 --   lease_*        the worker that holds a running run; an expired lease lets a restarted worker resume it, and
 --                  the token fences off the writes of a worker that lost it
+--   receipt_checked_at  when a late receipt was last read for the run: the oldest read goes first, so a run whose
+--                  receipt AI cannot give never keeps another run's waiting
 ALTER TABLE bench_eval_runs ADD COLUMN max_nano bigint;
 ALTER TABLE bench_eval_runs ADD COLUMN spent_nano bigint NOT NULL DEFAULT 0;
 ALTER TABLE bench_eval_runs ADD COLUMN held_nano bigint NOT NULL DEFAULT 0;
@@ -20,6 +22,7 @@ ALTER TABLE bench_eval_runs ADD COLUMN request_key text;
 ALTER TABLE bench_eval_runs ADD COLUMN request_hash text;
 ALTER TABLE bench_eval_runs ADD COLUMN lease_token text;
 ALTER TABLE bench_eval_runs ADD COLUMN lease_until timestamptz;
+ALTER TABLE bench_eval_runs ADD COLUMN receipt_checked_at timestamptz;
 ALTER TABLE bench_eval_runs ADD CONSTRAINT bench_eval_runs_max_nano CHECK (max_nano IS NULL OR max_nano > 0);
 ALTER TABLE bench_eval_runs ADD CONSTRAINT bench_eval_runs_money CHECK (spent_nano >= 0 AND held_nano >= 0 AND unknown_tasks >= 0);
 ALTER TABLE bench_eval_runs ADD CONSTRAINT bench_eval_runs_request_key CHECK (request_key IS NULL OR length(request_key) BETWEEN 1 AND 200);

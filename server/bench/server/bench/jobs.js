@@ -95,20 +95,27 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
         return await s.tx(async () => {
             const r = await s.db.maybe(
                 `SELECT * FROM bench_eval_runs
-                 WHERE status = 'queued' OR (status = 'running' AND (lease_until IS NULL OR lease_until < $1::timestamptz))
+                 WHERE status = 'queued'
+                    OR (status = 'running' AND lease_token IS NOT NULL AND (lease_until IS NULL OR lease_until < $1::timestamptz))
                  ORDER BY created_at, id LIMIT 1 FOR UPDATE`,
                 [s.iso()],
             );
             if (!r) return null;
             let run = { ...r };
-            if (r.status === 'queued' && typeof bench.capUnderAllowance === 'function') {
+            // A run without a cap, queued or resumed, is held to what is left of the allowance when it is on: one
+            // admitted while it was off, and one told it was gone and stopped part-way (that answer is not stored).
+            if (r.max_nano == null && typeof bench.capUnderAllowance === 'function') {
                 const capped = await bench.capUnderAllowance(r);
                 if (capped && capped.gone) run.allowance_gone = true;
                 else if (capped) run = { ...run, ...capped };
             }
             const token = crypto.randomBytes(12).toString('hex');
-            await s.db.exec("UPDATE bench_eval_runs SET status = 'running', lease_token = $2, lease_until = $3::timestamptz WHERE id = $1", [r.id, token, leaseUntil()]);
-            return { ...run, status: 'running', lease_token: token };
+            // A run queued before the spending cap has no charge_day: its claim is its admission, so its spend is
+            // recorded against the claim's day from here on (a run without one is a run whose spend was never kept).
+            const day = new Date(s.now()).toISOString().slice(0, 10);
+            await s.db.exec("UPDATE bench_eval_runs SET status = 'running', lease_token = $2, lease_until = $3::timestamptz, charge_day = COALESCE(charge_day, $4::date) WHERE id = $1",
+                [r.id, token, leaseUntil(), day]);
+            return { ...run, status: 'running', lease_token: token, charge_day: run.charge_day || day };
         });
     }
 
@@ -141,6 +148,8 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
         };
         let stop = run.allowance_gone ? 'spending_cap' : null;
         for (const r of st.results) if (r && r.ends_run && cap != null) stop = stop || r.ends_run;
+        // A run capped when it was resumed may already hold a cost that is not known: it ends like any capped run.
+        if (cap != null && st.unknown > 0) stop = stop || 'cost_unknown';
         let price;
 
         async function save({ finish = false } = {}) {
@@ -210,7 +219,12 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
             } catch (err) {
                 failure = err;
             }
-            const receipt = (out ? out.receipt : failure && failure.receipt) || { cost: 'unknown', nano: null, reason: 'no_receipt' };
+            let receipt = (out ? out.receipt : failure && failure.receipt) || { cost: 'unknown', nano: null, reason: 'no_receipt' };
+            // A task resent after a restart was sent before: a refusal now (a key conflict after an upgrade, a 4xx,
+            // AI switched off) says nothing of what the first send ran and cost, so it is not a known 0.
+            if (prev && prev.state === 'started' && !out && !(failure && failure.run_id) && receipt.cost === 'known') {
+                receipt = { cost: 'unknown', nano: null, reason: 'resend_refused' };
+            }
             const entry = out
                 ? { task: text, offer, state: 'done', provider: out.provider, model: out.model, payload: out.payload, ms: out.ms }
                 : { task: text, offer, state: 'error', error: String((failure && (failure.detail || failure.message)) || failure).slice(0, ERROR_MAX) };
@@ -271,11 +285,14 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
              WHERE unknown_tasks > 0 AND status IN ('ready', 'failed') AND jsonb_typeof(results) = 'array'
                AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.results) x
                            WHERE x->>'cost' = 'unknown' AND x->>'ai_run_id' IS NOT NULL AND x->>'reconciled' IS NULL)
-             ORDER BY created_at, id LIMIT $1`,
+             ORDER BY receipt_checked_at NULLS FIRST, created_at, id LIMIT $1`,
             [limit],
         );
         let settled = 0;
         for (const row of rows) {
+            // Least recently read first: a run whose receipt AI cannot give (gone, unreadable, never final) goes to
+            // the back, so it never keeps a newer run's late receipt waiting.
+            await s.db.exec('UPDATE bench_eval_runs SET receipt_checked_at = $2::timestamptz WHERE id = $1', [row.id, s.iso()]);
             const results = parse(row.results, []);
             if (!Array.isArray(results)) continue;
             for (let i = 0; i < results.length; i++) {
