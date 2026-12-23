@@ -328,11 +328,14 @@ kept in whole nano-dollars (the unit OpenVibe.AI settles in), so a cap, a remain
 - **The hold is durable.** The ceiling is written down as the run's `held_usd` before the call is made; each call
   carries the idempotency key `<run id>_<task index>`. A worker that stops or dies leaves the run under a lease; the
   next worker resumes it, sends a task that was in flight under the same key (AI replays it: one charge) and never
-  repeats a finished task. A worker that lost its lease can no longer write.
+  repeats a finished task. A task in flight with no ceiling (written down before the run had a cap) or in a run that
+  must stop now (the allowance gone) is admitted like a new task first; when it may not start it is not resent and
+  its first send's cost is `unknown` (`not_resent`). A worker that lost its lease can no longer write.
 - **Receipts are typed.** A task's `cost` is `known` (one well-formed amount; a true 0 is a known 0; a failed call
   counts the cost it reports; a request AI refused with a 4xx costs a known 0) or `unknown` with a `cost_reason`
   (`not_reported`, `malformed`, `ambiguous` when two cost fields disagree, `no_answer` when the answer was lost,
-  `resend_refused` when a task resent after a restart is refused: its first send may have run). An
+  `resend_refused` when a task resent after a restart is refused, `not_resent` when it was not resent: its first send
+  may have run). An
   unknown cost ends a capped run (`"cost_unknown"`), and a task that cost more than its ceiling ends it too
   (`"ceiling_exceeded"`). While any cost is unknown the run's `spent_usd` is `null`, never the smaller known part.
 - **Late receipts** are read again from AI without starting anything; once AI has a final, well-formed cost it is

@@ -192,7 +192,12 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
             }
             const key = `${run.id}_${i}`;
             let ceiling = prev && prev.ceiling_nano != null ? Number(prev.ceiling_nano) : null;
-            if (!prev) {
+            // A task in flight when the last worker stopped was written down before its call: resent under the same
+            // key, AI replays it if the call got there and charges it anew if it did not. One written down before the
+            // run had a cap (no ceiling), or in a run that must stop now (the allowance gone), is admitted like a new
+            // task first; when it may not start it is not resent, and what its first send cost is not known.
+            const inFlight = Boolean(prev);
+            if (!inFlight || stop || (cap != null && ceiling == null)) {
                 let skip = stop;
                 if (!skip && cap != null) {
                     const p = await priceFor();
@@ -201,6 +206,14 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                         : null;
                     if (ceiling == null) skip = 'price_unknown';
                     else if (st.spent + ceiling > cap) skip = 'spending_cap';
+                }
+                if (skip && inFlight) {
+                    st.results[i] = { task: text, offer, state: 'skipped', skipped: skip, key, cost: 'unknown', cost_usd: null, cost_reason: 'not_resent' };
+                    st.unknown += 1;
+                    st.held = 0;
+                    if (cap != null) { st.results[i].ends_run = 'cost_unknown'; stop = stop || 'cost_unknown'; }
+                    await save();
+                    continue;
                 }
                 if (skip) {
                     st.results[i] = { task: text, offer, state: 'skipped', skipped: skip };

@@ -549,6 +549,80 @@ const DAY = 86_400_000;
         assert.strictEqual(await stale, null);
     });
 
+    // ── a task in flight when the worker died, from a run that had no cap then ──
+    // What a worker leaves when it dies after writing task 0 down as started and before its call reached AI: the run
+    // had no cap, so the task has no ceiling and no hold.
+    const diedInFlight = async (run) => {
+        await db.exec(`UPDATE bench_eval_runs SET status = 'running', lease_token = 'dead', lease_until = $3::timestamptz, results = $2::jsonb WHERE id = $1`,
+            [run.id, JSON.stringify([{ task: P3[0], offer: OFFER, state: 'started', key: `${run.id}_0`, ceiling_nano: null, ceiling_usd: null }]), new Date(clock - 1000).toISOString()]);
+    };
+
+    await check('recovery-rollover: a task in flight without a ceiling is not resent once the allowance is gone', async () => {
+        reset();
+        const free = usd(ceilingOf(P3[0]));
+        st.costUsd = free; // the first run spends the whole allowance
+        setFree(free);
+        const who = person();
+        const first = await started(who, P3.slice(0, 1), { offers: [OFFER] });
+        await t.tick();
+        assert.strictEqual((await runOf(who, first.evalId, first.run.id)).spent_usd, free);
+        setFree(0);
+        const { evalId, run } = await started(who, P3, { offers: [OFFER] });
+        await diedInFlight(run);
+        setFree(free); // the operator turns the allowance on and restarts
+        const before = generated();
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(generated() - before, 0, 'a run told the allowance is gone makes no call');
+        assert.strictEqual(r.status, 'ready');
+        assert.strictEqual(r.results[0].cost, 'unknown', 'the first send may have reached AI');
+        assert.strictEqual(r.results[0].cost_reason, 'not_resent');
+        assert.strictEqual(r.spent_usd, null);
+        assert.deepStrictEqual(r.results.map((x) => x.skipped || x.state), ['spending_cap', 'spending_cap', 'spending_cap']);
+        setFree(0);
+    });
+
+    await check('recovery-rollover: a task in flight without a ceiling is not resent under a new cap it does not fit', async () => {
+        reset();
+        st.costUsd = 5; // what the task would cost if it reached AI now
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER] });
+        assert.strictEqual(run.max_usd, null);
+        await diedInFlight(run);
+        const free = usd(ceilingOf(P3[0]) - 1);
+        setFree(free);
+        const before = generated();
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.strictEqual(generated() - before, 0, 'nothing is spent past the allowance');
+        assert.strictEqual(r.max_usd, free);
+        assert.strictEqual(r.results[0].cost, 'unknown');
+        assert.strictEqual(r.results[0].cost_reason, 'not_resent');
+        assert.deepStrictEqual(r.results.map((x) => x.skipped || x.state), ['spending_cap', 'cost_unknown', 'cost_unknown']);
+        assert.strictEqual(r.spent_usd, null);
+        setFree(0);
+    });
+
+    await check('recovery-rollover: a task in flight without a ceiling is resent, held to its ceiling, when it fits the new cap', async () => {
+        reset();
+        const who = person();
+        const { evalId, run } = await started(who, P3, { offers: [OFFER] });
+        await diedInFlight(run);
+        setFree(1);
+        const seen = [];
+        const ai = { ...t.ctx.ai, generate: async (args) => { seen.push([args.idempotencyKey, Number(await db.value('SELECT held_nano FROM bench_eval_runs WHERE id = $1', [run.id]))]); return t.ctx.ai.generate(args); } };
+        const jobs = createBenchJobs({ s: t.ctx.s, bench: t.ctx.bench, ai, config: t.config, log: quiet });
+        await jobs.tickEval();
+        const r = await runOf(who, evalId, run.id);
+        assert.deepStrictEqual(seen[0], [`${run.id}_0`, ceilingOf(P3[0])], 'the resend carries its key and its ceiling is held first');
+        assert.strictEqual(seen.length, 3);
+        assert.strictEqual(r.max_usd, 1);
+        assert.strictEqual(r.results[0].ceiling_nano, ceilingOf(P3[0]));
+        assert.deepStrictEqual(r.results.map((x) => x.state), ['done', 'done', 'done']);
+        assert.strictEqual(r.spent_usd, 0.000003);
+        setFree(0);
+    });
+
     await check('stop', async () => { await t.close(); });
 
     done();
