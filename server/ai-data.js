@@ -435,26 +435,39 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         return { taskKind, days, fit, unavailable: !read, stale: read && read.stale ? read.at : null };
     }
 
-    // Codes' harness list for /ai/harnesses: 3 s, like Report, so a slow Codes cannot hold Bench's board; held as long as the pages, one read in flight at a time, and the last good
-    // copy (marked stale, with its read time) while Codes is away. Never read: null, and the page says so.
+    // Codes' harness list for /ai/harnesses: 3 s, like Report; held as long as the pages, one read in flight at a time. Once a good
+    // list is held, a visitor never waits on Codes (as Bench's reads, 11-13): past its time the last good copy answers at once and a
+    // fresh one is read behind it; a refresh that failed marks the copy stale (with its read time) and Codes is asked again a page
+    // lifetime later, not on every request. Never read: null, and the page says so.
     let codesLast = null;
-    let codesExpires = 0;
+    let codesAt = 0;
+    let codesRetryAt = 0;
     let codesPending = null;
-    async function harnessCatalog() {
-        const at = Date.parse(clock()) || Date.now();
-        if (codesLast && at < codesExpires) return { ...codesLast, stale: null };
+    function readCodes(at) {
         if (codesPending) return codesPending;
         codesPending = (async () => {
             const read = normaliseHarnessCatalog(await requestJson(ENDPOINTS.harnesses, { fetchImpl, log, label: 'Codes harnesses', timeoutMs: 3000 }));
             if (read) {
                 codesLast = { ...read, read_at: new Date(at).toISOString(), source_url: ENDPOINTS.harnesses };
-                codesExpires = at + ttl;
+                codesAt = at;
+                codesRetryAt = 0;
                 return { ...codesLast, stale: null };
             }
-            if (codesLast) return { ...codesLast, stale: codesLast.read_at };
+            if (codesLast) {
+                codesRetryAt = at + ttl;
+                return { ...codesLast, stale: codesLast.read_at };
+            }
             return { harnesses: null, unreadable: 0, read_at: null, source_url: ENDPOINTS.harnesses, stale: null };
         })().finally(() => { codesPending = null; });
         return codesPending;
+    }
+    async function harnessCatalog() {
+        const at = Date.parse(clock()) || Date.now();
+        if (!codesLast) return readCodes(at);
+        if (at < codesAt + ttl) return { ...codesLast, stale: null };
+        if (at < codesRetryAt) return { ...codesLast, stale: codesLast.read_at };
+        readCodes(at).catch(() => null);
+        return { ...codesLast, stale: at - codesAt > 5 * ttl ? codesLast.read_at : null };
     }
 
     async function agentSplit(a, b) {

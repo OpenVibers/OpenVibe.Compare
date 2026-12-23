@@ -104,14 +104,66 @@ test('the list is held, two reads at once are one call, and the last good list i
     assert.equal(state.calls, 1, 'held for the page lifetime');
     clock += 3 * 60_000;
     state.down = true;
-    const stale = await ai.harnessCatalog();
+    const first = await ai.harnessCatalog();
     assert.equal(state.calls, 2, 'past its time it reads again');
+    assert.equal(first.harnesses.length, 2, 'the last good copy answers while the fresh read runs');
+    await new Promise((resolve) => setImmediate(resolve));
+    const stale = await ai.harnessCatalog();
+    assert.equal(state.calls, 2, 'a failed refresh is not retried on every request');
     assert.equal(stale.stale, at);
     assert.equal(stale.harnesses.length, 2);
     const html = views.harnesses({ taskKind: 'code', days: 90, fit, catalog: stale });
     assert.match(html, /OpenVibe\.Codes is unavailable\. Showing the last good list, read 2026-12-23 00:00 UTC\./);
     assert.match(html, /<b>Codex<\/b>/);
     state.down = false;
+    clock += 3 * 60_000;
+    await ai.harnessCatalog();
+    assert.equal(state.calls, 3, 'a page lifetime after the failure Codes is asked again');
+    await new Promise((resolve) => setImmediate(resolve));
     const back = await ai.harnessCatalog();
     assert.equal(back.stale, null, 'Codes back: fresh again');
+    assert.equal(back.read_at, new Date(clock).toISOString());
+});
+
+test('past its time, a slow Codes does not hold the page: the last good list answers at once and the fresh one replaces it', async () => {
+    let clock = Date.parse(at);
+    let calls = 0;
+    let body = list;
+    let hanging = null;
+    // Codes as the real fetch sees it: a reply that has not come yet is given up when the request's signal aborts (3 s).
+    const fetchImpl = async (url, { signal } = {}) => {
+        assert.equal(url, CODES, 'only Codes is read here');
+        calls += 1;
+        if (!hanging) return json(body);
+        await new Promise((resolve, reject) => {
+            hanging.release = resolve;
+            hanging.signal = signal;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+        return json(body);
+    };
+    const ai = createAi({ fetchImpl, bench: fakeBench(), log: { warn() {} }, now: () => new Date(clock).toISOString() });
+    await ai.harnessCatalog();
+    hanging = {};
+    body = { harnesses: [list.harnesses[0]] };
+    clock += 3 * 60_000;
+    const server = createApp({ ai, getData: async () => build({}, at), getCompute: async () => ({}), ways: { board: async () => ({}) } }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+        const r = await fetch(`http://127.0.0.1:${server.address().port}/ai/harnesses?task_kind=code&days=90`);
+        assert.equal(r.status, 200);
+        const html = await r.text();
+        assert.equal(calls, 2, 'past its time Codes is read again');
+        assert.equal(hanging.signal.aborted, false, 'the page answered while Codes had not, before its timeout');
+        assert.match(html, /<b>Aider<\/b>/, 'the last good list');
+        assert.doesNotMatch(html, /OpenVibe\.Codes is unavailable/, 'a refresh still running is not a failure');
+    } finally {
+        if (hanging.release) hanging.release();
+        await new Promise((resolve) => server.close(resolve));
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    const fresh = await ai.harnessCatalog();
+    assert.equal(calls, 2, 'one read behind the page');
+    assert.deepEqual(fresh.harnesses.map((h) => h.id), ['codex'], 'the fresh list replaces the last one');
+    assert.equal(fresh.stale, null);
 });
