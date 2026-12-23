@@ -234,6 +234,45 @@ function runDoc(benchmark, over = {}) {
         }
     });
 
+    await check('an opted-out model has no public summary, no place on the overview and no line in the open dataset (review #258 round 5)', async () => {
+        const run = await t.get('/api/v1/runs', { bearer: publisher, json: runDoc(`${benchmarkId}@${version}`, { model: 'hushed-model' }) });
+        assert.strictEqual(run.status, 201, run.text);
+        const read = async () => ({
+            summary: (await t.get('/api/v1/models/hushed-model/summary')).json(),
+            overview: (await t.get('/api/v1/overview')).json(),
+            list: (await t.get('/api/v1/benchmarks?limit=200')).json().benchmarks.find((b) => b.id === benchmarkId),
+            dataset: (await t.get('/api/v1/datasets/benchmarks.jsonl')).text,
+        });
+        const before = await read();
+        assert.strictEqual(before.summary.runs, 1, 'the public record is there before the opt-out');
+        assert.ok(before.summary.tasks.length && before.summary.best_task && before.summary.total_cost_usd != null);
+        assert.ok(before.overview.model_list.some((m) => m.model === 'hushed-model'));
+        assert.ok(before.dataset.includes('"hushed-model"'));
+        await t.ctx.s.db.exec("INSERT INTO bench_model_optouts (model) VALUES ('hushed-model')");
+        try {
+            const after = await read();
+            assert.strictEqual(after.summary.runs, 0, 'no runs are counted');
+            assert.deepStrictEqual(after.summary.benchmarks, [], 'no per-benchmark medians');
+            assert.deepStrictEqual(after.summary.tasks, [], 'no per-task scores');
+            assert.strictEqual(after.summary.best_task, null);
+            assert.strictEqual(after.summary.worst_task, null);
+            assert.strictEqual(after.summary.total_cost_usd, null);
+            assert.strictEqual(after.summary.total_ms, null);
+            assert.strictEqual(after.summary.total_tokens, null);
+            assert.strictEqual(after.summary.cost_n, 0);
+            assert.strictEqual(after.summary.last_run, null);
+            assert.deepStrictEqual(after.summary.recent_runs, []);
+            assert.ok(!after.overview.model_list.some((m) => m.model === 'hushed-model'), 'the overview does not name it');
+            assert.strictEqual(after.overview.models, before.overview.models - 1, 'the overview does not count it');
+            assert.strictEqual(after.overview.runs, before.overview.runs - 1, 'nor its runs');
+            assert.strictEqual(after.overview.list.find((b) => b.id === benchmarkId).runs, before.overview.list.find((b) => b.id === benchmarkId).runs - 1);
+            assert.strictEqual(after.list.runs, before.list.runs - 1, 'the benchmark list does not count its runs');
+            assert.ok(!after.dataset.includes('"hushed-model"'), 'the open benchmark dataset drops its runs');
+        } finally {
+            await t.ctx.s.db.exec("DELETE FROM bench_model_optouts WHERE model = 'hushed-model'");
+        }
+    });
+
     await check('stop', async () => { await t.close(); });
 
     done();
