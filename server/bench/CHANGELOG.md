@@ -8,7 +8,10 @@
   who had not voted yet; it now answers `403` "Vote first" until they have, for every kind. `GET
   /api/v1/gallery?kind=live.clip` and `GET /api/v1/pick?kind=live.clip` listed the clip rounds and their models to
   anyone; a private kind is now refused there by name, as the showcase already did, and a clip battle has no
-  `/embed/battle/:id`.
+  `/embed/battle/:id`. A clip round's id is in every voter's pair, and `GET /api/v1/showcase/rounds/:id` read it
+  (and its `/vote` took a signed-out vote that then named both pickers), so the showcase now answers `404` for a
+  private kind's round. `GET /api/v1/models/:model` listed a clip's entries, with the recording, the picker and the
+  signed playback, to anyone; a model's summary now leaves private kinds out.
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
   `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of

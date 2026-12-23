@@ -1039,7 +1039,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
     async function modelSummary(model) {
         const name = String(model || '');
-        const kinds = await db.many('SELECT DISTINCT r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 ORDER BY r.kind_id', [name]);
+        // A private kind's entries (live.clip) are never in a model's open summary: their payload names the recording,
+        // the picker and the signed playback, and their round ids are in every voter's pair.
+        const kinds = await db.many('SELECT DISTINCT r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[])) ORDER BY r.kind_id', [name, PRIVATE_KIND_IDS]);
         const modelRatings = [];
         for (const { kind_id: kindId } of kinds) {
             const result = await ratings(kindId);
@@ -1047,10 +1049,10 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             if (rating) modelRatings.push(rating);
         }
         const entries = (await db.many(
-            `SELECT e.*, r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 ORDER BY e.created_at DESC LIMIT 100`,
-            [name],
+            `SELECT e.*, r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[])) ORDER BY e.created_at DESC LIMIT 100`,
+            [name, PRIVATE_KIND_IDS],
         )).map((e) => ({ ...wireEntry(e), kind_id: e.kind_id }));
-        const cost = num(await db.value('SELECT COALESCE(SUM(cost_usd), 0)::numeric AS n FROM bench_entries WHERE model = $1', [name]));
+        const cost = num(await db.value('SELECT COALESCE(SUM(e.cost_usd), 0)::numeric AS n FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[]))', [name, PRIVATE_KIND_IDS]));
         return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: Math.round(cost * 1e6) / 1e6 };
     }
 

@@ -189,8 +189,8 @@ granted is refused with `bench.clip_source_denied` and nothing is stored.
 `playback_expired: true`): no policy, models, title, recording, start or end, and no abstention reason, since any of
 them says which picker chose it. The names open after the vote: on `/battle/revealed/:id` (a `403` until that person
 has voted) and in the round read of a person who judged the round. A clip round is never in the gallery
-(`/api/v1/gallery`, even with `?kind=live.clip`), the showcase or the pick, and a clip battle has no embed and no
-share card.
+(`/api/v1/gallery`, even with `?kind=live.clip`), the showcase (its list, its round read and its vote, by id too),
+the pick or a model's summary (`/api/v1/models/:model`), and a clip battle has no embed and no share card.
 
 ## Model-variant evidence (P6)
 

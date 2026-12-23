@@ -77,7 +77,9 @@ async function loadRound(ctx, id, subject) {
         "SELECT r.*, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.id = $1",
         [String(id || '')]);
     // A daily round is named on the public daily page: the showcase is a blind vote, so it is not one of its pairs.
-    if (!r || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
+    // A private kind's round (live.clip) is not either: its clips play only in its own vote, and the showcase would
+    // name its pickers to anyone who votes there, signed out too.
+    if (!r || isPrivateKind(r.kind_id) || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
     const entries = await entriesOf(db, r.id);
     if (entries.length < 2) {
         return { id: r.id, kind_id: r.kind_id, kind_name: r.kind_id, prompt: r.prompt, task_class: r.task_class, created_at: r.created_at, votes: 0, voted: false, revealed: false, ready: false, mode: 'script', limit_ms: renderLib.DEFAULT_LIMIT_MS, is_game: r.kind_id === 'games.play', slots: [] };

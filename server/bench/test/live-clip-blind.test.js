@@ -101,6 +101,27 @@ function assertBlind(text, where, list = NAMES.concat(FIELDS)) {
         assertBlind(pick.text, 'the pick', NAMES);
     });
 
+    await check('nor by its id or its model: the showcase round, the showcase vote, the model summary', async () => {
+        // The round id is in every voter's pair; the showcase read and vote are open to anyone, and so is a model.
+        assert.strictEqual((await t.get(`/api/v1/showcase/rounds/${roundId}`)).status, 404, 'no showcase read signed out');
+        assert.strictEqual((await t.get(`/api/v1/showcase/rounds/${roundId}`, { as: apiVoter })).status, 404, 'nor for a voter');
+        const anon = await t.get(`/api/v1/showcase/rounds/${roundId}/vote`, { method: 'POST', json: { outcome: 'A' }, secFetchSite: 'same-origin' });
+        assert.strictEqual(anon.status, 404, `no signed-out vote through the showcase (${anon.status})`);
+        const cookie = String(anon.headers.get('set-cookie') || '').split(';')[0];
+        if (cookie) {
+            const read = await t.get(`/api/v1/showcase/rounds/${roundId}`, { cookie });
+            assert.strictEqual(read.status, 404, 'and nothing opens for that cookie');
+            assertBlind(read.text, 'the showcase read after a signed-out vote', NAMES);
+        }
+        const anonVotes = await t.ctx.s.db.value("SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1 AND voter_kind = 'anon'", [roundId]);
+        assert.strictEqual(Number(anonVotes), 0, 'no anonymous vote is stored on a clip round');
+        for (const model of ['qwen3-vl-4b', 'smolvlm2-500m']) {
+            const m = await t.get(`/api/v1/models/${model}`);
+            assert.ok(!m.text.includes(roundId), `the model summary of ${model} lists no clip round`);
+            assertBlind(m.text, `the model summary of ${model}`, ['moment-picker', 'vod_5021', 'abc.mp4', 'The cat walks onto the keyboard', 'Nothing happened worth a clip']);
+        }
+    });
+
     await check('after the vote, the names open for that voter only', async () => {
         const vote = await t.get('/battle', { as: pageVoter, headers: FORM, body: `battle=${battleId}&outcome=A` });
         assert.strictEqual(vote.status, 303, vote.text);
