@@ -409,11 +409,33 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
 }
 
 /**
+ * The minimum-sample check beside the gate (CMP-02). A row is not enough data when any attempt failed (crashed, timed
+ * out or gave no result: its cost and time are unknown, so the row's spend and speed cover only the rest), or when its
+ * cold or warm time has fewer than TRIAL_MIN measured trials (no median, so no time to compare). A row without the
+ * latency split says its times were not recorded. It warns; it never turns a verdict into a pass or a fail.
+ */
+function sampleCheck(e) {
+    const warnings = [];
+    const failed = e && Number.isFinite(e.failed_attempts) ? e.failed_attempts : 0;
+    if (failed > 0) warnings.push(`${failed} failed attempt${failed === 1 ? '' : 's'}`);
+    const latency = e && e.latency && typeof e.latency === 'object' ? e.latency : null;
+    if (!latency) warnings.push('times not recorded');
+    else for (const side of ['cold', 'warm']) {
+        const t = latency[side] && typeof latency[side] === 'object' ? latency[side] : {};
+        const n = Number.isSafeInteger(t.n) && t.n >= 0 ? t.n : 0;
+        if (n < TRIAL_MIN || !Number.isFinite(t.median)) warnings.push(`${side} time measured ${n} time${n === 1 ? '' : 's'}, need at least ${TRIAL_MIN}`);
+    }
+    return { enough: warnings.length === 0, warnings };
+}
+
+/**
  * The quality gate over a scoreRuns table (AL8: required before a ladder, role default or harness part changes).
  * The bar is the caller's, never invented here: at least one of min_pass_at_1, min_pass_at_k (each 0-1) or
  * max_cost_per_solved (USD, >= 0) must be set, and every row must meet every set threshold. A row on fewer than
  * TRIAL_MIN trials, or with a metric a set threshold needs unmeasured, is `insufficient` — never a pass, however
- * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free.
+ * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free. Each verdict also
+ * carries `sample` (sampleCheck: enough, warnings) and the whole carries `enough_data`, so a pass on a row with failed
+ * attempts or too few measured times is marked as not enough data; `ok` is unchanged by it.
  */
 function evaluateGate(entries, thresholds = {}) {
     const read = (key, lo, hi) => {
@@ -464,10 +486,12 @@ function evaluateGate(entries, thresholds = {}) {
             cost_per_solved: e.cost_per_solved == null ? null : e.cost_per_solved,
             verdict: insufficient ? 'insufficient' : reasons.length ? 'fail' : 'pass',
             reasons,
+            sample: sampleCheck(e),
         };
     });
     return {
         ok: verdicts.length > 0 && verdicts.every((v) => v.verdict === 'pass'),
+        enough_data: verdicts.length > 0 && verdicts.every((v) => v.sample.enough),
         thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost,
             ...(exactCap ? { max_cost_per_solved_exact: exactCap.text } : {}) },
         verdicts,
@@ -477,5 +501,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sampleCheck, sumMeasured, timeSpread,
 };

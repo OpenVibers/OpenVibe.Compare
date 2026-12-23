@@ -80,6 +80,13 @@ scheduled.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
 
+The gate (`--gate-min-pass1`, `--gate-min-passk`, `--gate-max-cost`) adds a minimum-sample warning to each verdict:
+`sample: { enough, warnings }`, and `enough_data` for the whole gate in the `--out` report. A row is not enough data
+when it has a failed attempt (its cost and time are unknown) or fewer than three measured cold or warm times (no
+median to compare); a row without the time split says its times were not recorded. The CLI prints the warnings on
+the row's line and `gate sample: NOT ENOUGH DATA` before the overall line. The warning never turns a verdict into a
+pass or a fail.
+
 Each task in `POST /api/v1/runs` may carry `failed`: `true` when the attempt crashed, timed out or gave no result,
 `false` when it finished. Bench stores the mark with the task and returns it on the task when the run is read back;
 it is not part of the `bench.run` document. Any other value is refused, `null` included (leave the field out when
