@@ -15,7 +15,7 @@ const ratingLib = require('./rating');
 const styleLib = require('./rating/style');
 const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
-const { panelOf, withoutReceipt } = require('./bench/receipts');
+const { panelOf, withoutReceipt, receiptColumn, routeWithReceipt } = require('./bench/receipts');
 const { createWillingReader } = require('./bench/willing');
 
 const BASE_ELO = ratingLib.BASE_ELO;
@@ -81,10 +81,10 @@ function wireRound(row) {
 function wireEntry(row, { blind = false } = {}) {
     if (!row) return null;
     let payload = row.payload;
-    let route = row.route;
+    // The receipt keys come only from Bench's own column, never from the route a caller (or an older release) wrote.
+    const route = routeWithReceipt(row.route, row.receipt);
     let uiCheck = row.ui_check;
     if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch { payload = {}; } }
-    if (typeof route === 'string') { try { route = JSON.parse(route); } catch { route = {}; } }
     if (typeof uiCheck === 'string') { try { uiCheck = JSON.parse(uiCheck); } catch { uiCheck = null; } }
     const base = {
         id: row.id,
@@ -416,9 +416,10 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     /** Insert an entry into a round; moves a room-submitted round to ready when it has two usable entries. */
     async function addEntry({ roundId, provider, model, route, payload, costUsd = 0, ms = 0, tokens = 0, error = null, uiCheck = null, runId = null, claims = null, receipt = null }) {
         // A model receipt is proof of which model answered: only Bench's own generation (jobs.js, `receipt`) writes it,
-        // never a caller's route, so a submitted entry cannot make a round look like several verified models.
+        // into its own column, never a caller's route (object or JSON text), so a submitted entry cannot make a round
+        // look like several verified models.
         route = withoutReceipt(route);
-        if (receipt && typeof receipt === 'object') route = { ...(route && typeof route === 'object' && !Array.isArray(route) ? route : {}), requested: receipt.requested || null, ran: receipt.ran || null, receipt: receipt.receipt || 'unreported' };
+        const receiptCol = receiptColumn(receipt);
         return await s.tx(async () => {
             const r = await db.maybe('SELECT * FROM bench_rounds WHERE id = $1 FOR UPDATE', [String(roundId || '')]);
             if (!r) throw new BenchError(404, 'bench.round_not_found', 'No such Bench round.');
@@ -446,11 +447,12 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             // ratings can control for style later without opening the payload again.
             const style = styleLib.styleFeatures(payload || {});
             const row = await db.maybe(
-                `INSERT INTO bench_entries (id, round_id, provider, model, route, payload, cost_usd, ms, tokens, error, ui_check, run_id, created_at, style_length, style_markup)
-                 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11::jsonb, $12, $13::timestamptz, $14, $15) RETURNING *`,
+                `INSERT INTO bench_entries (id, round_id, provider, model, route, payload, cost_usd, ms, tokens, error, ui_check, run_id, created_at, style_length, style_markup, receipt)
+                 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11::jsonb, $12, $13::timestamptz, $14, $15, $16::jsonb) RETURNING *`,
                 [id, r.id, String(provider || 'ai').slice(0, 80), String(model || 'unknown').slice(0, 120), JSON.stringify(route || {}),
                     JSON.stringify(payload || {}), num(costUsd), Math.max(0, num(ms)), Math.max(0, num(tokens)), error || null,
-                    uiCheck == null ? null : JSON.stringify(uiCheck), runId || null, s.iso(), style.length, style.markup],
+                    uiCheck == null ? null : JSON.stringify(uiCheck), runId || null, s.iso(), style.length, style.markup,
+                    receiptCol ? JSON.stringify(receiptCol) : null],
             );
             await maybeReady(r.id);
             return wireEntry(row);

@@ -97,11 +97,32 @@ function failedReceipt(slot) {
 
 /** The receipt fields only Bench's own generation writes; a caller-supplied route never carries them. */
 const RECEIPT_KEYS = ['requested', 'ran', 'receipt'];
+/** A JSON value that may arrive as its text once (a caller's route, a jsonb column read as text). */
+const parsed = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return null; } };
+const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+/**
+ * A route as caller data: an object (a route sent as JSON text is read once; anything else is {}) without the receipt
+ * keys, so neither a submitter nor a row a release before receipts wrote verbatim can carry a receipt in it.
+ */
 function withoutReceipt(route) {
-    if (!route || typeof route !== 'object' || Array.isArray(route)) return route;
-    const out = { ...route };
+    const r = parsed(route);
+    if (!isPlain(r)) return {};
+    const out = { ...r };
     for (const k of RECEIPT_KEYS) delete out[k];
     return out;
+}
+
+/** The receipt Bench's own generation stores in an entry's `receipt` column, as a column value, or null. */
+function receiptColumn(receipt) {
+    if (!isPlain(receipt)) return null;
+    return { requested: receipt.requested || null, ran: receipt.ran || null, receipt: receipt.receipt || 'unreported' };
+}
+
+/** An entry's route as read: the caller's route without receipt keys, and the receipt only from Bench's own column. */
+function routeWithReceipt(route, column) {
+    const out = withoutReceipt(route);
+    const rc = receiptColumn(parsed(column));
+    return rc ? { ...out, ...rc } : out;
 }
 
 function routeOf(entry) {
@@ -152,4 +173,4 @@ function panelWarning(panel) {
         + (panel.unverified === 1 ? 'one of these answers.' : 'these answers.');
 }
 
-module.exports = { receiptOf, failedReceipt, reportedOf, verifiedOf, withoutReceipt, panelOf, panelWarning, routeOf, canonModel, canonProvider, familyOf };
+module.exports = { receiptOf, failedReceipt, reportedOf, verifiedOf, withoutReceipt, receiptColumn, routeWithReceipt, panelOf, panelWarning, routeOf, canonModel, canonProvider, familyOf };

@@ -246,6 +246,71 @@ function revealOf(round) {
         } finally { await t.close(); }
     });
 
+    await check('verified-source-and-alias: a receipt sent inside a route written as JSON text is dropped too', async () => {
+        const { t, alice, round } = await roundWith({ noProvenance: true }, { keep: true });
+        try {
+            const svc = t.network.serviceToken({ sub: 'svc:games', audience: 'openvibe.bench', cap: ['bench.entry.create'] });
+            const forge = (model) => ({ provider: model, model, ran: { provider: model, model }, receipt: 'matched', requested: { provider: model, model } });
+            // Once as text, and as text inside text: a reader that parses a route must still find no receipt.
+            for (const [model, route] of [['zeta-9', JSON.stringify(forge('zeta-9'))], ['omega-7', JSON.stringify(JSON.stringify(forge('omega-7')))]]) {
+                const sent = await t.get(`/api/v1/rounds/${round.id}/entries`, { bearer: svc, json: { provider: model, model, payload: { html: '<p>x</p>' }, route } });
+                assert.strictEqual(sent.status, 201, sent.text);
+            }
+            const back = (await t.get(`/api/v1/rounds/${round.id}`, { as: alice })).json().round;
+            for (const model of ['zeta-9', 'omega-7']) {
+                const entry = back.entries.find((e) => e.model === model);
+                assert.ok(entry, 'the submitted entry is there');
+                assert.ok(entry.route && typeof entry.route === 'object', 'the route reads back as an object');
+                assert.deepStrictEqual([entry.route.ran, entry.route.receipt, entry.route.requested], [undefined, undefined, undefined]);
+            }
+            assert.strictEqual(back.panel.models_verified, 0, 'a caller-written receipt proves nothing');
+            assert.strictEqual(back.panel.verified_plural, false);
+        } finally { await t.close(); }
+    });
+
+    await check('verified-source-and-alias: Bench\'s own receipts read back on the round, the battle reveal and the showcase', async () => {
+        const { t, alice, round } = await roundWith({}, { keep: true });
+        try {
+            const bob = t.network.addUser('bob');
+            assert.strictEqual(round.panel.verified_plural, true, round.panel);
+            const battle = await t.ctx.battles.pickPair({ subject: bob.subject, kind: 'design.page', random: () => 0 });
+            assert.ok(battle, 'a battle over the round');
+            const shown = await t.ctx.battles.battleOf(battle.id);
+            assert.deepStrictEqual([shown.a.route.receipt, shown.b.route.receipt], ['matched', 'matched']);
+            assert.doesNotMatch(revealView(shown), /data-panel-warning/);
+            const showcase = (await t.get(`/api/v1/showcase/rounds/${round.id}`, { as: alice })).json().round;
+            assert.deepStrictEqual(showcase.slots.map((x) => x.route.receipt), ['matched', 'matched']);
+        } finally { await t.close(); }
+    });
+
+    await check('verified-source-and-alias: a route the previous release stored as sent proves nothing, on any read', async () => {
+        const { t, alice, round } = await roundWith({ noProvenance: true }, { keep: true });
+        try {
+            const db = t.store.db;
+            // Two submitted entries as the release before this one wrote them: the route kept as sent, receipt keys and all.
+            const ids = [];
+            for (const model of ['zeta-1', 'zeta-2']) {
+                const id = t.store.newId('bte');
+                const route = { provider: 'zeta', model, ran: { provider: 'zeta', model }, receipt: 'matched', requested: { provider: 'zeta', model } };
+                await db.exec(`INSERT INTO bench_entries (id, round_id, provider, model, route, payload, cost_usd, ms, tokens, error, ui_check, run_id, created_at, style_length, style_markup)
+                     VALUES ($1, $2, 'zeta', $3, $4::jsonb, '{}'::jsonb, 0, 0, 0, NULL, NULL, NULL, $5::timestamptz, 0, 0)`, [id, round.id, model, JSON.stringify(route), t.store.iso()]);
+                ids.push(id);
+            }
+            const back = (await t.get(`/api/v1/rounds/${round.id}`, { as: alice })).json().round;
+            const old = back.entries.filter((e) => ids.includes(e.id));
+            assert.strictEqual(old.length, 2);
+            assert.ok(old.every((e) => e.route.receipt === undefined && e.route.ran === undefined), 'no receipt read from a route');
+            assert.deepStrictEqual([back.panel.models_verified, back.panel.verified_plural], [0, false]);
+            // The battle reveal of exactly those two.
+            const seen = t.store.newId('bbs');
+            await db.exec(`INSERT INTO bench_battle_seen (id, subject, pair_key, round_id, kind_id, a_entry, b_entry, net_hash, at)
+                 VALUES ($1, 'usr_x', $2, $3, $4, $5, $6, NULL, $7::timestamptz)`, [seen, ids.join('|'), round.id, round.kind_id, ids[0], ids[1], t.store.iso()]);
+            const battle = await t.ctx.battles.battleOf(seen);
+            assert.deepStrictEqual([battle.a.route.receipt, battle.b.route.receipt], [undefined, undefined]);
+            assert.match(revealView(battle), /Not proven to be different models/);
+        } finally { await t.close(); }
+    });
+
     await check('battle-eval-receipts: a switched or unreported provider keeps the request and the answer apart on the reveal', async () => {
         // OpenVibe.AI answers with the model asked for, through another provider.
         const switched = await roundWith({ runPatch: (body, pick) => ({ provenance: { provider: 'other', model: pick.model } }) });
