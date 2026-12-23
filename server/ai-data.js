@@ -332,8 +332,16 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         if (kinds && !kind) return null;
         const kindBenchmarks = benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks)
             ? benchmarks.data.benchmarks.filter((b) => b.kind === kindId) : [];
-        const rankings = await Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score')));
-        return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
+        // Plan 71 CMP-02: the codes.ticket board also reads each suite's whole-ticket table. A suite list that failed is
+        // null (the page says so), never "no suites"; other kinds get undefined and read nothing.
+        const ticketKind = kindId === 'codes.ticket';
+        const [rankings, ticketReads] = await Promise.all([
+            Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score'))),
+            ticketKind ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'tickets'))) : [],
+        ]);
+        const listed = !!(benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks));
+        const tickets = !ticketKind ? undefined : !listed ? null : kindBenchmarks.map((b, i) => ({ id: b.id, title: b.title, read: ticketReads[i] }));
+        return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, tickets, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview, ...ticketReads].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
 
     async function benchmarkPage(benchmarkId) {

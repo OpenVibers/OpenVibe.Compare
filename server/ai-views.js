@@ -778,6 +778,7 @@ function boardPage(data = {}) {
     const body = head + benchState(data.stale)
         + `<section aria-label="${esc(TABS.find((t) => t.key === tab)?.label || 'Board')}">${content}</section>`
         + (registryRows.length ? kit.section({ title: 'Verified runs on this task kind', count: registryRows.length, body: (registryRows.length > 1 ? scoreCostChart(registryRows.map((r) => ({ model: r.model, score: r.score, cost_usd: r.cost, ms: r.speed, runs: r.runs, last_run: r.last_run }))) : '') + registryTable }) : '')
+        + ticketSuites(data.tickets)
         + kit.section({ title: 'Latest runs', count: latestRows.length, body: lastRunTable })
         + `<p class="ai-fine">Download the <a href="${BENCH_API}/api/v1/datasets/${encodeURIComponent(kindId)}.jsonl">dataset JSONL</a> from Bench.</p>`
         + mineNote('Ran this task kind yourself?');
@@ -816,7 +817,7 @@ const failedCell = (e) => {
     const why = esc(marked != null && of != null ? `${marked} of ${of} tries marked failed or not` : 'not every try is known to be marked failed or not');
     return f > 0 ? `<span title="${why}">at least ${esc(String(Math.round(f)))}</span>` : `<span title="${why}">—</span>`;
 };
-function ticketBoard(read) {
+function ticketBoard(read, { title = 'Whole tickets', lead = '' } = {}) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
@@ -834,7 +835,14 @@ function ticketBoard(read) {
                 k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
                 failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
-    return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
+    return kit.section({ title, count: entries ? entries.length : null, body: lead + body });
+}
+// The codes.ticket kind board: the same table once per ticket suite, each linked to its own page. A suite list that
+// could not be read says so; it is never shown as "no suites".
+function ticketSuites(suites) {
+    if (suites === undefined) return '';
+    if (suites === null) return kit.section({ title: 'Whole tickets', body: kit.notice({ kind: 'info', text: 'The ticket tables come back as soon as Bench answers.' }) });
+    return suites.map((s) => ticketBoard(s.read || null, { title: `Whole tickets: ${s.title || s.id}`, lead: `<p class="ai-fine ai-suite-link"><a href="/ai/${encodeURIComponent(s.id)}">Open this suite</a></p>` })).join('');
 }
 
 function benchmarkPage(data = {}) {
