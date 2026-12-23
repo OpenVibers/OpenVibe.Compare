@@ -12,6 +12,7 @@ const { canViewBenchmark } = require('./registry');
 const CONFIRM_ABOVE_USD = 1;
 const MAX_CAP_USD = 1000;
 const HARNESS_TTL_MS = 10 * 60 * 1000;
+const REPEAT_WINDOW_MS = 60 * 1000;
 
 /**
  * A person's spending cap (`max_usd`): absent, null or '' is no cap; otherwise a plain decimal above 0 and at most
@@ -85,6 +86,12 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
      * the cap is refused, and so is a capped run of a benchmark with no per-task dollar limit, whose cost nobody can
      * bound. Codes stops each task at that per-task limit, but a task's last answer can go a little past it.
      */
+    // A start being handed to Codes, and one Codes took in the last minute, by person and choice: the same start sent
+    // again (a double click, two tabs, a client that retried) gets the first answer instead of a second run, so a run
+    // capped at $5 cannot become two.
+    const starting = new Map();
+    const started = new Map();
+
     async function launch({ principal, id, models, harnesses, repeat, confirm, maxUsd }) {
         const fail = (status, code, detail) => ({ status, body: { code, detail } });
         if (!principal || principal.kind !== 'user') return fail(403, 'bench.person_required', 'Sign in as the person who will run this benchmark.');
@@ -122,23 +129,41 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             return { status: 409, body: { code: 'bench.confirm_cost', cost_estimate_usd: cost, confirm_required: true, ...capped, ...(cost == null ? { detail: 'This benchmark sets no dollar limit per task, so its cost depends on the models.' } : {}) } };
         }
         if (!codesTokens) return fail(503, 'bench.runner_unavailable', 'Bench has no Network client credentials for Codes.');
-        try {
-            const url = new URL(`/api/v1/benchmarks/${encodeURIComponent(String(id))}/run`, config.codesRunUrl).toString();
-            const response = await fetchImpl(url, {
-                method: 'POST',
-                headers: { ...(await codesTokens.authHeaders()), 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token },
-                body: JSON.stringify({ benchmark: String(id), models, harnesses, repeat }),
-                signal: AbortSignal.timeout(15000),
-            });
-            const body = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                return fail(response.status < 500 ? response.status : 502, body.code || 'bench.runner_failed', body.detail || body.message || 'Codes could not start this benchmark.');
+        // Codes reads the definition itself after this: it is handed the version checked above (`<id>@<version>`), not
+        // the newest one, which may have been frozen since with a higher limit or more tasks.
+        const ref = `${definition.benchmark.id}@${definition.version.version}`;
+        const key = JSON.stringify([principal.subject, ref, models, harnesses, repeat, cap.cap == null ? null : String(cap.cap)]);
+        const now = Date.now();
+        for (const [k, v] of started) if (now - v.at > REPEAT_WINDOW_MS) started.delete(k);
+        if (started.has(key)) return started.get(key).out;
+        if (starting.has(key)) return starting.get(key);
+        const pending = (async () => {
+            // The version must still be the one checked, and it is not edited in place from now on (registry.saveDraft).
+            if (!await registry.markLaunched(definition.benchmark.id, definition.version.version, definition.version.hash)) {
+                return fail(409, 'bench.version_changed', 'This benchmark changed while the run was being checked. Look at it again, then start the run.');
             }
-            return { status: 202, body: { ...body, cost_estimate_usd: cost, ...capped, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
-        } catch (err) {
-            log.warn('[OpenVibe.Bench] starting a Codes run failed:', (err && err.message) || err);
-            return fail(502, 'bench.runner_failed', 'Codes did not answer. Try again in a minute.');
-        }
+            try {
+                const url = new URL(`/api/v1/benchmarks/${encodeURIComponent(ref)}/run`, config.codesRunUrl).toString();
+                const response = await fetchImpl(url, {
+                    method: 'POST',
+                    headers: { ...(await codesTokens.authHeaders()), 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token },
+                    body: JSON.stringify({ benchmark: ref, models, harnesses, repeat }),
+                    signal: AbortSignal.timeout(15000),
+                });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    return fail(response.status < 500 ? response.status : 502, body.code || 'bench.runner_failed', body.detail || body.message || 'Codes could not start this benchmark.');
+                }
+                const out = { status: 202, body: { ...body, cost_estimate_usd: cost, ...capped, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
+                started.set(key, { at: Date.now(), out });
+                return out;
+            } catch (err) {
+                log.warn('[OpenVibe.Bench] starting a Codes run failed:', (err && err.message) || err);
+                return fail(502, 'bench.runner_failed', 'Codes did not answer. Try again in a minute.');
+            }
+        })();
+        starting.set(key, pending);
+        try { return await pending; } finally { starting.delete(key); }
     }
 
     // The harnesses Codes offers, for the run form: read from Codes and kept ten minutes. Unreachable, the form falls

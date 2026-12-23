@@ -364,8 +364,8 @@ function createPageRoutes(ctx) {
         const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.ref, models, harnesses, repeat, confirm: b.confirm === '1', maxUsd });
         if (out.status === 202) return res.redirect(303, out.body.tasks_url || config.codesRunUrl);
         if (out.status === 404) return notFound(req, res, 'benchmark');
-        if (out.status === 409) return runFormPage(req, res, { picked, confirm: out.body.cost_estimate_usd == null ? 'unknown' : out.body.cost_estimate_usd, cap: out.body.max_usd == null ? null : out.body.max_usd });
-        return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: out.status === 400 || out.status === 422 ? out.status : 200 });
+        if (out.status === 409 && out.body.confirm_required) return runFormPage(req, res, { picked, confirm: out.body.cost_estimate_usd == null ? 'unknown' : out.body.cost_estimate_usd, cap: out.body.max_usd == null ? null : out.body.max_usd });
+        return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: [400, 409, 422].includes(out.status) ? out.status : 200 });
     });
 
     r.get('/runs/:id', async (req, res) => {

@@ -486,9 +486,13 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                 version,
                 ...(mergedTasks ? { tasks: mergedTasks.map(contractTask) } : {}),
             };
-            await db.exec(
-                'UPDATE bench_benchmark_versions SET definition = $1::jsonb, hash = $2 WHERE benchmark_id = $3 AND version = $4',
+            // Not once a run of it went to openvibe.codes: Codes reads this version after Bench checked its cost.
+            const edited = await db.maybe(
+                'UPDATE bench_benchmark_versions SET definition = $1::jsonb, hash = $2 WHERE benchmark_id = $3 AND version = $4 AND launched_at IS NULL RETURNING version',
                 [JSON.stringify(next), hashDefinition(next), benchmark.id, version]);
+            if (!edited) {
+                return refusal(409, 'bench.version_frozen', 'A version started on openvibe.codes never changes again. Freeze a new version instead.');
+            }
             if (mergedTasks) await replaceTaskMeta(benchmark.id, version, mergedTasks);
             await db.exec('UPDATE bench_benchmarks SET updated_at = $1::timestamptz WHERE id = $2', [s.iso(), benchmark.id]);
             return { ok: true, version: await getVersion(benchmark.id, version) };
@@ -497,6 +501,17 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         await db.exec('UPDATE bench_benchmarks SET draft = $1::jsonb, updated_at = $2::timestamptz WHERE id = $3',
             [JSON.stringify(draft), s.iso(), benchmark.id]);
         return { ok: true, draft };
+    }
+
+    /**
+     * Mark a version as handed to openvibe.codes, only while it is still the one that was checked (its hash). After
+     * this it is never edited in place. False when the version changed (or went) since the check.
+     */
+    async function markLaunched(benchmarkId, version, hash) {
+        const row = await db.maybe(
+            'UPDATE bench_benchmark_versions SET launched_at = COALESCE(launched_at, $4::timestamptz) WHERE benchmark_id = $1 AND version = $2 AND hash = $3 RETURNING version',
+            [String(benchmarkId || ''), num(version), String(hash || ''), s.iso()]);
+        return Boolean(row);
     }
 
     /** Freeze the working copy (or a body definition) into the next immutable version. */
@@ -1442,7 +1457,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     }
 
     return {
-        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion,
+        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched,
         forkBenchmark, setVisibility, findShared, publicDatasetLines,
         listBenchmarks, publishRun, getRun, compareRuns, rankings, percentile, listRuns, modelSummary, runCounts,
         runActivity, overview, modelDetail,

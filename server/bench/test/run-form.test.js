@@ -8,28 +8,46 @@
  * token, and the browser lands on the person's task list; a cross-site form post is refused; the API answers the same
  * way (409 with the estimate, then 202). A spending cap (`max_usd`) refuses a bad value, a run whose top cost is above
  * it and a capped run with no per-task dollar limit, before anything reaches Codes; the form keeps the typed cap.
+ * Codes is handed the version that was checked, and that version is not edited in place once it is on its way; the
+ * same start sent twice is one run.
  */
 const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
+/**
+ * A stand-in for Codes' POST /api/v1/benchmarks/:id/run. With `bench` set it does what Codes does: reads the definition
+ * back from Bench by the id in its path, as the executor, and keeps what it read in `read`. `beforeRead` runs first
+ * (something that happens while the start is on its way); `status` makes it answer something else than 202.
+ */
 function fakeCodes() {
     const calls = [];
+    const codes = { calls, read: [], bench: null, beforeRead: null, status: 202, sessions: 0 };
     const server = http.createServer((req, res) => {
         let body = '';
         req.on('data', (c) => { body += c; });
-        req.on('end', () => {
+        req.on('end', async () => {
             calls.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null });
             res.setHeader('content-type', 'application/json');
             if (req.url === '/api/v1/harnesses') return res.end(JSON.stringify({ harnesses: [{ id: 'claude-code', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }] }));
-            if (/^\/api\/v1\/benchmarks\/[^/]+\/run$/.test(req.url) && req.method === 'POST') {
-                res.statusCode = 202;
-                return res.end(JSON.stringify({ session: 'ses_1', tasks: [{ id: 'tsk_1' }], task: { id: 'tsk_1' }, total: 1 }));
+            const run = /^\/api\/v1\/benchmarks\/([^/]+)\/run$/.exec(req.url);
+            if (run && req.method === 'POST') {
+                if (codes.beforeRead) { const hook = codes.beforeRead; codes.beforeRead = null; await hook(); }
+                if (codes.bench) {
+                    const id = decodeURIComponent(run[1]);
+                    const got = await fetch(`${codes.bench.base}/api/v1/benchmarks/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${codes.bench.token}` } });
+                    const d = await got.json();
+                    codes.read.push({ id, status: got.status, version: d.version && d.version.version, usd: d.definition && d.definition.limits && d.definition.limits.usd, tasks: d.definition && d.definition.tasks && d.definition.tasks.length });
+                }
+                res.statusCode = codes.status;
+                if (codes.status !== 202) return res.end(JSON.stringify({ code: 'codes.unavailable', detail: 'Codes is restarting.' }));
+                codes.sessions += 1;
+                return res.end(JSON.stringify({ session: `ses_${codes.sessions}`, tasks: [{ id: 'tsk_1' }], task: { id: 'tsk_1' }, total: 1 }));
             }
             res.statusCode = 404; res.end('{}');
         });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, calls, close: () => server.close() })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(Object.assign(codes, { url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }))));
 }
 
 (async () => {
@@ -184,6 +202,137 @@ function fakeCodes() {
         const go = await t.get(`/api/v1/benchmarks/${exact}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: '0.5' } });
         assert.strictEqual(go.status, 202, go.text);
         assert.strictEqual(starts(), before + 1);
+    });
+
+    // From here the fake Codes reads the definition back from Bench as Codes does, by the id Bench handed it.
+    codes.bench = { base: t.base, token: publisher };
+    const definitionWith = (title, usd) => ({
+        title, description: 'For the cap tests.', kind: 'games.play', tags: [], visibility: 'public',
+        tasks: [{ id: 't1', prompt: 'Make a game.', files: [], expected: null, holdout: false }, { id: 't2', prompt: 'Make another.', files: [], expected: null, holdout: false }],
+        judges: [{ type: 'game_outcome', version: '1.0', config: {} }], scoring: { method: 'mean', scale: { min: 0, max: 100 } },
+        limits: { ms: 60000, tokens: 100000, usd }, matrix: { models: [], harnesses: [] },
+    });
+
+    await check('max_usd: a version frozen while the start is on its way is not what Codes runs; the checked one is', async () => {
+        // $1 cap, 2 tasks × $0.5: fits. The owner freezes version 2 at $100 a task before Codes reads the definition.
+        const bid = await withLimit('Race arena', 0.5);
+        let v2 = null;
+        codes.beforeRead = async () => { v2 = await t.get(`/api/v1/benchmarks/${bid}/versions`, { bearer: publisher, json: definitionWith('Race arena', 100) }); };
+        const go = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 1 } });
+        assert.strictEqual(v2.status, 201, v2.text);
+        assert.strictEqual(go.status, 202, go.text);
+        const read = codes.read.at(-1);
+        assert.strictEqual(read.id, `${bid}@1`, 'Codes is handed the version that was checked');
+        assert.deepStrictEqual([read.status, read.version, read.usd], [200, 1, 0.5], 'Codes runs version 1 at $0.50 a task, not version 2 at $100');
+        assert.strictEqual(codes.calls.filter((c) => c.method === 'POST').at(-1).body.benchmark, `${bid}@1`);
+    });
+
+    await check('max_usd: a version handed to Codes is not edited in place afterwards, nor while it is on its way', async () => {
+        const bid = await withLimit('In-place arena', 0.5);
+        // The owner raises version 1's limit in place while the start is on its way to Codes.
+        let during = null;
+        codes.beforeRead = async () => { during = await t.get(`/api/v1/benchmarks/${bid}`, { bearer: publisher, method: 'PUT', json: { version: 1, limits: { ms: 60000, tokens: 100000, usd: 100 } } }); };
+        const go = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 1 } });
+        assert.strictEqual(during.status, 409, during.text);
+        assert.strictEqual(during.json().code, 'bench.version_frozen');
+        assert.strictEqual(go.status, 202, go.text);
+        assert.deepStrictEqual([codes.read.at(-1).version, codes.read.at(-1).usd], [1, 0.5], 'Codes reads the limit that was checked');
+        const later = await t.get(`/api/v1/benchmarks/${bid}`, { bearer: publisher, method: 'PUT', json: { version: 1, limits: { ms: 60000, tokens: 100000, usd: 100 } } });
+        assert.strictEqual(later.status, 409, later.text);
+        const now = await t.get(`/api/v1/benchmarks/${bid}@1`, { bearer: publisher });
+        assert.strictEqual(now.json().definition.limits.usd, 0.5);
+        // A version never started is still edited in place, as before.
+        const fresh = await withLimit('Never started arena', 0.5);
+        const edit = await t.get(`/api/v1/benchmarks/${fresh}`, { bearer: publisher, method: 'PUT', json: { version: 1, limits: { ms: 60000, tokens: 100000, usd: 0.75 } } });
+        assert.strictEqual(edit.status, 200, edit.text);
+    });
+
+    await check('max_usd: a version edited between the cap check and the start is refused; nothing reaches Codes', async () => {
+        const bid = await withLimit('Edited arena', 0.5);
+        const registry = t.ctx.registry;
+        const getDefinition = registry.getDefinition;
+        // The launcher has read version 1 at $0.5; before it hands the run over, version 1 is raised to $100 in place.
+        let edit = null;
+        registry.getDefinition = async (...args) => {
+            registry.getDefinition = getDefinition;
+            const out = await getDefinition(...args);
+            edit = await t.get(`/api/v1/benchmarks/${bid}`, { bearer: publisher, method: 'PUT', json: { version: 1, limits: { ms: 60000, tokens: 100000, usd: 100 } } });
+            return out;
+        };
+        const before = starts();
+        const api = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 1 } });
+        assert.strictEqual(registry.getDefinition, getDefinition);
+        assert.strictEqual(edit.status, 200, edit.text);
+        assert.strictEqual(api.status, 409, api.text);
+        assert.strictEqual(api.json().code, 'bench.version_changed');
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+        // Checked again, the new $100 limit is over the $1 cap.
+        const again = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 1 } });
+        assert.strictEqual(again.status, 422, again.text);
+        assert.strictEqual(again.json().code, 'bench.run_over_cap');
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+        // The run form, the same: it says so, and does not ask for a confirmation instead.
+        const other = await withLimit('Edited form arena', 0.5);
+        registry.getDefinition = async (...args) => {
+            registry.getDefinition = getDefinition;
+            const out = await getDefinition(...args);
+            edit = await t.get(`/api/v1/benchmarks/${other}`, { bearer: publisher, method: 'PUT', json: { version: 1, limits: { ms: 60000, tokens: 100000, usd: 100 } } });
+            return out;
+        };
+        const form = await t.get(`/benchmarks/${other}/run`, { as: alice, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams([['models', 'm'], ['harnesses', 'codex'], ['repeat', '1'], ['confirm', '1'], ['max_usd', '1']]).toString() });
+        assert.strictEqual(edit.status, 200, edit.text);
+        assert.strictEqual(form.status, 409, form.text);
+        assert.match(form.text, /role="alert">This benchmark changed while the run was being checked/);
+        assert.doesNotMatch(form.text, /Confirm and start/);
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+    });
+
+    await check('max_usd: the same start sent twice at once, or again a moment later, is one run on Codes', async () => {
+        const bid = await withLimit('Twice arena', 1);
+        const body = { models: ['model-a'], harnesses: ['codex'], repeat: 1, confirm: true, max_usd: 2 };
+        const before = starts();
+        const [a, b] = await Promise.all([1, 2].map(() => t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: body })));
+        assert.deepStrictEqual([a.status, b.status], [202, 202], a.text + b.text);
+        assert.strictEqual(a.json().session, b.json().session, 'both answers name the one run');
+        assert.strictEqual(starts(), before + 1, 'a $2 cap clicked twice is one $2 run, not two');
+        const form = () => t.get(`/benchmarks/${bid}/run`, { as: alice, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams([['models', 'model-a'], ['harnesses', 'codex'], ['repeat', '1'], ['confirm', '1'], ['max_usd', '2']]).toString() });
+        const again = await form();
+        assert.strictEqual(again.status, 303, again.text);
+        assert.strictEqual(starts(), before + 1, 'the form sent again lands on the same run');
+        // Another person, or other choices, are another start.
+        const bob = t.network.addUser('bob-twice');
+        assert.strictEqual((await t.get(`/api/v1/benchmarks/${bid}/run`, { as: bob, json: body })).status, 202);
+        assert.strictEqual((await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { ...body, max_usd: 3 } })).status, 202);
+        assert.strictEqual(starts(), before + 3);
+    });
+
+    await check('max_usd: a start Codes refused is not remembered; sent again it reaches Codes again', async () => {
+        const bid = await withLimit('Refused arena', 0.25);
+        const body = { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 1 };
+        codes.status = 503;
+        const before = starts();
+        const failed = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: body });
+        codes.status = 202;
+        assert.strictEqual(failed.status, 502, failed.text);
+        const go = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: body });
+        assert.strictEqual(go.status, 202, go.text);
+        assert.strictEqual(starts(), before + 2);
+    });
+
+    await check('a run Codes publishes for `<id>@<version>` (it names it `<id>@<version>@<version>`) is recorded, once', async () => {
+        const bid = await withLimit('Publish arena', 0.25);
+        const doc = { id: 'brn_01MAH3B2C6S9B7NM6J568A2QGA', benchmark: `${bid}@1@1`, model: 'm', provider: 'p', route: { provider: 'p', model: 'm' },
+            harness: { name: 'codex', version: '1' }, settings: {}, executor: { kind: 'codes', id: 'tsk_1' }, session: `${bid}@1:1:x`,
+            tasks: [{ task_id: 't1', score: 50, cost_usd: 0.01, ms: 10, tokens: 10, artifacts: [] }], score: 50, cost_usd: 0.01, ms: 10, tokens: 10 };
+        const first = await t.get('/api/v1/runs', { bearer: publisher, json: doc });
+        assert.strictEqual(first.status, 201, first.text);
+        assert.strictEqual(first.json().run.benchmark, `${bid}@1`);
+        assert.strictEqual(first.json().run.provenance, 'verified');
+        const again = await t.get('/api/v1/runs', { bearer: publisher, json: doc });
+        assert.ok(again.status === 200 || again.status === 201, again.text);
+        assert.strictEqual(again.json().run.id, 'brn_01MAH3B2C6S9B7NM6J568A2QGA');
     });
 
     await check('stop', async () => { await t.close(); codes.close(); });
