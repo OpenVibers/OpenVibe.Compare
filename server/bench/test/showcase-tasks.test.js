@@ -7,7 +7,8 @@
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 const { SHOWCASE_TASKS, seedShowcaseTasks } = require('../server/bench/seed-tasks');
-const { SHOWCASE_KIND_IDS } = require('../server/kinds');
+const { seedBenchmarks } = require('../server/bench/seed-benchmarks');
+const { SHOWCASE_KIND_IDS, kindById } = require('../server/kinds');
 
 (async () => {
     const t = await boot();
@@ -124,6 +125,70 @@ const { SHOWCASE_KIND_IDS } = require('../server/kinds');
         const page = await t.get('/gallery?kind=live.clip');
         assert.ok(!page.text.includes('A held-out stream.'), 'nor on the gallery page');
         assert.strictEqual((await t.get('/api/v1/showcase/pairs?kind=live.clip')).json().count, 0);
+    });
+
+    await check('another account\'s private task with a showcase prompt does not stop the seed', async () => {
+        const x = SHOWCASE_TASKS.filter((y) => y.kind === 'design.svg').slice(-1)[0];
+        await db.exec("DELETE FROM bench_tasks WHERE created_by = 'showcase:seed' AND kind_id = $1 AND prompt = $2", [x.kind, x.prompt]);
+        const copy = await t.get('/api/v1/kinds/' + x.kind + '/tasks', { as: alice, json: { prompt: x.prompt, public: false } });
+        assert.strictEqual(copy.status, 201, copy.text);
+        await seedShowcaseTasks(t.ctx.s, t.ctx.bench);
+        const seeded = await db.many("SELECT id FROM bench_tasks WHERE kind_id = $1 AND prompt = $2 AND created_by = 'showcase:seed' AND public = true", [x.kind, x.prompt]);
+        assert.strictEqual(seeded.length, 1, 'the showcase\'s own public task is made');
+        const out = await tasks();
+        assert.strictEqual(out.tasks.find((y) => y.prompt === x.prompt).in_bench, true);
+        assert.strictEqual(out.in_bench, 40);
+    });
+
+    await check('a private kind\'s round does not open or take a vote through the showcase', async () => {
+        const rd = (await db.maybe("SELECT id FROM bench_rounds WHERE kind_id = 'live.clip' LIMIT 1")).id;
+        assert.strictEqual((await t.get('/api/v1/rounds/' + rd)).status, 404, 'the round API hides it');
+        const open = await t.get('/api/v1/showcase/rounds/' + rd);
+        assert.strictEqual(open.status, 404, 'nor does the showcase name its prompt: ' + open.text);
+        assert.ok(!open.text.includes('A held-out stream.'));
+        const vote = await t.get('/api/v1/showcase/rounds/' + rd + '/vote', { as: bob, json: { outcome: 'A' } });
+        assert.strictEqual(vote.status, 404, vote.text);
+        assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1', [rd]), 0, 'no vote on it');
+    });
+
+    const ours = async (kind) => db.many("SELECT id, visibility, latest_version FROM bench_benchmarks WHERE owner = 'openvibe' AND kind = $1", [kind]);
+
+    await check('two benchmark seeders at once (two boots) still make a kind\'s benchmark once', async () => {
+        await db.exec("DELETE FROM bench_benchmarks WHERE owner = 'openvibe' AND kind = 'design.model3d'");
+        await Promise.all([seedBenchmarks(t.ctx.s, t.ctx.registry), seedBenchmarks(t.ctx.s, t.ctx.registry)]);
+        const rows = await ours('design.model3d');
+        assert.strictEqual(rows.length, 1, 'one 3D model benchmark');
+        assert.strictEqual(rows[0].latest_version, 1);
+    });
+
+    await check('another account\'s benchmark with the showcase title does not stop the public one', async () => {
+        await db.exec("DELETE FROM bench_benchmarks WHERE owner = 'openvibe' AND kind = 'design.shader'");
+        const theirs = await t.get('/api/v1/benchmarks', { as: alice, json: { title: kindById('design.shader').name, kind: 'design.shader', visibility: 'private', tasks: [{ id: 't1', prompt: 'mine' }] } });
+        assert.strictEqual(theirs.status, 201, theirs.text);
+        await seedBenchmarks(t.ctx.s, t.ctx.registry);
+        const rows = await ours('design.shader');
+        assert.strictEqual(rows.length, 1, 'OpenVibe\'s shader benchmark is made');
+        assert.strictEqual(rows[0].visibility, 'public');
+    });
+
+    await check('each seeder takes its lock inside its transaction before it reads (PostgreSQL: one seeder at a time)', async () => {
+        // PGlite runs one transaction at a time anyway, so the two-at-once checks above hold there without the lock;
+        // on PostgreSQL only the lock, taken first inside the transaction, keeps a second boot from inserting too.
+        const seen = [];
+        let open = false;
+        const real = t.ctx.s;
+        const rec = (fn) => async (sql, args) => { seen.push({ sql: String(sql), open }); return fn.call(real.db, sql, args); };
+        const s = Object.assign(Object.create(real), {
+            db: Object.assign(Object.create(real.db), { value: rec(real.db.value), maybe: rec(real.db.maybe), many: rec(real.db.many), exec: rec(real.db.exec) }),
+            tx: (fn) => real.tx(async (x) => { open = true; try { return await fn(x); } finally { open = false; } }),
+        });
+        for (const [name, run] of [['bench.showcase.seed', () => seedShowcaseTasks(s, t.ctx.bench)], ['bench.showcase.benchmarks', () => seedBenchmarks(s, t.ctx.registry)]]) {
+            seen.length = 0;
+            await run();
+            const first = seen.find((q) => q.open);
+            assert.ok(first && first.sql.includes("pg_advisory_xact_lock(hashtext('" + name + "'))"), name + ': the lock comes first in the transaction, saw ' + (first && first.sql));
+            assert.ok(seen.filter((q) => /FROM bench_(tasks|benchmarks) WHERE/.test(q.sql)).every((q) => q.open), name + ': every existence check is under the lock');
+        }
     });
 
     await check('a failed read answers 500, never an empty list', async () => {

@@ -58,8 +58,9 @@ const SHOWCASE_TASKS = Object.freeze([
 const SHOWCASE_TARGET = 40;
 
 /**
- * Seed the tasks once. A task that already exists (same kind, same prompt) is left alone, so a restart never makes a
- * second copy of the same prompt.
+ * Seed the tasks once. A task the seeder already made (same kind, same prompt) is left alone, so a restart never makes a
+ * second copy of the same prompt. Only the seeder's own rows count: any signed-in account may post a task with the
+ * same (published) prompt, and a private one of theirs must not stop the showcase's public task from being made.
  */
 async function seedShowcaseTasks(s, bench, opts) {
     const subject = (opts && opts.subject) || 'showcase:seed';
@@ -69,8 +70,8 @@ async function seedShowcaseTasks(s, bench, opts) {
         await s.db.value("SELECT pg_advisory_xact_lock(hashtext('bench.showcase.seed')) IS NULL AS locked");
         for (const t of SHOWCASE_TASKS) {
             const existing = await s.db.maybe(
-                'SELECT id FROM bench_tasks WHERE kind_id = $1 AND prompt = $2 LIMIT 1',
-                [t.kind, t.prompt]);
+                'SELECT id FROM bench_tasks WHERE kind_id = $1 AND prompt = $2 AND created_by = $3 LIMIT 1',
+                [t.kind, t.prompt, subject]);
             if (existing) continue;
             const out = await bench.createTask({ kindId: t.kind, prompt: t.prompt, taskClass: t.task_class, public: true, subject });
             if (out && out.ok) made.push(out.task);
