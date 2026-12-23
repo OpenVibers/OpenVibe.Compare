@@ -182,8 +182,15 @@ namespace is authorised for **none**: the check fails closed, so an entry for a 
 granted is refused with `bench.clip_source_denied` and nothing is stored.
 
 **The playback is for a voter only.** It is never in a round read, only in the pair a voter is given
-(`GET /api/v1/judgements/next?kind=live.clip`) and on the battle page, and never once `expires_at` has passed: an
-expired clip is shown as expired and its link is not served.
+(`GET /api/v1/judgements/next?kind=live.clip`, the MCP `bench.next_pair` tool) and on the battle page, and never once
+`expires_at` has passed: an expired clip is shown as expired and its link is not served.
+
+**The pair is blind until the vote.** Each side of a voter's pair is only `{ abstained, playback }` (or
+`playback_expired: true`): no policy, models, title, recording, start or end, and no abstention reason, since any of
+them says which picker chose it. The names open after the vote: on `/battle/revealed/:id` (a `403` until that person
+has voted) and in the round read of a person who judged the round. A clip round is never in the gallery
+(`/api/v1/gallery`, even with `?kind=live.clip`), the showcase or the pick, and a clip battle has no embed and no
+share card.
 
 ## Model-variant evidence (P6)
 

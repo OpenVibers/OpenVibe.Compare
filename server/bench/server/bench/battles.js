@@ -214,7 +214,7 @@ function createBattles(ctx) {
         const clip = (id) => {
             const row = rows.find((r) => r.id === id);
             const payload = row ? parseJson(row.payload) : null;
-            return { payload: clipLib.forViewer(payload, { now: s.now(), playback: true }) };
+            return { payload: clipLib.forVoter(payload, { now: s.now() }) };
         };
         return { a: clip(a.id), b: clip(b.id) };
     }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A clip pair is blind until the vote.** A voter's `live.clip` pair (the API, the MCP tool and the battle) carried
+  each clip's policy, models, title, start and end, and an abstention's reason, so the picker was named before the
+  vote. It now carries only the clip, or that the picker abstained. `/battle/revealed/:id` opened the names to a voter
+  who had not voted yet; it now answers `403` "Vote first" until they have, for every kind. `GET
+  /api/v1/gallery?kind=live.clip` and `GET /api/v1/pick?kind=live.clip` listed the clip rounds and their models to
+  anyone; a private kind is now refused there by name, as the showcase already did, and a clip battle has no
+  `/embed/battle/:id`.
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
   `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of

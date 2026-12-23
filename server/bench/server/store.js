@@ -529,8 +529,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         );
         if (!row) return null;
         const entries = (await db.many('SELECT * FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id', [row.id])).map(wireEntry)
-            // A voter of a private kind sees the playback, while it lasts (clip.forViewer).
-            .map((e) => (isPrivateKind(row.kind_id) ? { ...e, payload: clipLib.forViewer(e.payload, { now: s.now(), playback: true }) } : e));
+            // A voter of a private kind sees the clip while its link lasts, and nothing that names its picker (clip.forVoter).
+            .map((e) => (isPrivateKind(row.kind_id) ? { ...e, payload: clipLib.forVoter(e.payload, { now: s.now() }) } : e));
         if (entries.length < 2) return null;
         const [left, right] = shuffle(entries, rng).slice(0, 2);
         return {

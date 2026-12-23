@@ -11,7 +11,7 @@
 const express = require('express');
 const { asyncRouter } = require('./router');
 const renderLib = require('../bench/render');
-const { kindById, SHOWCASE_KIND_IDS } = require('../kinds');
+const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
 const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
 
@@ -38,7 +38,8 @@ function screenshotOf(uiCheck) {
 
 async function loadGallery(ctx, { kind = 'all', model = '', price = null, order = 'new', limit = 60 } = {}) {
     const db = ctx.s.db;
-    const kinds = kind && kind !== 'all' ? [String(kind)] : SHOWCASE_KIND_IDS;
+    // A private kind (live.clip) is never in the gallery, even when asked for by name (as in the showcase).
+    const kinds = kind && kind !== 'all' ? (isPrivateKind(kind) ? [] : [String(kind)]) : SHOWCASE_KIND_IDS;
     const rows = await db.many(
         `SELECT r.id, r.kind_id, r.created_at, t.prompt,
             (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.judge = 'human_pairwise') AS votes,
