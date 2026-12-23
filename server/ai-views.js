@@ -816,7 +816,7 @@ const failedCell = (e) => {
     const why = esc(marked != null && of != null ? `${marked} of ${of} tries marked failed or not` : 'not every try is known to be marked failed or not');
     return f > 0 ? `<span title="${why}">at least ${esc(String(Math.round(f)))}</span>` : `<span title="${why}">—</span>`;
 };
-// The model that actually answered (Bench's `ran_models`, from each run's `route.ran`) beside the one asked for. A run
+// The model that actually answered (Bench's `ran_models`, from each run's route) beside the one asked for. A run
 // that did not say is never guessed as the asked model: a dash when none said, "on n of m runs" when only some did.
 const ranCell = (e) => {
     const list = Array.isArray(e.ran_models) ? e.ran_models.filter((m) => m && typeof m.model === 'string' && m.model && value(m.runs) != null) : null;

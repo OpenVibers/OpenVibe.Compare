@@ -153,3 +153,27 @@ test('the runner’s own table carries the model the executor proved ran', async
     assert.match(cli.tableLines([{ ...out.table[0], ran_models: [{ model: 'a/x', runs: 1 }, { model: 'b/y', runs: 1 }], ran_n: 2 }])[0], /ran a\/x ×1, b\/y ×1 \(on 2 of 3 runs\)/);
     assert.doesNotMatch(cli.tableLines([{ ...out.table[0], ran_models: [], ran_n: 0 }])[0], / ran /, 'no model is claimed when no run said');
 });
+
+test('a run whose tickets answered with different models names each of them, not "none said"', async () => {
+    // One ticket fell back to another model: the runner stores route.ran null, but every ticket said which model answered.
+    const out = await runner.runSuite({ suite, run: true, trials: 3, models: ['deepseek-flash'], execute: ({ ticket }) => (ticket.id === 'alpha'
+        ? { passed: true, cost_usd: 0.001, ms: 5, tokens: 1, model_evidence: { status: 'fallback', actual_models: ['other-maker/fallback'] } }
+        : { passed: true, cost_usd: 0.001, ms: 5, tokens: 1, model_evidence }) });
+    assert.equal(out.runs[0].route.ran, null, 'the run itself has no single model');
+    assert.deepEqual(out.table[0].ran_models, [{ model: 'deepseek-ai/deepseek-flash', runs: 3 }, { model: 'other-maker/fallback', runs: 3 }]);
+    assert.equal(out.table[0].ran_n, 3, 'every run said, through its tickets');
+    assert.match(cli.tableLines(out.table)[0], / · ran deepseek-ai\/deepseek-flash ×3, other-maker\/fallback ×3 · effort/);
+
+    // Read back as stored (route from the database): a ticket that did not say leaves its run out; so does no evidence.
+    const stored = (id, task_models) => ({ id, model: 'deepseek-flash', settings: { effort: 'high' }, created_at: '2026-12-22T00:00:00Z',
+        route: { requested: 'deepseek-flash', ran: null, models_verified: false, task_models } });
+    const runs = [
+        stored('r1', [{ task_id: 'alpha', status: 'fallback', actual_models: ['other-maker/fallback'] }, { task_id: 'beta', status: 'verified', actual_models: ['deepseek-ai/deepseek-flash'] }]),
+        stored('r2', [{ task_id: 'alpha', status: 'unknown', actual_models: [] }, { task_id: 'beta', status: 'fallback', actual_models: ['other-maker/fallback'] }]),
+        stored('r3', []),
+    ];
+    const tasks = new Map(runs.map((r) => [r.id, [{ task_id: 'alpha', score: 0, ms: 10 }]]));
+    const row = tickets.scoreRuns(runs, tasks).entries[0];
+    assert.deepEqual(row.ran_models, [{ model: 'deepseek-ai/deepseek-flash', runs: 1 }, { model: 'other-maker/fallback', runs: 1 }]);
+    assert.equal(row.ran_n, 1, 'only the run whose every ticket said is counted');
+});

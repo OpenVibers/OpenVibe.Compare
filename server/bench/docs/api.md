@@ -75,9 +75,11 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
 A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
 token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
 median and IQR need three measured times. The runner records the model the executor says actually ran as
-`route.ran` (null when it does not say); the table counts each row's runs by that model in `ran_models` (most runs
-first) and how many runs said in `ran_n`, so runs stored before the field, or that did not say, are left out, not
-read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
+`route.ran` (null when it does not say, or when the tickets answered with different models) and each ticket's model in
+`route.task_models`. The table counts each row's runs under each model that answered them in `ran_models` (most runs
+first; a run whose tickets answered with two models counts under both) and how many runs said in `ran_n`: `route.ran`,
+else the tickets' models when every ticket named one. Runs stored before the fields, or that did not say, are left
+out, not read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
 scheduled.
