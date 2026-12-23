@@ -95,6 +95,23 @@ const MODELS = [
         assert.ok(!(await ratingRows()).some((row) => row.subject === 'beta-2'));
     });
 
+    await check('the Exchange cannot build an arena round from one model under two names', async () => {
+        // The twin of the rating rule: createArenaRound refuses "one model against itself", and a round of
+        // "openai/gpt-5-nano" against "gpt-5-nano" would take a person's vote that can never rate anything.
+        const exchange = t.network.serviceToken({ sub: 'svc:exchange', audience: 'openvibe.bench', cap: ['bench.round.create', 'bench.judgement.cast'] });
+        const before = Number(await db.value("SELECT COUNT(*)::int AS n FROM bench_rounds WHERE kind_id = 'chat.arena'"));
+        const make = (models) => t.get('/api/v1/arena/rounds', {
+            bearer: exchange,
+            json: { prompt: 'Explain a mutex', category: 'code', entries: models.map(([provider, model], i) => ({ provider, model, answer: `Answer ${i}` })) },
+        });
+        const same = await make([['openrouter', 'openai/gpt-5-nano'], ['openai', 'gpt-5-nano']]);
+        assert.strictEqual(same.status, 422, same.text);
+        assert.strictEqual(same.json().code, 'bench.invalid_entries');
+        assert.strictEqual(Number(await db.value("SELECT COUNT(*)::int AS n FROM bench_rounds WHERE kind_id = 'chat.arena'")), before, 'no round was made');
+        const two = await make([['openrouter', 'openai/gpt-5-nano'], ['acme', 'alpha-1']]);
+        assert.strictEqual(two.status, 201, two.text);
+    });
+
     await t.close();
     done();
 })();

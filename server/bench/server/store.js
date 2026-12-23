@@ -17,7 +17,7 @@ const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
 const { createWillingReader } = require('./bench/willing');
 // One rule for "the same model" in the matchmaker and every rating: "openai/gpt-4o" and "gpt-4o" are one model.
-const { sameModel } = require('./bench/matchmaker');
+const { sameModel, stemOf } = require('./bench/matchmaker');
 
 const BASE_ELO = ratingLib.BASE_ELO;
 const K = 32;
@@ -355,8 +355,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         if (clean.some((e) => !e.provider || !e.model || !e.answer.trim())) {
             throw new BenchError(422, 'bench.invalid_entries', 'Every answer needs a provider, a model and text.');
         }
-        // One model against itself is not a comparison: it could never move a rating.
-        if (new Set(clean.map((e) => e.model)).size < 2) {
+        // One model against itself is not a comparison: it could never move a rating. "openai/gpt-4o" and "gpt-4o" are
+        // one model here as in every rating (the matchmaker's sameModel), so they do not make a round either.
+        if (new Set(clean.map((e) => stemOf(e.model))).size < 2) {
             throw new BenchError(422, 'bench.invalid_entries', 'An arena round needs answers from two different models.');
         }
 
