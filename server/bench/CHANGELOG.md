@@ -6,7 +6,8 @@
   (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three
   measured cold or warm times, is marked as not enough data; the CLI adds `not enough data (…)` to the row's line
   and prints `gate sample: NOT ENOUGH DATA` before `gate: PASS`/`gate: FAIL`. It is a warning: verdicts, `ok` and
-  the exit code are unchanged.
+  the exit code are unchanged. A row whose failed count is unknown (no try marked) or partial (`failed_n`, new on
+  the tickets row, below `task_trials`) is not enough data either, and Compare's whole-ticket table marks the same rows.
 
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so

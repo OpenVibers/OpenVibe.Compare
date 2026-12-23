@@ -61,7 +61,54 @@ test('a row without the time split, or no rows at all, is never enough data', ()
     const row = { model: 'local', effort: null, k: 3, pass_at_1: 1, pass_at_k: 1, cost_per_solved: 0, insufficient_trials: false, failed_attempts: null };
     const gate = tickets.evaluateGate([row], bar);
     assert.equal(gate.verdicts[0].verdict, 'pass');
-    assert.deepEqual(gate.verdicts[0].sample, { enough: false, warnings: ['times not recorded'] });
+    assert.deepEqual(gate.verdicts[0].sample, { enough: false, warnings: ['failed attempts not recorded', 'times not recorded'] });
     assert.equal(tickets.evaluateGate([], bar).enough_data, false);
     assert.ok(!cli.gateLines(tickets.evaluateGate([], bar)).includes('gate sample: NOT ENOUGH DATA'), 'no rows already fails the gate');
+});
+
+// Stored runs read back through scoreRuns (GET /api/v1/rankings?metric=tickets): 3 tickets x 3 trials, every try timed.
+const storedRows = (mark) => {
+    const runs = [0, 1, 2].map((i) => ({ id: `r${i}`, model: 'deepseek-flash', cost_usd: 0.009, ms: 3000, created_at: `2026-12-2${i}T00:00:00Z` }));
+    const tasks = new Map(runs.map((r, i) => [r.id, ['alpha', 'beta', 'gamma'].map((id, j) => {
+        const failed = mark(i, j);
+        return { task_id: id, score: 100, cost_usd: 0.003, ms: 1000 + i, ...(failed === undefined ? {} : { failed }) };
+    })]));
+    return tickets.scoreRuns(runs, tasks).entries;
+};
+
+test('an unknown failed count is not zero: runs stored without the mark are not enough data', () => {
+    const unmarked = storedRows(() => undefined);
+    assert.equal(unmarked[0].failed_attempts, null);
+    assert.equal(unmarked[0].failed_n, 0);
+    const gate = tickets.evaluateGate(unmarked, bar);
+    assert.equal(gate.verdicts[0].verdict, 'pass');
+    assert.deepEqual(gate.verdicts[0].sample, { enough: false, warnings: ['failed attempts not recorded'] });
+    assert.equal(gate.enough_data, false);
+    assert.match(cli.gateLines(gate)[0], / · pass · not enough data \(failed attempts not recorded\)$/);
+});
+
+test('a partly marked row says on how many tries the mark was recorded; a fully marked one is enough', () => {
+    const part = storedRows((i, j) => (i === 0 ? false : undefined));
+    assert.deepEqual([part[0].failed_attempts, part[0].failed_n, part[0].task_trials], [0, 3, 9]);
+    assert.deepEqual(tickets.sampleCheck(part[0]), { enough: false, warnings: ['failed mark recorded on only 3 of 9 tries'] });
+    const full = storedRows(() => false);
+    assert.deepEqual([full[0].failed_attempts, full[0].failed_n], [0, 9]);
+    assert.deepEqual(tickets.sampleCheck(full[0]), { enough: true, warnings: [] });
+    assert.equal(tickets.evaluateGate(full, bar).enough_data, true);
+});
+
+test('a bad count from the wire reads as unknown, never as none', () => {
+    for (const bad of [-1, 1.5, '2', NaN, Infinity, {}]) {
+        const s = tickets.sampleCheck({ failed_attempts: bad, failed_n: 9, task_trials: 9, latency: { cold: { n: 3, median: 1 }, warm: { n: 6, median: 1 } } });
+        assert.deepEqual(s.warnings, ['failed attempts not recorded'], String(bad));
+    }
+});
+
+test('the check reads the rows and never changes them, so a second gate over the same table says the same', async () => {
+    const out = await run(['alpha', 'beta', 'gamma'], (t) => (t.trial === 2 && t.ticket.id === 'alpha' ? { failed: true } : ok(t)));
+    const before = JSON.stringify(out.table);
+    const first = tickets.evaluateGate(out.table, bar), second = tickets.evaluateGate(out.table, bar);
+    assert.equal(JSON.stringify(out.table), before);
+    assert.deepEqual(second, first);
+    assert.equal(first.enough_data, false);
 });

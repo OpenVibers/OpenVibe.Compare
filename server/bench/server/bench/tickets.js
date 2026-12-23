@@ -382,6 +382,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             tokens: tokens == null ? null : Math.round(tokens),
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
             failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
+            failed_n: marked.length,
             latency: {
                 cold: timeSpread(trials.map((list) => list[0].ms)),
                 warm: timeSpread(trials.flatMap((list) => list.slice(1).map((t) => t.ms))),
@@ -412,12 +413,19 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
  * The minimum-sample check beside the gate (CMP-02). A row is not enough data when any attempt failed (crashed, timed
  * out or gave no result: its cost and time are unknown, so the row's spend and speed cover only the rest), or when its
  * cold or warm time has fewer than TRIAL_MIN measured trials (no median, so no time to compare). A row without the
- * latency split says its times were not recorded. It warns; it never turns a verdict into a pass or a fail.
+ * latency split says its times were not recorded. An unknown failure count is not zero: a row whose tries carry no
+ * failed mark (runs stored before the mark existed, or published without it) says so, and a row where only some tries
+ * are marked (`failed_n` below `task_trials`) says how many were. It warns; it never turns a verdict into a pass or a
+ * fail. Compare's ticket table reads the same check.
  */
 function sampleCheck(e) {
     const warnings = [];
-    const failed = e && Number.isFinite(e.failed_attempts) ? e.failed_attempts : 0;
-    if (failed > 0) warnings.push(`${failed} failed attempt${failed === 1 ? '' : 's'}`);
+    const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    const failed = e ? count(e.failed_attempts) : null;
+    const marked = e ? count(e.failed_n) : null, tries = e ? count(e.task_trials) : null;
+    if (failed == null) warnings.push('failed attempts not recorded');
+    else if (failed > 0) warnings.push(`${failed} failed attempt${failed === 1 ? '' : 's'}`);
+    if (failed != null && marked != null && tries != null && marked < tries) warnings.push(`failed mark recorded on only ${marked} of ${tries} tries`);
     const latency = e && e.latency && typeof e.latency === 'object' ? e.latency : null;
     if (!latency) warnings.push('times not recorded');
     else for (const side of ['cold', 'warm']) {

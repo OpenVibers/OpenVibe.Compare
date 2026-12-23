@@ -126,3 +126,26 @@ test('unequal-ticket-counts: tickets with five and three tries show the range, n
     assert.equal(text(cell(row(board, 'maker/delta'), 'Tries per ticket')), 'at least 3');
     assert.equal(text(cell(row(board, 'maker/eps'), 'Tries per ticket')), '3');
 });
+
+// The twin of Bench's gate (tickets.sampleCheck): the page marks the rows the gate calls not enough data, and only those.
+test('not-enough-data: the page marks a failed try, an unknown failed count or too few timed tries, as the gate does', async () => {
+    const { evaluateGate } = require('../server/bench/server/bench/tickets');
+    const timed = { cold: { n: 3, unmeasured: 0, median: 9000, q1: 8500, q3: 10500, iqr: 2000 }, warm: { n: 6, unmeasured: 0, median: 1200, q1: 1100, q3: 1300, iqr: 200 } };
+    const clean = { ...base, model: 'maker/clean', runs: 3, k: 3, tickets: 3, task_trials: 9, per_ticket: undefined, insufficient_trials: false, failed_attempts: 0, failed_n: 9, latency: timed };
+    const rows = [
+        clean,
+        { ...clean, model: 'maker/crash', failed_attempts: 1 },
+        { ...clean, model: 'maker/old', failed_attempts: null, failed_n: 0 },
+        { ...clean, model: 'maker/once', tickets: 1, task_trials: 3, failed_n: 3, latency: { cold: { n: 1, unmeasured: 0, median: null }, warm: { n: 2, unmeasured: 0, median: null } } },
+    ];
+    const board = await boardFor(rows);
+    assert.ok(!/not enough data/.test(cell(row(board, 'maker/clean'), 'Model')), 'a full, clean sample has no mark');
+    const crash = cell(row(board, 'maker/crash'), 'Model');
+    assert.match(crash, /not enough data/);
+    assert.match(crash, /title="1 failed attempt"/);
+    assert.match(cell(row(board, 'maker/old'), 'Model'), /title="failed attempts not recorded"[^>]*>not enough data/);
+    assert.match(cell(row(board, 'maker/once'), 'Model'), /cold time measured 1 time, need at least 3; warm time measured 2 times, need at least 3/);
+    const gate = evaluateGate(rows, { min_pass_at_1: 0.5 });
+    assert.deepEqual(rows.map((r) => /not enough data/.test(cell(row(board, r.model), 'Model'))), gate.verdicts.map((v) => !v.sample.enough), 'page and gate agree row by row');
+    assert.match(board, /Not enough data marks a row/);
+});
