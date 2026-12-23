@@ -142,6 +142,50 @@ function fakeCodes() {
         assert.strictEqual(starts(), before + 1);
     });
 
+    // A benchmark with these per-task dollar limits, frozen, for the cap checks below.
+    const withLimit = async (title, usd) => {
+        const res = await t.get('/api/v1/benchmarks', { bearer: publisher, json: {
+            title, description: 'For the cap tests.', kind: 'games.play', tags: [], visibility: 'public',
+            tasks: [{ id: 't1', prompt: 'Make a game.', files: [], expected: null, holdout: false }, { id: 't2', prompt: 'Make another.', files: [], expected: null, holdout: false }],
+            judges: [{ type: 'game_outcome', version: '1.0', config: {} }], scoring: { method: 'mean', scale: { min: 0, max: 100 } },
+            limits: { ms: 60000, tokens: 100000, usd }, matrix: { models: [], harnesses: [] },
+        } });
+        assert.strictEqual(res.status, 201, res.text);
+        const bid = res.json().benchmark.id;
+        assert.strictEqual((await t.get(`/api/v1/benchmarks/${bid}/versions`, { bearer: publisher, json: {} })).status, 201);
+        return bid;
+    };
+
+    await check('max_usd: a per-task dollar limit too large for a float in nano-dollars is over the cap, not a 500', async () => {
+        const bid = await withLimit('Huge limit arena', 1e300);
+        const before = starts();
+        const res = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, confirm: true, max_usd: 5 } });
+        assert.strictEqual(res.status, 422, res.text);
+        assert.strictEqual(res.json().code, 'bench.run_over_cap');
+        assert.match(res.json().detail, /up to \$\d+, more than your \$5\.00 cap/, 'the top cost is a figure, not Infinity');
+        const form = await t.get(`/benchmarks/${bid}/run`, { as: alice, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams([['models', 'm'], ['harnesses', 'codex'], ['repeat', '1'], ['confirm', '1'], ['max_usd', '5']]).toString() });
+        assert.strictEqual(form.status, 422, form.text);
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+    });
+
+    await check('max_usd: a per-task limit is never rounded down under the cap', async () => {
+        // $0.0000000014 a task rounds to 1 nano-dollar; 2 tasks × 20 models × 20 runs = 800 tasks may cost
+        // $0.00000112, above a $0.000001 cap, though 800 rounded nano-dollars fit under it.
+        const bid = await withLimit('Tiny limit arena', 0.0000000014);
+        const models = Array.from({ length: 20 }, (_, i) => `model-${i}`);
+        const before = starts();
+        const res = await t.get(`/api/v1/benchmarks/${bid}/run`, { as: alice, json: { models, harnesses: ['codex'], repeat: 20, confirm: true, max_usd: '0.000001' } });
+        assert.strictEqual(res.status, 422, res.text);
+        assert.strictEqual(res.json().code, 'bench.run_over_cap');
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+        // Exactly at the cap still starts: 2 tasks × $0.25 = $0.50 under a $0.50 cap.
+        const exact = await withLimit('Exact limit arena', 0.25);
+        const go = await t.get(`/api/v1/benchmarks/${exact}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: '0.5' } });
+        assert.strictEqual(go.status, 202, go.text);
+        assert.strictEqual(starts(), before + 1);
+    });
+
     await check('stop', async () => { await t.close(); codes.close(); });
     done();
 })();

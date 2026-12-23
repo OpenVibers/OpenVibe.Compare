@@ -24,11 +24,29 @@ function readCap(value) {
     if (typeof value === 'number') usd = value;
     else if (typeof value === 'string' && /^\d{1,4}(\.\d{1,6})?$/.test(value.trim())) usd = Number(value.trim());
     if (!Number.isFinite(usd) || usd <= 0 || usd > MAX_CAP_USD) return { invalid: true };
-    return { cap: BigInt(Math.round(usd * 1e9)), usd };
+    return { cap: toNano(usd, 'floor'), usd };
+}
+
+/**
+ * A finite dollar amount (>= 0) as whole nano-dollars, exactly: read from its decimal text rather than multiplied as a
+ * float, so a huge amount stays a BigInt (1e300 * 1e9 is Infinity) and the rounding goes the safe way: a cap rounds
+ * down, a per-task limit rounds up, and a cost is never found under a cap it is above.
+ */
+function toNano(usd, mode) {
+    const m = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(usd));
+    if (!m) return null;
+    const frac = m[2] || '';
+    const shift = Number(m[3] || 0) - frac.length + 9;
+    const digits = BigInt(m[1] + frac);
+    if (shift >= 0) return digits * 10n ** BigInt(shift);
+    const unit = 10n ** BigInt(-shift);
+    const whole = digits / unit;
+    return mode === 'ceil' && digits % unit !== 0n ? whole + 1n : whole;
 }
 
 /** Nano-dollars as dollars for a person: cents, or two digits below one cent so a small amount never reads $0.00. */
 function usdText(nano) {
+    if (nano >= 10n ** 15n) return `$${nano / 10n ** 9n}`; // whole dollars from the BigInt: a float would say Infinity
     const usd = Number(nano) / 1e9;
     return usd >= 0.01 ? `$${usd.toFixed(2)}` : `$${Number(usd.toPrecision(2))}`;
 }
@@ -50,12 +68,12 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         return Math.round(tasks * models.length * harnesses.length * repeat * usd * 100) / 100;
     }
 
-    /** The same top cost in whole nano-dollars and unrounded, so a cap is compared exactly. Null without a limit. */
+    /** The same top cost in whole nano-dollars, the per-task limit rounded up, so a cap is compared exactly. Null without a limit. */
     function ceilingNano(definition, { models, harnesses, repeat }) {
         const tasks = (definition && Array.isArray(definition.tasks) ? definition.tasks : []).length;
         const usd = Number(definition && definition.limits && definition.limits.usd) || 0;
-        if (!(usd > 0)) return null;
-        return BigInt(Math.round(usd * 1e9)) * BigInt(tasks * models.length * harnesses.length * repeat);
+        if (!(usd > 0) || !Number.isFinite(usd)) return null;
+        return toNano(usd, 'ceil') * BigInt(tasks * models.length * harnesses.length * repeat);
     }
 
     /**
