@@ -6,7 +6,8 @@
  * Under test: a signed-out visitor is sent to sign in; the form lists Codes' harnesses; an estimate above $1 asks
  * for a confirmation before anything reaches Codes; a confirmed run reaches Codes once, as the person, with a service
  * token, and the browser lands on the person's task list; a cross-site form post is refused; the API answers the same
- * way (409 with the estimate, then 202).
+ * way (409 with the estimate, then 202). A spending cap (`max_usd`) refuses a bad value, a run whose top cost is above
+ * it and a capped run with no per-task dollar limit, before anything reaches Codes; the form keeps the typed cap.
  */
 const assert = require('assert');
 const http = require('http');
@@ -45,6 +46,9 @@ function fakeCodes() {
     assert.strictEqual(created.status, 201, created.text);
     const id = created.json().benchmark.id;
     assert.strictEqual((await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: publisher, json: {} })).status, 201);
+    // The spending cap is checked before anything reaches Codes. 2 tasks × 2 models × 1 harness × once × $0.5 = $2.
+    const starts = () => codes.calls.filter((c) => c.method === 'POST').length;
+    const pair = { models: ['model-a', 'model-b'], harnesses: ['codex'], repeat: 1 };
 
     await check('the API answers the same way: 409 with the estimate, then 202', async () => {
         const body = { models: ['model-a', 'model-b'], harnesses: ['codex'], repeat: 1 };
@@ -69,6 +73,73 @@ function fakeCodes() {
         const ask = await t.get(`/api/v1/benchmarks/${nid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1 } });
         assert.strictEqual(ask.status, 409, ask.text);
         assert.strictEqual(ask.json().cost_estimate_usd, null, 'no estimate is invented');
+        const before = starts();
+        const capped = await t.get(`/api/v1/benchmarks/${nid}/run`, { as: alice, json: { models: ['m'], harnesses: ['codex'], repeat: 1, max_usd: 5, confirm: true } });
+        assert.strictEqual(capped.status, 422, capped.text);
+        assert.strictEqual(capped.json().code, 'bench.run_cap_unbounded', 'a cap nothing can keep is refused, even confirmed');
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+    });
+
+    await check('max_usd: a bad cap is refused before anything starts', async () => {
+        const before = starts();
+        for (const bad of [0, -1, 1001, 'abc', '1e2', '0x10', true, [5], { usd: 5 }]) {
+            const res = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, confirm: true, max_usd: bad } });
+            assert.strictEqual(res.status, 400, `${JSON.stringify(bad)}: ${res.text}`);
+            assert.strictEqual(res.json().code, 'bench.run_cap_invalid', JSON.stringify(bad));
+        }
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+    });
+
+    await check('max_usd: a run that may cost more than the cap is refused, even confirmed', async () => {
+        const before = starts();
+        const res = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, confirm: true, max_usd: 1.99 } });
+        assert.strictEqual(res.status, 422, res.text);
+        assert.strictEqual(res.json().code, 'bench.run_over_cap');
+        assert.match(res.json().detail, /up to \$2\.00, more than your \$1\.99 cap/);
+        // Exact, not rounded to cents: one model is $1.00 at most, above a cap of $0.999999.
+        const close = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, models: ['model-a'], confirm: true, max_usd: '0.999999' } });
+        assert.strictEqual(close.status, 422, close.text);
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+    });
+
+    await check('max_usd: a run within the cap still confirms, then starts once with the cap in the answer', async () => {
+        const ask = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, max_usd: 2 } });
+        assert.strictEqual(ask.status, 409, ask.text);
+        assert.strictEqual(ask.json().max_usd, 2);
+        const before = starts();
+        const go = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, confirm: true, max_usd: '2' } });
+        assert.strictEqual(go.status, 202, go.text);
+        assert.strictEqual(go.json().max_usd, 2);
+        assert.strictEqual(go.json().cost_estimate_usd, 2);
+        assert.strictEqual(starts(), before + 1);
+        const none = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { ...pair, confirm: true, max_usd: null } });
+        assert.strictEqual(none.status, 202, 'no cap is still allowed');
+        assert.strictEqual(none.json().max_usd, undefined);
+    });
+
+    await check('the run form has a cap box; over the cap it says so and keeps what was typed', async () => {
+        const form = await t.get(`/benchmarks/${id}/run`, { as: alice });
+        assert.strictEqual(form.status, 200, form.text);
+        assert.match(form.text, /name="max_usd"[^>]*inputmode="decimal"/);
+        assert.match(form.text, /Spending cap in dollars \(optional\)/);
+        const post = (cap) => t.get(`/benchmarks/${id}/run`, { as: alice, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams([['models', 'model-a'], ['models', 'model-b'], ['harnesses', 'codex'], ['repeat', '1'], ['confirm', '1'], ['max_usd', cap]]).toString() });
+        const before = starts();
+        const over = await post('1.50');
+        assert.strictEqual(over.status, 422, over.text);
+        assert.match(over.text, /role="alert">This run may cost up to \$2\.00, more than your \$1\.50 cap/);
+        assert.match(over.text, /name="max_usd"[^>]*value="1\.50"/, 'the typed cap stays in the box');
+        const bad = await post('lots');
+        assert.strictEqual(bad.status, 400, bad.text);
+        assert.match(bad.text, /The spending cap must be a number/);
+        assert.strictEqual(starts(), before, 'nothing reached Codes');
+        const ask = await t.get(`/benchmarks/${id}/run`, { as: alice, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams([['models', 'model-a'], ['models', 'model-b'], ['harnesses', 'codex'], ['repeat', '1'], ['max_usd', '5']]).toString() });
+        assert.strictEqual(ask.status, 200, ask.text);
+        assert.match(ask.text, /may cost up to <b>\$2\.00<\/b> on your own keys, within your <b>\$5\.00<\/b> cap/);
+        const go = await post('5');
+        assert.strictEqual(go.status, 303, go.text);
+        assert.strictEqual(starts(), before + 1);
     });
 
     await check('stop', async () => { await t.close(); codes.close(); });

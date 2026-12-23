@@ -358,12 +358,14 @@ function createPageRoutes(ctx) {
         const models = [...list(b.models), ...String(b.more_models || '').split(',')].map((x) => x.trim()).filter(Boolean);
         const harnesses = list(b.harnesses);
         const repeat = Number(b.repeat || 1);
-        const picked = { models, harnesses, repeat };
-        const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.ref, models, harnesses, repeat, confirm: b.confirm === '1' });
+        // The spending cap, as typed (an empty box is no cap); the launcher reads it and refuses a run above it.
+        const maxUsd = typeof b.max_usd === 'string' ? b.max_usd.trim().slice(0, 20) : b.max_usd;
+        const picked = { models, harnesses, repeat, max_usd: typeof maxUsd === 'string' ? maxUsd : '' };
+        const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.ref, models, harnesses, repeat, confirm: b.confirm === '1', maxUsd });
         if (out.status === 202) return res.redirect(303, out.body.tasks_url || config.codesRunUrl);
         if (out.status === 404) return notFound(req, res, 'benchmark');
-        if (out.status === 409) return runFormPage(req, res, { picked, confirm: out.body.cost_estimate_usd == null ? 'unknown' : out.body.cost_estimate_usd });
-        return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: out.status === 400 ? 400 : 200 });
+        if (out.status === 409) return runFormPage(req, res, { picked, confirm: out.body.cost_estimate_usd == null ? 'unknown' : out.body.cost_estimate_usd, cap: out.body.max_usd == null ? null : out.body.max_usd });
+        return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: out.status === 400 || out.status === 422 ? out.status : 200 });
     });
 
     r.get('/runs/:id', async (req, res) => {

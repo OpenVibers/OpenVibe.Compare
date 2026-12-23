@@ -10,7 +10,28 @@ const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { canViewBenchmark } = require('./registry');
 
 const CONFIRM_ABOVE_USD = 1;
+const MAX_CAP_USD = 1000;
 const HARNESS_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * A person's spending cap (`max_usd`): absent, null or '' is no cap; otherwise a plain decimal above 0 and at most
+ * $1000, given as a number or as the form's text. Anything else (a boolean, a list, '1e2', '0x10') is invalid.
+ * Returns { cap, usd } with the cap in whole nano-dollars as a BigInt (both null without a cap), or { invalid: true }.
+ */
+function readCap(value) {
+    if (value == null || value === '') return { cap: null, usd: null };
+    let usd = NaN;
+    if (typeof value === 'number') usd = value;
+    else if (typeof value === 'string' && /^\d{1,4}(\.\d{1,6})?$/.test(value.trim())) usd = Number(value.trim());
+    if (!Number.isFinite(usd) || usd <= 0 || usd > MAX_CAP_USD) return { invalid: true };
+    return { cap: BigInt(Math.round(usd * 1e9)), usd };
+}
+
+/** Nano-dollars as dollars for a person: cents, or two digits below one cent so a small amount never reads $0.00. */
+function usdText(nano) {
+    const usd = Number(nano) / 1e9;
+    return usd >= 0.01 ? `$${usd.toFixed(2)}` : `$${Number(usd.toPrecision(2))}`;
+}
 
 function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = console }) {
     const codesTokens = config.oauth && config.oauth.clientSecret ? createServiceTokenClient({
@@ -29,11 +50,24 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         return Math.round(tasks * models.length * harnesses.length * repeat * usd * 100) / 100;
     }
 
+    /** The same top cost in whole nano-dollars and unrounded, so a cap is compared exactly. Null without a limit. */
+    function ceilingNano(definition, { models, harnesses, repeat }) {
+        const tasks = (definition && Array.isArray(definition.tasks) ? definition.tasks : []).length;
+        const usd = Number(definition && definition.limits && definition.limits.usd) || 0;
+        if (!(usd > 0)) return null;
+        return BigInt(Math.round(usd * 1e9)) * BigInt(tasks * models.length * harnesses.length * repeat);
+    }
+
     /**
      * Start the run. Returns { status, body }: 202 with Codes' answer, 409 when the estimate needs a confirmation,
      * or a problem ({ code, detail }) for everything else.
+     *
+     * `maxUsd` is the person's spending cap. Bench cannot stop a run once Codes has it, so the cap is checked before
+     * anything starts: a run whose top cost (tasks × models × harnesses × repeats × the per-task dollar limit) is above
+     * the cap is refused, and so is a capped run of a benchmark with no per-task dollar limit, whose cost nobody can
+     * bound. Codes stops each task at that per-task limit, but a task's last answer can go a little past it.
      */
-    async function launch({ principal, id, models, harnesses, repeat, confirm }) {
+    async function launch({ principal, id, models, harnesses, repeat, confirm, maxUsd }) {
         const fail = (status, code, detail) => ({ status, body: { code, detail } });
         if (!principal || principal.kind !== 'user') return fail(403, 'bench.person_required', 'Sign in as the person who will run this benchmark.');
         if (!config.codesRunUrl) return fail(503, 'bench.runner_unavailable', 'Codes benchmark runs are not configured.');
@@ -42,6 +76,8 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         if (!models.length || !harnesses.length || models.length > 20 || harnesses.length > 20 || !Number.isInteger(repeat) || repeat < 1 || repeat > 20) {
             return fail(400, 'bench.invalid', 'models and harnesses must be non-empty lists (at most 20 each), and repeat must be 1–20');
         }
+        const cap = readCap(maxUsd);
+        if (cap.invalid) return fail(400, 'bench.run_cap_invalid', `The spending cap must be a number of dollars above 0 and at most ${MAX_CAP_USD}.`);
         const definition = await registry.getDefinition(String(id), { reveal: false });
         if (!definition) return fail(404, 'bench.benchmark_not_found', 'No such benchmark.');
         // A private benchmark is its owner's: another signed-in person cannot start it, even by knowing its id.
@@ -54,8 +90,18 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             return fail(400, 'bench.prompt_models', 'Pick 3 to 6 models for a benchmark made from your own prompts.');
         }
         const cost = estimate(definition.definition, { models, harnesses, repeat });
+        if (cap.cap != null) {
+            const top = ceilingNano(definition.definition, { models, harnesses, repeat });
+            if (top == null) {
+                return { status: 422, body: { code: 'bench.run_cap_unbounded', max_usd: cap.usd, cost_estimate_usd: null, detail: 'This benchmark sets no dollar limit per task, so nothing can keep a run under a cap. Clear the cap to run it anyway.' } };
+            }
+            if (top > cap.cap) {
+                return { status: 422, body: { code: 'bench.run_over_cap', max_usd: cap.usd, cost_estimate_usd: cost, detail: `This run may cost up to ${usdText(top)}, more than your ${usdText(cap.cap)} cap. Pick fewer models, harnesses or runs, or raise the cap.` } };
+            }
+        }
+        const capped = cap.cap != null ? { max_usd: cap.usd } : {};
         if ((cost == null || cost > CONFIRM_ABOVE_USD) && confirm !== true) {
-            return { status: 409, body: { code: 'bench.confirm_cost', cost_estimate_usd: cost, confirm_required: true, ...(cost == null ? { detail: 'This benchmark sets no dollar limit per task, so its cost depends on the models.' } : {}) } };
+            return { status: 409, body: { code: 'bench.confirm_cost', cost_estimate_usd: cost, confirm_required: true, ...capped, ...(cost == null ? { detail: 'This benchmark sets no dollar limit per task, so its cost depends on the models.' } : {}) } };
         }
         if (!codesTokens) return fail(503, 'bench.runner_unavailable', 'Bench has no Network client credentials for Codes.');
         try {
@@ -70,7 +116,7 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             if (!response.ok) {
                 return fail(response.status < 500 ? response.status : 502, body.code || 'bench.runner_failed', body.detail || body.message || 'Codes could not start this benchmark.');
             }
-            return { status: 202, body: { ...body, cost_estimate_usd: cost, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
+            return { status: 202, body: { ...body, cost_estimate_usd: cost, ...capped, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
         } catch (err) {
             log.warn('[OpenVibe.Bench] starting a Codes run failed:', (err && err.message) || err);
             return fail(502, 'bench.runner_failed', 'Codes did not answer. Try again in a minute.');
@@ -99,4 +145,4 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
     return { launch, estimate, harnessList, CONFIRM_ABOVE_USD };
 }
 
-module.exports = { createLauncher, CONFIRM_ABOVE_USD };
+module.exports = { createLauncher, readCap, CONFIRM_ABOVE_USD, MAX_CAP_USD };

@@ -241,10 +241,11 @@ function createRegistryApi(ctx) {
 
     // Hand execution to Codes, which owns the person's keys and the benchmark task lifecycle.
     // Start the benchmark on openvibe.codes as the signed-in person: the launcher checks, estimates and asks for a
-    // confirmation above $1 (server/bench/launch.js); the run form on the benchmark page uses the same one.
+    // confirmation above $1 (server/bench/launch.js); the run form on the benchmark page uses the same one. An optional
+    // `max_usd` refuses (422) a run whose top cost is above it, before anything reaches Codes.
     r.post('/benchmarks/:id/run', actor('bench.run.publish'), async (req, res) => {
         const b = req.body && typeof req.body === 'object' ? req.body : {};
-        const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.id, models: b.models, harnesses: b.harnesses, repeat: b.repeat, confirm: b.confirm === true });
+        const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.id, models: b.models, harnesses: b.harnesses, repeat: b.repeat, confirm: b.confirm === true, maxUsd: b.max_usd });
         if (out.status === 202 || out.status === 409) return res.status(out.status).json(out.body);
         return problem(res, out.status, out.body.code, out.body.detail);
     });
