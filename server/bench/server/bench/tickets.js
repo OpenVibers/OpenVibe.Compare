@@ -331,14 +331,17 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         if (!group.last_run || String(run.created_at || '') > group.last_run) group.last_run = String(run.created_at || '');
         const at = run.created_at == null ? NaN : new Date(run.created_at).getTime();
         for (const task of tasksByRun.get(run.id) || []) {
-            if (task.score == null) continue;
+            const failed = typeof task.failed === 'boolean' ? task.failed : null;
+            // A confirmed failed attempt counts even without a score: it is a trial that did not solve the ticket
+            // (the runner scores it 0) and a failed attempt. A task with neither a score nor the mark says nothing.
+            if (task.score == null && failed !== true) continue;
             const id = String(task.task_id);
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
-                score: num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
+                score: task.score == null ? 0 : num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
                 [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
                 tokens: numOrNull(task.tokens), run: run.id, session: run.session == null ? null : String(run.session),
-                at: Number.isFinite(at) ? at : 0, failed: typeof task.failed === 'boolean' ? task.failed : null,
+                at: Number.isFinite(at) ? at : 0, failed,
             });
         }
     }

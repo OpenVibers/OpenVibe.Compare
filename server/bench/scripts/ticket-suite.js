@@ -298,7 +298,8 @@ async function main() {
             const { ulid } = require('openvibe-sdk/core');
             for (const run of out.runs) {
                 const id = 'brn_' + ulid();
-                const body = { ...publishedCost(run), tasks: run.tasks.map(publishedCost),
+                // Each task carries its attempt mark, so the stored runs can count failed attempts (CMP-02).
+                const body = { ...publishedCost(run), tasks: run.tasks.map((task) => ({ ...publishedCost(task), failed: task[runner.ATTEMPT_FAILED] === true })),
                     id, benchmark: key, benchmark_id: benchmark.id, benchmark_version: benchmark.version };
                 const made = await callJson(base, '/api/v1/runs', { method: 'POST', token, body });
                 const ack = made?.run;
