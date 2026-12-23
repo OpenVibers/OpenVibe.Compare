@@ -343,7 +343,10 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         ]);
         const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
         if (list && !list.some((b) => b.id === benchmarkId)) return null;
-        return { benchmarkId, benchmark, rankings, runs, overview, stale: [benchmark, rankings, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
+        // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
+        const meta = benchmark && benchmark.data && benchmark.data.benchmark;
+        const tickets = meta && meta.kind === 'codes.ticket' ? await benchClient.rankings(benchmarkId, 'tickets') : undefined;
+        return { benchmarkId, benchmark, rankings, tickets, runs, overview, stale: [benchmark, rankings, tickets, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
 
     async function method() {
