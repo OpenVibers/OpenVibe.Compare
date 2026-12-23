@@ -203,6 +203,118 @@ function kitchen(over = {}) {
         assert.strictEqual(wrong.status, 400, wrong.text);
     });
 
+    await check('the failed-attempt mark is stored with each task, so the ranking counts failed attempts from the database', async () => {
+        const definition = tickets.benchmarkDefinition(kitchen({ tickets: [ticketDoc('alpha'), ticketDoc('beta')] }));
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: definition });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        const benchmark = `${id}@${frozen.json().version.version}`;
+        const trial = (model, tasks) => ({
+            benchmark, model, provider: 'deepseek', route: { requested: model, effort: 'high' },
+            harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' },
+            executor: { kind: 'codes', id: 'test' }, session: 'failed-mark-test',
+            tasks: tasks.map(([task_id, score, failed]) => ({ task_id, score, cost_usd: failed ? null : 0.001, ms: failed ? null : 100, tokens: failed ? null : 10, artifacts: [], ...(failed == null ? {} : { failed }) })),
+            score: 50, cost_usd: null, ms: null, tokens: null,
+        });
+        // Three marked trials: beta crashed in the second and timed out in the third.
+        const marked = [
+            trial('deepseek-flash', [['alpha', 100, false], ['beta', 100, false]]),
+            trial('deepseek-flash', [['alpha', 100, false], ['beta', 0, true]]),
+            trial('deepseek-flash', [['alpha', 0, false], ['beta', 0, true]]),
+        ];
+        let readBack = null;
+        for (const body of marked) {
+            const made = await t.get('/api/v1/runs', { bearer: writer, json: body });
+            assert.strictEqual(made.status, 201, made.text);
+            readBack = made.json().run.id;
+        }
+        const one = await t.get(`/api/v1/runs/${readBack}`, { bearer: writer });
+        assert.strictEqual(one.status, 200, one.text);
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.failed), [false, true], 'the run reads back with its marks');
+        assert.strictEqual(one.json().run.document.tasks[1].failed, undefined, 'the bench.run document keeps its published shape');
+        // A model whose runs never said: no count, not a false 0.
+        for (let i = 0; i < 3; i++) {
+            const made = await t.get('/api/v1/runs', { bearer: writer, json: trial('local', [['alpha', 100], ['beta', 0]]) });
+            assert.strictEqual(made.status, 201, made.text);
+        }
+        const read = await t.get('/api/v1/rankings?' + new URLSearchParams({ benchmark, metric: 'tickets', effort: 'high' }), { bearer: writer });
+        assert.strictEqual(read.status, 200, read.text);
+        const { entries } = read.json().rankings;
+        const flash = entries.find((e) => e.model === 'deepseek-flash');
+        assert.strictEqual(flash.failed_attempts, 2, 'two stored attempts failed');
+        assert.strictEqual(flash.task_trials, 6);
+        assert.strictEqual(entries.find((e) => e.model === 'local').failed_attempts, null, 'unmarked runs give no count');
+
+        for (const [task, why] of [[{ task_id: 'alpha', score: 0, failed: 'yes', artifacts: [] }, 'a mark is a boolean'],
+            [{ task_id: 'alpha', score: 100, failed: true, artifacts: [] }, 'a failed attempt is never solved']]) {
+            const refused = await t.get('/api/v1/runs', { bearer: writer, json: { ...trial('deepseek-flash', []), tasks: [task] } });
+            assert.strictEqual(refused.status, 400, `${why}: ${refused.text}`);
+            assert.match(refused.text, /failed/);
+        }
+    });
+
+    // Shared by the two checks below: a frozen two-ticket benchmark and a trial body on it.
+    async function markedBenchmark() {
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ tickets: [ticketDoc('alpha'), ticketDoc('beta')] })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        const benchmark = `${id}@${frozen.json().version.version}`;
+        const trial = (model, tasks) => ({
+            benchmark, model, provider: 'deepseek', route: { requested: model, effort: 'high' },
+            harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' },
+            executor: { kind: 'codes', id: 'test' }, session: 'failed-mark-test', tasks,
+            score: 50, cost_usd: null, ms: null, tokens: null,
+        });
+        return { benchmark, trial };
+    }
+
+    await check('tickets::stored-failed-without-score: a stored failed attempt with no score counts as failed and unsolved', async () => {
+        const { benchmark, trial } = await markedBenchmark();
+        // beta crashed before grading in two of three trials: the publisher confirms the failure but has no score.
+        const crashed = { task_id: 'beta', score: null, cost_usd: null, ms: null, tokens: null, artifacts: [], failed: true };
+        const finished = (task_id, score) => ({ task_id, score, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [], failed: false });
+        for (const tasks of [[finished('alpha', 100), finished('beta', 100)], [finished('alpha', 100), crashed], [finished('alpha', 100), crashed]]) {
+            const made = await t.get('/api/v1/runs', { bearer: writer, json: trial('deepseek-flash', tasks) });
+            assert.strictEqual(made.status, 201, made.text);
+            const back = await t.get(`/api/v1/runs/${made.json().run.id}`, { bearer: writer });
+            assert.strictEqual(back.json().run.tasks.find((x) => x.task_id === 'beta').failed, tasks[1].failed, 'the mark reads back');
+        }
+        const read = await t.get('/api/v1/rankings?' + new URLSearchParams({ benchmark, metric: 'tickets', effort: 'high' }), { bearer: writer });
+        assert.strictEqual(read.status, 200, read.text);
+        const flash = read.json().rankings.entries.find((e) => e.model === 'deepseek-flash');
+        assert.strictEqual(flash.failed_attempts, 2, 'both confirmed failures count though neither has a score');
+        assert.strictEqual(flash.task_trials, 6, 'a confirmed failure is a trial');
+        assert.strictEqual(flash.pass_at_1, 4 / 6, 'and it did not solve the ticket');
+        assert.strictEqual(flash.pass_at_k, 0.5, 'beta did not pass every trial');
+        const beta = flash.per_ticket.find((x) => x.task_id === 'beta');
+        assert.deepStrictEqual([beta.trials, beta.passes], [3, 1]);
+        // Without the mark a null score still says nothing: not a trial, not a failure.
+        const scored = tickets.scoreRuns([{ id: 'r1', model: 'm', settings: {}, created_at: '2026-12-22T00:00:00Z' }],
+            new Map([['r1', [{ task_id: 'alpha', score: null }, { task_id: 'beta', score: null, failed: false }, { task_id: 'gamma', score: 100, failed: false }]]]));
+        assert.deepStrictEqual([scored.entries[0].task_trials, scored.entries[0].failed_attempts], [1, 0]);
+    });
+
+    await check('tickets::failed-null-vs-absent: an explicit failed: null is refused; leaving it out is accepted as not recorded', async () => {
+        const base = { id: 'brn_00000000000000000000000000', benchmark: 'bmk_00000000000000000000000000@1', model: 'm', provider: 'p', route: {}, harness: { name: 'h', version: '1' },
+            settings: {}, executor: { kind: 'codes' }, provenance: 'submitted', tasks: [] };
+        const task = (extra) => ({ ...base, tasks: [{ task_id: 'alpha', score: 0, artifacts: [], ...extra }] });
+        const refused = require('../server/bench/validate').validateRun(task({ failed: null }));
+        assert.strictEqual(refused.valid, false, 'null is not a mark');
+        assert.ok(refused.errors.some((e) => e.path === '/tasks/0/failed'), JSON.stringify(refused.errors));
+        assert.strictEqual(require('../server/bench/validate').validateRun(task({})).valid, true, 'absent is not recorded, and allowed');
+        const { benchmark, trial } = await markedBenchmark();
+        const viaApi = await t.get('/api/v1/runs', { bearer: writer, json: trial('deepseek-flash', [{ task_id: 'alpha', score: 0, artifacts: [], failed: null }]) });
+        assert.strictEqual(viaApi.status, 400, viaApi.text);
+        assert.match(viaApi.text, /failed/);
+        const absent = await t.get('/api/v1/runs', { bearer: writer, json: trial('deepseek-flash', [{ task_id: 'alpha', score: 0, artifacts: [] }]) });
+        assert.strictEqual(absent.status, 201, absent.text);
+        assert.strictEqual('failed' in absent.json().run.tasks[0], false, 'an omitted mark reads back as not recorded');
+    });
+
     await check('mounted publish, run readback and ranked gates retain unknown, zero, tiny and exact decimal costs', async () => {
         const definition = tickets.benchmarkDefinition(kitchen({ tickets: [ticketDoc('alpha')] }));
         const made = await t.get('/api/v1/benchmarks', { bearer: writer, json: definition });
@@ -308,21 +420,21 @@ function kitchen(over = {}) {
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });
 
-    await check('a failed or unmeasured trial keeps its time and tokens unknown, never an instant 0', async () => {
+    await check('an unmeasured trial keeps its time and tokens unknown, never an instant 0; a measured failure keeps its measure', async () => {
         const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
         const verified = (model) => ({ status: 'verified', actual_models: [model] });
         const out = await runner.runSuite({ ...base, execute: async ({ model, ticket, trial }) => (
             trial === 1 ? { model_evidence: verified(model), passed: false, failed: true, cost_usd: null, ms: null, tokens: null }
                 : trial === 2 && ticket.id === base.suite.tickets[0].id ? { model_evidence: verified(model), passed: false, failed: true, ms: 4000, tokens: 9 }
                     : { model_evidence: verified(model), passed: true, cost_usd: 0.001, ms: 5, tokens: 7 }) });
-        for (const run of out.runs.slice(0, 2)) {
-            assert.strictEqual(run.tasks[0].ms, null, 'a failed trial is not timed');
-            assert.strictEqual(run.tasks[0].tokens, null);
-            assert.deepStrictEqual([run.ms, run.tokens], [null, null], 'a run with an unknown part has an unknown total');
-        }
-        assert.deepStrictEqual([out.runs[2].ms, out.runs[2].tokens], [5 * out.runs[2].tasks.length, 7 * out.runs[2].tasks.length]);
-        assert.strictEqual(out.table[0].ms, null, 'the gate does not read failed attempts as instant ones');
-        assert.strictEqual(out.table[0].ms_n, 1);
+        assert.deepStrictEqual([out.runs[0].tasks[0].ms, out.runs[0].tasks[0].tokens], [null, null], 'a trial the executor did not time is not timed');
+        assert.deepStrictEqual([out.runs[0].ms, out.runs[0].tokens], [null, null], 'a run with an unknown part has an unknown total');
+        const n = out.runs[2].tasks.length;
+        assert.deepStrictEqual([out.runs[1].tasks[0].ms, out.runs[1].tasks[0].tokens, out.runs[1].tasks[0].score], [4000, 9, 0], 'a measured failure keeps its measure and is not solved');
+        assert.deepStrictEqual([out.runs[1].ms, out.runs[1].tokens], [4000 + 5 * (n - 1), 9 + 7 * (n - 1)]);
+        assert.deepStrictEqual([out.runs[2].ms, out.runs[2].tokens], [5 * n, 7 * n]);
+        assert.strictEqual(out.table[0].ms, null, 'the gate does not read an untimed attempt as an instant one');
+        assert.strictEqual(out.table[0].ms_n, 2);
         const thrown = await runner.runSuite({ ...base, execute: async () => { throw new Error('executor gone'); } });
         assert.deepStrictEqual([thrown.runs[0].tasks[0].ms, thrown.runs[0].tasks[0].tokens, thrown.runs[0].ms], [null, null, null]);
     });
@@ -350,6 +462,10 @@ function kitchen(over = {}) {
             assert.strictEqual(first.status, 0, first.stdout + first.stderr);
             const report1 = JSON.parse(fs.readFileSync(path.join(dir, 'report1.json'), 'utf8'));
             const benchmark = `${report1.benchmark.id}@${report1.benchmark.version}`;
+            // The CLI sent each task's attempt mark, so the stored runs say none failed (0), not "not recorded" (null).
+            const stored = await t.get('/api/v1/rankings?' + new URLSearchParams({ benchmark, metric: 'tickets', effort: 'high' }), { bearer: writer2 });
+            assert.strictEqual(stored.status, 200, stored.text);
+            assert.strictEqual(stored.json().rankings.entries.find((e) => e.model === 'local').failed_attempts, 0);
             const historical = {
                 benchmark, model: 'deepseek-flash', provider: 'deepseek',
                 route: { requested: 'deepseek-flash', ran: 'deepseek-flash', effort: 'high' },
