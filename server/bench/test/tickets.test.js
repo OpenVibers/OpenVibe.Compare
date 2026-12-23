@@ -189,6 +189,8 @@ function kitchen(over = {}) {
         assert.strictEqual(row.pass_at_1, 0.5);
         assert.strictEqual(row.pass_at_k, 0.25);
         assert.ok(Math.abs(row.cost_per_solved - 0.004) < 1e-9, 'every trial cost, divided by the three solved tickets');
+        assert.deepStrictEqual(row.ran_models, [{ model: 'deepseek-flash', runs: 3 }], 'stored runs say which model ran');
+        assert.strictEqual(row.ran_n, 3);
         assert.strictEqual(row.per_ticket.find((x) => x.task_id === 'alpha').pass_at_k, true);
         assert.strictEqual(row.per_ticket.find((x) => x.task_id === 'delta').pass_at_k, false);
         const alias = await t.get(`/api/v1/rankings?benchmark=${encodeURIComponent(benchmark)}&metric=pass_k`, { bearer: writer });

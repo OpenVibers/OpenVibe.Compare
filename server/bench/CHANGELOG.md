@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
+  runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names, and
+  `ran_n`, how many runs said. A run that did not say, or was stored before the runner recorded it, is not counted as
+  the requested model. Compare's Whole tickets table shows it as "Model that ran".
+
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
   `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of

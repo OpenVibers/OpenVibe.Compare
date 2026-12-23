@@ -321,10 +321,14 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const runEffort = run.settings && run.settings.effort != null ? String(run.settings.effort) : null;
         if (effort != null && String(effort) !== (runEffort == null ? 'default' : runEffort)) continue;
         const key = `${String(run.model)}\u0000${runEffort == null ? 'default' : runEffort}`;
-        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
+        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, ran: new Map(), costs: [], times: [], tokenCounts: [], session: run.session || null });
         const group = groups.get(key);
         group.runs++;
         if (run.route?.models_verified === false) group.modelFailures++;
+        // The model the run says actually answered (`route.ran`). A run that does not say (null, blank, or stored before
+        // the runner recorded it) is not counted as any model: `ran_n` below tells how many runs said.
+        const ran = typeof run.route?.ran === 'string' ? run.route.ran.trim().slice(0, 200) : '';
+        if (ran) group.ran.set(ran, (group.ran.get(ran) || 0) + 1);
         group.costs.push(run[USD_ATOMS] ?? decimalUsdAtoms(run.cost_usd_exact) ?? numOrNull(run.cost_usd));
         group.times.push(numOrNull(run.ms));
         group.tokenCounts.push(numOrNull(run.tokens));
@@ -381,6 +385,8 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             ms_n: group.times.filter((v) => v != null).length,
             tokens: tokens == null ? null : Math.round(tokens),
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
+            ran_models: [...group.ran].map(([model, runs]) => ({ model, runs })).sort((a, b) => b.runs - a.runs || a.model.localeCompare(b.model)),
+            ran_n: [...group.ran.values()].reduce((n, c) => n + c, 0),
             failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
             latency: {
                 cold: timeSpread(trials.map((list) => list[0].ms)),
