@@ -164,6 +164,12 @@ main:has(>.ai-page){margin-top:0}
 .ai-agent>span[aria-hidden]{color:var(--text-muted);margin:0 1px}
 .ai-harness-agents b{font-variant-numeric:tabular-nums}
 .ai-harness-agents small{display:block;color:var(--text-muted);font-size:.78rem;font-variant-numeric:tabular-nums}
+/* What each harness says it can do: label over value, as many columns as fit; on a phone one column, label beside value. */
+.ai-fit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px 16px;margin:0;min-width:0}
+.ai-fit>div{min-width:0}
+.ai-fit dt{color:var(--text-muted);font-size:.78rem}
+.ai-fit dd{margin:2px 0 0;font-size:.88rem;color:var(--text-secondary);overflow-wrap:anywhere}
+@media (max-width:600px){.ai-fit{gap:6px}.ai-fit>div{display:grid;grid-template-columns:minmax(0,6.5rem) minmax(0,1fr);gap:0 10px;align-items:baseline}.ai-fit dd{margin:0}}
 
 /* The matrix: a cell is an agent's score, its interval in words and the tooltip; the best pair per model is marked. */
 .ai-interactions{margin:12px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);font-size:.88rem;line-height:1.5;min-width:0;overflow-wrap:anywhere}
