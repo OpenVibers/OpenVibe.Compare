@@ -17,6 +17,8 @@ const cli = require('../scripts/ticket-suite');
 const executor = require('../scripts/ticket-executor');
 const { createRegistryApi } = require('../server/http/registry');
 const { kindById } = require('../server/kinds');
+const { createRegistry } = require('../server/bench/registry');
+const { createStore } = require('../server/db');
 
 /** One ticket in the committed shape, with a one-line check patch. */
 function ticketDoc(id, prompt = 'The example test passes.') {
@@ -253,6 +255,30 @@ function kitchen(over = {}) {
             assert.strictEqual(refused.status, 400, `${why}: ${refused.text}`);
             assert.match(refused.text, /failed/);
         }
+    });
+
+    await check('a run\'s tasks read back in the order they were sent, even when saved in the same millisecond', async () => {
+        const ids = Array.from({ length: 12 }, (_, i) => `t${String(i).padStart(2, '0')}`);
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ suite: 'order-suite', tickets: ids.map((id) => ticketDoc(id)) })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        // One instant for the whole save: every task row has the same created_at, so only its id orders it.
+        const stopped = createStore(t.store.db, { now: () => Date.parse('2026-12-22T12:00:00.000Z') });
+        const registry = createRegistry(stopped, { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const sent = [...ids].reverse();
+        const out = await registry.publishRun({
+            benchmark: `${id}@${frozen.json().version.version}`, model: 'deepseek-flash', provider: 'deepseek',
+            route: { requested: 'deepseek-flash', effort: 'high' }, harness: { name: 'openvibe-codes', version: '0.4.0' },
+            settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' }, session: 'order-test',
+            tasks: sent.map((task_id) => ({ task_id, score: 100, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [] })),
+            score: 100, cost_usd: null, ms: null, tokens: null,
+        }, { provenance: 'submitted', subject: 'svc:codes' });
+        assert.ok(out.ok, JSON.stringify(out));
+        const one = await t.get(`/api/v1/runs/${out.run.id}`, { bearer: writer });
+        assert.strictEqual(one.status, 200, one.text);
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.task_id), sent, 'the tasks in the order the run sent them');
     });
 
     // Shared by the two checks below: a frozen two-ticket benchmark and a trial body on it.
