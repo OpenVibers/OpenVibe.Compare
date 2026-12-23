@@ -70,6 +70,22 @@ function sumMeasured(values) {
     return Number.isFinite(total) ? total : null;
 }
 
+/** R-7 linear quantile, rounded to the same millisecond as the reported samples. */
+function quantile(sorted, q) {
+    const at = (sorted.length - 1) * q;
+    const lo = Math.floor(at);
+    return sorted[lo] + (sorted[Math.min(lo + 1, sorted.length - 1)] - sorted[lo]) * (at - lo);
+}
+
+/** Keep cold and warm counts separate; fewer than TRIAL_MIN observed times does not support a spread. */
+function timeSpread(values) {
+    const known = values.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+    const enough = known.length >= TRIAL_MIN;
+    const q1 = enough ? Math.round(quantile(known, 0.25)) : null;
+    const q3 = enough ? Math.round(quantile(known, 0.75)) : null;
+    return { n: known.length, unmeasured: values.length - known.length, median: enough ? Math.round(quantile(known, 0.5)) : null, q1, q3, iqr: enough ? q3 - q1 : null };
+}
+
 // Fixed decimal scale representing every finite base-10 Number spelling, including subnormal spend.
 const USD_ATOMS = Symbol('ticket USD atoms');
 function usdAtoms(value) {
@@ -313,14 +329,19 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         group.times.push(numOrNull(run.ms));
         group.tokenCounts.push(numOrNull(run.tokens));
         if (!group.last_run || String(run.created_at || '') > group.last_run) group.last_run = String(run.created_at || '');
+        const at = run.created_at == null ? NaN : new Date(run.created_at).getTime();
         for (const task of tasksByRun.get(run.id) || []) {
-            if (task.score == null) continue;
+            const failed = typeof task.failed === 'boolean' ? task.failed : null;
+            // A confirmed failed attempt counts even without a score: it is a trial that did not solve the ticket
+            // (the runner scores it 0) and a failed attempt. A task with neither a score nor the mark says nothing.
+            if (task.score == null && failed !== true) continue;
             const id = String(task.task_id);
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
-                score: num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
+                score: task.score == null ? 0 : num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
                 [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
                 tokens: numOrNull(task.tokens), run: run.id,
+                at: Number.isFinite(at) ? at : 0, failed,
             });
         }
     }
@@ -333,6 +354,9 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const passedPairs = perTicket.reduce((n, t) => n + t.passes, 0);
         const fullyPassed = perTicket.filter((t) => t.trials >= kk && t.pass_at_k).length;
         const solved = perTicket.filter((t) => t.passes > 0).length;
+        // Fresh/mixed API replies may present trials out of order. Order a copy per ticket, leaving the gate inputs intact.
+        const trials = [...group.trialsByTicket.values()].map((list) => [...list].sort((a, b) => a.at - b.at));
+        const marked = trials.flat().filter((t) => t.failed != null);
         const costAtoms = sumUsdAtoms(group.costs);
         const cost = usdOf(costAtoms);
         const ms = sumMeasured(group.times);
@@ -357,6 +381,11 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             ms_n: group.times.filter((v) => v != null).length,
             tokens: tokens == null ? null : Math.round(tokens),
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
+            failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
+            latency: {
+                cold: timeSpread(trials.map((list) => list[0].ms)),
+                warm: timeSpread(trials.flatMap((list) => list.slice(1).map((t) => t.ms))),
+            },
             insufficient_trials: kk < TRIAL_MIN,
             per_ticket: perTicket.map((t) => ({
                 task_id: t.task_id,
@@ -448,5 +477,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sumMeasured, timeSpread,
 };

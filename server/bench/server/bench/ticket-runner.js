@@ -20,6 +20,14 @@
  * actually observed in responses; an unverified or fallback trial keeps spend but cannot pass the requested lane.
  */
 const tickets = require('./tickets');
+const ATTEMPT_FAILED = Symbol('local ticket attempt failed');
+
+/** Only an observed finite, nonnegative count is a measurement. */
+function measured(value) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
 
 const PROVIDERS = Object.freeze({ 'deepseek-flash': 'deepseek', local: 'local' });
 
@@ -69,9 +77,10 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 try {
                     out = await execute({ ticket, model, effort: thePlan.effort, trial, session: sessionId });
                 } catch (err) {
-                    out = { passed: false, error: (err && err.message) || String(err), cost_usd: null, ms: 0, tokens: 0, check_output: '' };
+                    out = { passed: false, failed: true, error: (err && err.message) || String(err), cost_usd: null, check_output: '' };
                 }
-                out = out && typeof out === 'object' ? out : { passed: false };
+                out = out && typeof out === 'object' && !Array.isArray(out) ? out : { passed: false, failed: true };
+                const failed = out.failed === true;
                 const expected = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
                 const rawModels = Array.isArray(out.model_evidence?.actual_models) ? out.model_evidence.actual_models : [];
                 const actual = rawModels.map(tickets.modelId);
@@ -79,7 +88,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 const mismatch = out.model_evidence?.status === 'fallback' || actualModels.some((m) => !tickets.modelMatches(expected, m));
                 const modelStatus = mismatch ? 'fallback' : out.model_evidence?.status === 'verified' && actual.length > 0
                     && actual.every(Boolean) ? 'verified' : 'unknown';
-                const passed = out.passed === true && modelStatus === 'verified';
+                const passed = !failed && out.passed === true && modelStatus === 'verified';
                 const evidence = { requested: model, expected, actual_models: actualModels, status: modelStatus };
                 const cost = Number.isFinite(out.cost_usd) && out.cost_usd >= 0 ? out.cost_usd : null;
                 results.push({
@@ -90,8 +99,9 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                     // cost cap must fail the gate, not look free.
                     cost_usd: cost,
                     [tickets.USD_ATOMS]: tickets.measuredUsdAtoms(cost, out.cost_usd_atoms),
-                    ms: Number.isFinite(Number(out.ms)) ? Math.max(0, Math.round(Number(out.ms))) : 0,
-                    tokens: Number.isFinite(Number(out.tokens)) ? Math.max(0, Math.round(Number(out.tokens))) : 0,
+                    ms: measured(out.ms),
+                    tokens: measured(out.tokens),
+                    [ATTEMPT_FAILED]: failed,
                     artifacts: [{ kind: 'check', passed, graded_passed: out.passed === true, model_evidence: evidence, output: String(out.check_output == null ? '' : out.check_output).slice(0, 2000) }],
                     ...(out.transcript_url ? { transcript_url: String(out.transcript_url).slice(0, 500) } : {}),
                 });
@@ -101,8 +111,8 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
             const evidence = results.map((r) => ({ task_id: r.task_id, ...r.artifacts[0].model_evidence }));
             const actual = [...new Set(evidence.flatMap((m) => m.actual_models))];
             const modelsVerified = evidence.every((m) => m.status === 'verified');
-            const ms = results.reduce((n, r) => n + r.ms, 0);
-            const tokens = results.reduce((n, r) => n + r.tokens, 0);
+            const ms = tickets.sumMeasured(results.map((r) => r.ms));
+            const tokens = tickets.sumMeasured(results.map((r) => r.tokens));
             const score = results.length ? results.reduce((n, r) => n + r.score, 0) / results.length : 0;
             const runDoc = {
                 model,
@@ -121,7 +131,7 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
                 tokens,
                 created_at: now().toISOString(),
             };
-            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, [tickets.USD_ATOMS]: r[tickets.USD_ATOMS], ms: r.ms, tokens: r.tokens })));
+            tasksByRun.set(`trial-${runs.length + 1}`, results.map((r) => ({ task_id: r.task_id, score: r.score, cost_usd: r.cost_usd, [tickets.USD_ATOMS]: r[tickets.USD_ATOMS], ms: r.ms, tokens: r.tokens, failed: r[ATTEMPT_FAILED] })));
             runs.push(runDoc);
         }
     }
@@ -130,4 +140,4 @@ async function runSuite({ suite, execute = null, run = false, models = null, tri
     return { ok: true, ran: true, session: sessionId, plan: thePlan, runs, table: scored.entries };
 }
 
-module.exports = { PROVIDERS, plan, runSuite };
+module.exports = { PROVIDERS, ATTEMPT_FAILED, measured, plan, runSuite };
