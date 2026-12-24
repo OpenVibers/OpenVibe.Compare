@@ -159,6 +159,20 @@ down in `bench_daily_rounds`.
 | What the day's rounds may cost | `BENCH_DAILY_BUDGET_USD` | 1.00 |
 | What one round is assumed to cost | `BENCH_DAILY_ROUND_ESTIMATE_USD` | 0.05 |
 
+## The forty showcase tasks
+
+Bench seeds forty public showcase tasks at boot, four or five in each of the nine showcase kinds
+(`server/bench/seed-tasks.js`). Seeding adds a missing prompt and leaves the rest alone, one seeder at a time; it
+makes no round and spends nothing. Only the seeder's own rows count: another account's task with the same prompt, or
+its benchmark with the same title, does not stop the public one. A showcase benchmark that is already frozen keeps its
+version. A private kind's round (live.clip) is never a showcase pair: `/api/v1/showcase/rounds/:id` and its vote
+answer `404` for it.
+
+`GET /api/v1/showcase/tasks` (anyone) lists the forty with how near each is to a side-by-side vote: `pairs` (finished
+rounds with two good outputs, not daily rounds: the pairs list's own rule), their `votes` and the `newest_round_id`.
+`in_bench: false` means Bench has no public task with that prompt. That is not the same as a task with no pairs.
+The totals per kind come in `kinds`; a failed read answers `500`, never an empty list.
+
 ## live.clip: OpenVibe.Live's AI clip picks
 
 `live.clip` is a **private** kind: Live submits the clips its picker made (or chose not to make) and Bench compares
