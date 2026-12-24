@@ -115,6 +115,10 @@ The repository does not record an `ovhost deploy` command; keep the unit and vho
   including their counts; clients must **not average** ratings from different kinds or sources
   ([docs/shared-ratings.md](docs/shared-ratings.md)).
 - The dataset (`/api/v1/datasets/:kindId.jsonl`) carries the same numbers as the board.
+- A vote on two answers OpenVibe.AI reported as the same model (exact, or the same id under another
+  provider's prefix: the matchmaker's `sameModel`) is kept in `bench_judgements` but rates nothing:
+  not `bench_ratings`, the boards, the style board's vote counts or `votes.jsonl`.
+  The Exchange's arena refuses such a pair as a round (`422 bench.invalid_entries`), as it refuses one exact name.
 - No prompts, answers, voters or site identifiers leave through the public read.
 
 ## Tests
