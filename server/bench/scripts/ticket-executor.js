@@ -279,16 +279,20 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs
     // pipe open forever, so one trial is never allowed to outlive its budget. Its spend by then is not known here,
     // so the trial reports failed with null cost and time.
     const deadlineMs = deadlineOverride || Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
+    // The last valid model the harness disclosed (an init or a result event). A later event without a valid label
+    // never erases it, and it is reported however the attempt ends: a result, no result, an error or the deadline.
+    let disclosed = null;
     const consumer = (async () => {
         let result = null;
-        let init = null;
-        for await (const event of run) {
-            if (event.type === 'result') result = event;
-            if (event.type === 'system' && event.subtype === 'init') init = event;
-            if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
-        }
-        if (!result) return failedAgent('the agent ended without a result');
-        const resolved = resolvedOf(result) || resolvedOf(init);
+        try {
+            for await (const event of run) {
+                if (event.type === 'result') result = event;
+                if (event.type === 'result' || (event.type === 'system' && event.subtype === 'init')) disclosed = resolvedOf(event) || disclosed;
+                if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
+            }
+        } catch (err) { return failedAgent(`the agent stopped: ${err.message}`, { resolved_model: disclosed }); }
+        if (!result) return failedAgent('the agent ended without a result', { resolved_model: disclosed });
+        const resolved = disclosed;
         // A terminal error (the harness's `is_error`, or any subtype but success) is a failed attempt, not a
         // comparable one: its time, tokens and turns are unknown; a fully measured spend stays.
         if (result.is_error || (result.subtype != null && result.subtype !== 'success')) {
@@ -318,7 +322,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`);
+        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`, { resolved_model: disclosed });
     }
     return agentResult;
 }

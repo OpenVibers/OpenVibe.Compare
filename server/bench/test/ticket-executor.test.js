@@ -19,7 +19,7 @@ const dirs = [];
  * A Codes directory whose harness makes `calls` chat completion requests through the fetch it is given, yields
  * `events`, then never ends when `hang` (until cancelled).
  */
-function fakeCodes({ events = [], hang = false, calls = 0 } = {}) {
+function fakeCodes({ events = [], hang = false, calls = 0, fail = false } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-fake-codes-'));
     dirs.push(dir);
     fs.writeFileSync(path.join(dir, 'harness.js'), `'use strict';
@@ -31,6 +31,7 @@ exports.createHarness = ({ fetch }) => ({
         const it = (async function* () {
             for (let i = 0; i < ${calls}; i++) await fetch('https://fixture.invalid/v1/chat/completions', { method: 'POST' });
             for (const e of events) yield e;
+            if (${fail}) throw new Error('the harness crashed');
             // A run that never ends, the way a child holding its pipe does; cancel() lets the test process exit.
             if (${hang}) await new Promise(() => { keep = setInterval(() => {}, 1000); });
         })();
@@ -145,6 +146,35 @@ check('blank-resolution-does-not-override: a blank label keeps the known one, or
     }
     const padded = fakeCodes({ events: [{ type: 'result', is_error: false, result: 'done', resolved_model: '  acme/m3@rev3 ', num_turns: 1 }] });
     assert.strictEqual((await withCodes(padded, () => executor.runAgent(input, padded))).resolved_model, 'acme/m3@rev3');
+});
+
+check('a disclosed model survives a later init without one, the end of the stream, a crash and the deadline', async () => {
+    const init = { type: 'system', subtype: 'init', model: 'openvibe/auto', resolved_model: 'sample/rev1' };
+    const bare = { type: 'system', subtype: 'init', model: 'openvibe/auto' };
+    const ok = { type: 'result', is_error: false, result: 'done', num_turns: 1 };
+    const cases = [
+        ['a second init without a label, then success', { events: [init, bare, ok] }, {}, false],
+        ['a second init with a blank label, then success', { events: [init, { ...bare, resolved_model: '  ' }, ok] }, {}, false],
+        ['the stream ends after the init', { events: [init] }, {}, true],
+        ['the stream ends after a bare second init', { events: [init, bare] }, {}, true],
+        ['the harness crashes mid-stream', { events: [init], fail: true }, {}, true],
+        ['the deadline passes', { events: [init], hang: true }, { deadlineMs: 50 }, true],
+        ['the deadline passes after a bare second init', { events: [init, bare], hang: true }, { deadlineMs: 50 }, true],
+    ];
+    for (const [name, spec, options, failed] of cases) {
+        const dir = fakeCodes(spec);
+        const agent = await withCodes(dir, () => executor.runAgent(input, dir, options));
+        assert.strictEqual(agent.failed, failed, name);
+        assert.strictEqual(agent.resolved_model, 'sample/rev1', name);
+        const line = executor.report(input, agent, { passed: false }, { ms: 10, workspace: dir });
+        assert.strictEqual(line.resolved_model, 'sample/rev1', `${name}: the printed line`);
+        if (failed) assert.deepStrictEqual([line.cost_usd, line.ms, line.tokens, line.turns], [null, null, null, null], name);
+    }
+    // A later result's own valid label still wins; an attempt that disclosed nothing stays unknown.
+    const later = fakeCodes({ events: [init, { ...ok, resolved_model: 'sample/rev2' }] });
+    assert.strictEqual((await withCodes(later, () => executor.runAgent(input, later))).resolved_model, 'sample/rev2');
+    const none = fakeCodes({ events: [bare], fail: true });
+    assert.strictEqual((await withCodes(none, () => executor.runAgent(input, none))).resolved_model, null);
 });
 
 check('a trial that could not run at all prints failed with null cost and time', () => {
