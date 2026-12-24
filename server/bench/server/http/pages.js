@@ -368,18 +368,28 @@ function createPageRoutes(ctx) {
 
     // One started matrix (plan 276, behind BENCH_CODES_SESSIONS): how many of its tasks run and wait on Codes, and
     // "Cancel all". Codes answers only for the person who started it; a failed read says so and shows no count.
-    const sessionPage = async (req, res, extra = {}) => {
+    // Codes decides whose run it is, not the benchmark's visibility: a run whose benchmark was made private or erased
+    // after the start stays its starter's to see and cancel (its waiting tasks would still start and spend), and the
+    // page then names no benchmark.
+    const sessionOf = (req) => {
         const ref = String(req.params.ref || '');
         const id = String(req.params.session || '');
-        const out = config.codesSessions && config.codesRunUrl && id.startsWith(`${ref}:`) ? await readableBenchmark(req, ref) : null;
-        if (!out) return notFound(req, res, 'run');
+        return config.codesSessions && config.codesRunUrl && id.startsWith(`${ref}:`) ? { ref, id } : null;
+    };
+    const sessionPage = async (req, res, extra = {}) => {
+        const at = sessionOf(req);
+        if (!at) return notFound(req, res, 'run');
+        const { ref, id } = at;
+        const out = await readableBenchmark(req, ref);
+        const benchmark = out ? out.benchmark : null;
         const signedIn = req.principal && req.principal.kind === 'user';
         const read = !signedIn ? null : extra.answer || await ctx.launcher.session({ principal: req.principal, session: id });
         if (read && read.status === 404) return notFound(req, res, 'run');
+        const title = benchmark ? `Your run of ${benchmark.title}` : 'Your benchmark run';
         return page(req, res, {
-            index: false, title: `Your run of ${out.benchmark.title}`, description: `Your run of ${out.benchmark.title} on openvibe.codes.`,
+            index: false, title, description: `${title} on openvibe.codes.`,
             body: raw(String(results.sessionPage({
-                benchmark: out.benchmark, signedIn, state: read && read.status === 200 ? read.body : null,
+                benchmark, signedIn, state: read && read.status === 200 ? read.body : null,
                 cancelled: !!extra.answer, error: extra.error || null, path: ctx.launcher.sessionPath(ref, id),
                 tasksUrl: new URL('/tasks', config.codesRunUrl).toString(), loginUrl: `/auth/login?next=${encodeURIComponent(ctx.launcher.sessionPath(ref, id))}`,
             }))),
@@ -388,11 +398,10 @@ function createPageRoutes(ctx) {
     r.get('/benchmarks/:ref/sessions/:session', ctx.principal.middleware, (req, res) => sessionPage(req, res));
     r.post('/benchmarks/:ref/sessions/:session/cancel', express.urlencoded({ extended: false, limit: '1kb' }), ctx.principal.middleware, async (req, res) => {
         if (!sameOrigin(req, config)) return res.status(403).type('text').send('This form only works from Bench itself.');
-        const ref = String(req.params.ref || '');
-        const id = String(req.params.session || '');
-        if (!(config.codesSessions && config.codesRunUrl && id.startsWith(`${ref}:`) && await readableBenchmark(req, ref))) return notFound(req, res, 'run');
+        const at = sessionOf(req);
+        if (!at) return notFound(req, res, 'run');
         if (!req.principal || req.principal.kind !== 'user') return sessionPage(req, res);
-        const answer = await ctx.launcher.session({ principal: req.principal, session: id, cancel: true });
+        const answer = await ctx.launcher.session({ principal: req.principal, session: at.id, cancel: true });
         if (answer.status === 200) return sessionPage(req, res, { answer });
         if (answer.status === 404) return notFound(req, res, 'run');
         // Not confirmed is not cancelled: say so, and read the matrix again rather than guess.

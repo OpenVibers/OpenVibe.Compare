@@ -8,7 +8,8 @@
  * on, the form lands on the matrix page and the API names it; the read goes out with Bench's own codes.task.read token
  * for the signed-in person; a failed, moved or old-shape answer shows no invented count; another person's matrix is
  * 404; signed out nothing is asked; Cancel all sends codes.task.cancel once per press and a cross-site post is
- * refused; a cancel Codes did not confirm is not shown as cancelled.
+ * refused; a cancel Codes did not confirm (a failure, a move, a 200 without its counts) is not shown as cancelled; a
+ * benchmark made private or erased after the start leaves the run its starter's to see and cancel.
  */
 const assert = require('assert');
 const http = require('http');
@@ -43,6 +44,7 @@ function fakeCodes() {
             if (m === 'moved') { res.statusCode = 308; res.setHeader('location', elsewhere.url + req.url); return res.end(); }
             if (m === 'old') return send(200, { session: decodeURIComponent(at[1]), tasks: [], total: 8 });
             if (m === 'done') return send(200, { session: decodeURIComponent(at[1]), tasks: [], total: 8, running: 0, ended: 8, waiting: 0, limit: 3 });
+            if (at[2] && m === 'blank') return send(200, {});
             if (at[2] && m === 'again') return send(200, { session: decodeURIComponent(at[1]), tasks: [], total: 8, running: 0, ended: 8, waiting: 0, limit: 3, cancelled: 0, stopped: 0 });
             if (at[2]) return send(200, { session: decodeURIComponent(at[1]), tasks: [], total: 8, running: 0, ended: 8, waiting: 0, limit: 3, cancelled: 2, stopped: 3 });
             return send(200, { session: decodeURIComponent(at[1]), tasks: [], total: 8, running: 3, ended: 3, waiting: 2, limit: 3 });
@@ -187,6 +189,44 @@ function fakeCodes() {
             assert.match(text(res), /2 waiting · 3 running/, 'it reads the matrix again');
         }
         codes.mode.cancel = 'ok';
+    });
+
+    await check('a cancel answered 200 without its counts is not shown as cancelled', async () => {
+        codes.mode.cancel = 'blank';
+        const res = await t.get(`${pagePath}/cancel`, { as: alice, body: 'go=1', headers: form });
+        assert.strictEqual(res.status, 502, res.text);
+        assert.match(text(res), /Codes did not confirm the cancel/);
+        assert.doesNotMatch(text(res), /Cancelled\./);
+        assert.match(text(res), /2 waiting · 3 running/, 'it reads the matrix again');
+        codes.mode.cancel = 'ok';
+    });
+
+    await check('a benchmark made private or erased after the start: its starter still sees the run and Cancel all reaches Codes', async () => {
+        const bm = await t.ctx.registry.getBenchmark(id);
+        assert.ok((await t.ctx.registry.setVisibility(id, { visibility: 'private', subject: bm.owner })).ok);
+        const before = sessionCalls().length;
+        const res = await t.get(pagePath, { as: alice });
+        assert.strictEqual(res.status, 200, res.text);
+        assert.match(text(res), /2 waiting · 3 running/);
+        assert.doesNotMatch(res.text, /Session arena/, 'the benchmark she may no longer see is not named');
+        const stop = await t.get(`${pagePath}/cancel`, { as: alice, body: 'go=1', headers: form });
+        assert.strictEqual(stop.status, 200, stop.text);
+        assert.match(text(stop), /Cancelled\. 2 waiting tasks will not start\. 3 running tasks stopped\./);
+        const call = sessionCalls().slice(before);
+        assert.deepStrictEqual(call.map((c) => c.method), ['GET', 'POST']);
+        assert.ok(call.every((c) => c.headers['x-ov-subject'] === alice.subject));
+        // Codes still decides whose run it is: not hers is 404, signed out shows nothing of it.
+        codes.mode.read = 'missing'; codes.mode.cancel = 'missing';
+        assert.strictEqual((await t.get(pagePath, { as: alice })).status, 404);
+        assert.strictEqual((await t.get(`${pagePath}/cancel`, { as: alice, body: 'go=1', headers: form })).status, 404);
+        codes.mode.read = 'ok'; codes.mode.cancel = 'ok';
+        const out = await t.get(pagePath);
+        assert.match(text(out), /Sign in first/);
+        assert.doesNotMatch(out.text, /Session arena|Cancel all/);
+        const gone = `/benchmarks/gone/sessions/${encodeURIComponent('gone:1766500000000:k3x9qa')}`;
+        const erased = await t.get(`${gone}/cancel`, { as: alice, body: 'go=1', headers: form });
+        assert.strictEqual(erased.status, 200, erased.text);
+        assert.match(text(erased), /Cancelled\. 2 waiting tasks will not start/);
     });
 
     await check('stop', async () => { await t.close(); codes.close(); });

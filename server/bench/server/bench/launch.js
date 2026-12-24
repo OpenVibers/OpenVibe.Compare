@@ -111,6 +111,8 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             if (response.status === 404) return fail(404, 'bench.session_not_found', 'No such run of yours.');
             if (response.status !== 200 || !body || typeof body !== 'object') return fail(502, 'bench.runner_failed', 'Codes did not answer.');
             const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+            // A cancel is confirmed only by its counts: a 200 without them (another handler, another shape) is no answer.
+            if (cancel && (n(body.cancelled) == null || n(body.stopped) == null)) return fail(502, 'bench.runner_failed', 'Codes did not confirm the cancel.');
             return { status: 200, body: { session: id, total: n(body.total), running: n(body.running), ended: n(body.ended), waiting: n(body.waiting), limit: n(body.limit), ...(cancel ? { cancelled: n(body.cancelled), stopped: n(body.stopped) } : {}) } };
         } catch (err) {
             log.warn(`[OpenVibe.Bench] ${cancel ? 'cancelling' : 'reading'} a Codes benchmark session failed:`, (err && err.message) || err);

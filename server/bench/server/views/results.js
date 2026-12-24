@@ -560,8 +560,9 @@ ${confirm != null ? html`<input type="hidden" name="confirm" value="1">` : ''}
  * have ended, and "Cancel all". `state` null means Codes did not answer: no count is shown, and Cancel stays offered.
  */
 function sessionPage({ benchmark, signedIn, state = null, cancelled = false, error = null, path, tasksUrl, loginUrl }) {
-    const head = html`<nav class="br-crumbs" aria-label="Breadcrumb"><a href="/benchmarks">Benchmarks</a><span aria-hidden="true">/</span><a href="${benchmarkHref(benchmark.id)}">${benchmark.title}</a><span aria-hidden="true">/</span><span>Your run</span></nav>
-<header class="bm-page-h"><p class="bm-kicker">Your run</p><h1>${benchmark.title}</h1></header>`;
+    // benchmark null: the person may no longer see it (made private or erased since the start); the run stays theirs.
+    const head = html`<nav class="br-crumbs" aria-label="Breadcrumb"><a href="/benchmarks">Benchmarks</a><span aria-hidden="true">/</span>${benchmark ? html`<a href="${benchmarkHref(benchmark.id)}">${benchmark.title}</a><span aria-hidden="true">/</span>` : ''}<span>Your run</span></nav>
+<header class="bm-page-h"><p class="bm-kicker">Your run</p><h1>${benchmark ? benchmark.title : 'Your benchmark run'}</h1></header>`;
     if (!signedIn) return html`<div class="bm-wrap br bm-narrow br-session" id="br-session">${head}${empty('Sign in first', 'Only the person who started this run can see it.', html`<a class="bm-btn bm-btn-small" href="${loginUrl}">Sign in with OpenVibe</a>`)}</div>`;
     const n = (v) => (v == null ? '—' : String(v));
     const open = !state || state.running == null || state.waiting == null || state.running + state.waiting > 0;
