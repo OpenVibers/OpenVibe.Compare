@@ -13,7 +13,8 @@
  *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
  *
  * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
- * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`) for the local model;
+ * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`, which must be the name
+ * that server answers with: its reply's model field is what verifies a local trial) for the local model;
  * `OPENVIBE_REPO_CACHE` to clone from a local mirror instead of GitHub. Nothing here prints a secret: the agent's
  * events are consumed, its cost and tokens only are reported, and its log goes to log_path when one is named.
  */
@@ -164,7 +165,15 @@ function completionAtoms(body, receipt) {
     return usdAtoms(x.cost_usd);
 }
 
-function completionCosts(fetch) {
+// The local lane is the operator's own OpenAI-compatible server (llama.cpp, vLLM, Ollama): nothing routes between
+// the harness and it, and it never sends an OpenVibe receipt. Its reply's own model field is the only label there
+// is, so it counts there and only there. A reply that carries x_openvibe at all still needs the full receipt.
+function ownServerModels(body) {
+    const model = body?.x_openvibe == null ? modelId(body?.model) : null;
+    return model ? [model] : null;
+}
+
+function completionCosts(fetch, { ownServer = false } = {}) {
     const calls = [];
     return {
         async fetch(request, options) {
@@ -185,7 +194,7 @@ function completionCosts(fetch) {
                     slot.cost = completionAtoms(body, receipt);
                     slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
                     slot.usable = !!body?.choices?.[0];
-                    if (slot.usable) slot.models = modelLabels(body, receipt);
+                    if (slot.usable) slot.models = modelLabels(body, receipt) ?? (ownServer ? ownServerModels(body) : null);
                 } catch { /* the caller still receives the original reply */ }
             }
             return response;
@@ -200,7 +209,8 @@ function completionCosts(fetch) {
             const usable = calls.filter((call) => call.usable);
             const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
             const actual_models = [...new Set(actual.filter(Boolean))];
-            const ids = usable.filter((call) => call.models).map((call) => call.run);
+            // A receipt always names its run; a local server's reply has none, so it is not a repeated one.
+            const ids = usable.filter((call) => call.models && call.run != null).map((call) => call.run);
             const status = !modelId(expected) ? 'unknown'
                 : actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
                 : answered && Number.isSafeInteger(turns) && turns >= 1 && usable.length >= turns
@@ -220,7 +230,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
     const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
     const budget = input.ticket.budget || {};
-    const costs = completionCosts(fetch);
+    const costs = completionCosts(fetch, { ownServer: model === 'local' });
     const harness = createHarness({ env: process.env, fetch: costs.fetch });
     const run = harness.run({
         prompt: promptFor(input),
