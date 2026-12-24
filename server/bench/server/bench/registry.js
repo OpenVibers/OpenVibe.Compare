@@ -820,6 +820,39 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         return wireRun(row, tasks);
     }
 
+    /**
+     * Keep the spending cap of a start handed to openvibe.codes with the session Codes answered with (cut to 120
+     * characters, as publishRun stores a run's session). The same start recorded twice keeps its first row.
+     */
+    async function recordRunCap({ session, subject, benchmarkId, version, maxUsd, runs }) {
+        await db.exec(
+            `INSERT INTO bench_run_caps (session, subject, benchmark_id, benchmark_version, max_usd, runs, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz) ON CONFLICT (session) DO NOTHING`,
+            [String(session).slice(0, 120), String(subject), String(benchmarkId), num(version), Number(maxUsd), num(runs), s.iso()]);
+    }
+
+    /**
+     * What a run's start has spent against the cap its person set, for that person only; null for anyone else, a
+     * submitted run, or a start without a cap (every start before caps were kept). Only verified runs of the same
+     * benchmark version and session count, so a submitted run cannot borrow a session to show or move someone's cap.
+     * A run whose cost was not reported is counted apart: the spend is then a floor, never a guess.
+     */
+    async function runSpending(run, viewer) {
+        if (!run || !viewer || run.provenance !== 'verified' || !run.session) return null;
+        const cap = await db.maybe(
+            'SELECT max_usd, runs FROM bench_run_caps WHERE session = $1 AND subject = $2 AND benchmark_id = $3 AND benchmark_version = $4',
+            [run.session, String(viewer), run.benchmark_id, num(run.benchmark_version)]);
+        if (!cap) return null;
+        const sum = await db.maybe(
+            `SELECT COUNT(*)::int AS runs, COUNT(cost_usd)::int AS costed, SUM(cost_usd) AS spent FROM bench_runs
+             WHERE session = $1 AND provenance = 'verified' AND benchmark_id = $2 AND benchmark_version = $3`,
+            [run.session, run.benchmark_id, num(run.benchmark_version)]);
+        return {
+            max_usd: numOrNull(cap.max_usd), run_cost_usd: run.cost_usd, spent_usd: numOrNull(sum.spent) ?? 0,
+            runs_reported: num(sum.runs), runs_expected: num(cap.runs), runs_cost_unknown: num(sum.runs) - num(sum.costed),
+        };
+    }
+
     /** Side by side: the same tasks, the same columns, so two runs can be read against each other. */
     async function compareRuns(refs) {
         const runs = [];
@@ -1462,7 +1495,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     }
 
     return {
-        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched,
+        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched, recordRunCap, runSpending,
         forkBenchmark, setVisibility, findShared, publicDatasetLines,
         listBenchmarks, publishRun, getRun, compareRuns, rankings, percentile, listRuns, modelSummary, runCounts,
         runActivity, overview, modelDetail,

@@ -368,8 +368,10 @@ function createRegistryApi(ctx) {
             const bm = await registry.getBenchmark(run.benchmark_id);
             // mayRead is async (the share rows): awaited, or the Promise is truthy and nothing is ever denied (11-15).
             if (bm && !await mayRead(req, bm)) return problem(res, 404, 'bench.run_not_found', 'No such run.');
-            res.set('Cache-Control', bm && bm.visibility === 'public' ? 'public, max-age=60' : 'private, no-store');
-            return res.json({ run });
+            // The run's start against its spending cap, for the person who set it only (the run page shows the same).
+            const spending = await registry.runSpending(run, subjectOf(req));
+            res.set('Cache-Control', bm && bm.visibility === 'public' && !spending ? 'public, max-age=60' : 'private, no-store');
+            return res.json(spending ? { run, spending } : { run });
         } catch (err) { return failed(res, err); }
     });
 

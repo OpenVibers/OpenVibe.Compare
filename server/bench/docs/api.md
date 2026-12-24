@@ -37,7 +37,7 @@ run under it, with no person id. Nothing private or unlisted is ever read there.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/runs` | a person, or `bench.run.publish` | Publish a run. A service token with `bench.run.publish` makes a **verified** run; a person's token makes a **submitted** one, badged and out of the default rankings. |
-| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. |
+| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. For the person who started it on openvibe.codes with `max_usd`, the answer also has `spending`: `{ max_usd, run_cost_usd, spent_usd, runs_reported, runs_expected, runs_cost_unknown }` over the verified runs Codes published under that start's session (`spent_usd` leaves out runs that reported no cost, counted in `runs_cost_unknown`), and is `private, no-store`. `/runs/:id` shows them the same; anyone else gets its 301 to Compare's `/ai`. |
 | `GET /api/v1/compare?runs=a,b,c` | anyone | Up to four runs side by side, per task. |
 | `GET /api/v1/rankings?benchmark=&metric=score\|value\|speed\|consistency\|tickets&harness=&since=&effort=` | anyone | The rankings for a benchmark. Verified runs only, unless `include_submitted=true`. `metric=tickets` (also `pass_k`, `pass@k`) is the AL8 gate: pass@1, pass^k and cost per solved by model and effort (`effort` filters one). |
 | `GET /api/v1/percentile?benchmark=&model=&score=` | anyone | Where a score sits among that model's runs. |

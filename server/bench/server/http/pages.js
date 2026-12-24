@@ -368,19 +368,24 @@ function createPageRoutes(ctx) {
         return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: [400, 409, 422].includes(out.status) ? out.status : 200 });
     });
 
+    // A run's page is the person's own view of a capped start (its spend against the cap they set). Everyone else, and
+    // every run without one, gets the same 301 to Compare's AI pages as before; the redirect depends on the viewer,
+    // so it is never stored.
     r.get('/runs/:id', async (req, res) => {
+        const toCompare = () => res.set({ 'Cache-Control': 'private, no-store', Vary: 'Cookie' }).redirect(301, `${String(config.compareUrl || 'https://openvibe.compare').replace(/\/+$/, '')}/ai`);
         const run = await registry.getRun(String(req.params.id || ''));
-        if (!run) return notFound(req, res, 'run');
+        if (!run) return toCompare();
         const def = await registry.getDefinition(`${run.benchmark_id}@${run.benchmark_version}`, { reveal: false });
         const benchmark = def ? def.benchmark : null;
-        if (benchmark && !canViewBenchmark(benchmark, { subject: subjectOf(req) })) return notFound(req, res, 'run');
+        if (benchmark && !canViewBenchmark(benchmark, { subject: subjectOf(req) })) return toCompare();
+        const spending = await registry.runSpending(run, subjectOf(req));
+        if (!spending) return toCompare();
         const pct = run.score != null ? await registry.percentile({ benchmark: run.benchmark_id, model: run.model, score: run.score }) : null;
-        const isPublic = !benchmark || benchmark.visibility === 'public';
         return page(req, res, {
-            index: isPublic && run.provenance === 'verified', cache: isPublic ? PUBLIC_CACHE : null,
+            index: false, cache: null,
             title: `${run.model} on ${benchmark ? benchmark.title : run.benchmark_id}`,
             description: `${run.model} scored ${results.fmtScore(run.score)} out of 100 on ${benchmark ? benchmark.title : 'this benchmark'}, for ${results.fmtUsd(run.cost_usd)}.`,
-            body: raw(String(results.runPage({ run, benchmark, definition: def && def.definition, pct }))),
+            body: raw(String(results.runPage({ run, benchmark, definition: def && def.definition, pct, spending }))),
         });
     });
 

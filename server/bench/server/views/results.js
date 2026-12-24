@@ -558,7 +558,24 @@ ${confirm != null ? html`<input type="hidden" name="confirm" value="1">` : ''}
 </div>`;
 }
 
-function runPage({ run, benchmark, definition, pct }) {
+/**
+ * What a run's start has spent against the cap its person set (registry.runSpending), for that person only. A run
+ * that did not report its cost makes the spend a floor ("at least"), never a guessed total.
+ */
+function spendingSection(sp) {
+    if (!sp) return '';
+    const floor = sp.runs_cost_unknown > 0;
+    const over = sp.max_usd != null && sp.spent_usd > sp.max_usd;
+    const rows = [
+        ['Your cap', `${fmtUsd(sp.max_usd)} for this start`],
+        ['Spent so far', `${floor ? 'at least ' : ''}${fmtUsd(sp.spent_usd)}`],
+        ['This run', sp.run_cost_usd == null ? 'not reported' : fmtUsd(sp.run_cost_usd)],
+        ['Runs in', `${sp.runs_reported} of ${sp.runs_expected}`],
+    ];
+    return html`<section class="bm-section" aria-labelledby="br-cap-h" id="br-cap"><h2 id="br-cap-h">Your spending cap</h2><p class="br-fine">Only you see this. It counts every run of this start that is in so far.</p><dl class="br-env">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>${floor ? html`<p class="br-fine">${plural(sp.runs_cost_unknown, 'run')} did not report a cost, so the real spend may be higher.</p>` : ''}${over ? html`<p class="br-fine" role="status"><b>${fmtUsd(Math.round((sp.spent_usd - sp.max_usd) * 1e6) / 1e6)} over your cap.</b> Each task stops at its own limit, but its last answer can go a little past it.</p>` : ''}</section>`;
+}
+
+function runPage({ run, benchmark, definition, pct, spending = null }) {
     const tasksDef = new Map(((definition && definition.tasks) || []).map((t) => [t.id, t]));
     const env = [
         ['Model', html`<a href="${modelHref(run.model)}">${run.model}</a>`],
@@ -579,6 +596,7 @@ function runPage({ run, benchmark, definition, pct }) {
 <div class="br-head-score">${scoreBar(run.score, { big: true })}<dl class="br-totals"><div><dt>Cost</dt><dd>${fmtUsd(run.cost_usd)}</dd></div><div><dt>Time</dt><dd>${fmtMs(run.ms)}</dd></div><div><dt>Tokens</dt><dd>${fmtTokens(run.tokens)}</dd></div></dl></div></header>
 ${pctLine}
 ${sourceLine(run)}
+${spendingSection(spending)}
 <section class="bm-section" aria-labelledby="br-env-h"><h2 id="br-env-h">Environment</h2><dl class="br-env">${env.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl></section>
 <section class="bm-section" aria-labelledby="br-pt-h"><div class="bm-head-row"><h2 id="br-pt-h">Tasks</h2><span class="bm-count">${(run.tasks || []).length}</span></div>
 ${(run.tasks || []).length ? html`<ol class="br-ptasks">${run.tasks.map((t) => {

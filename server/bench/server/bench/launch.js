@@ -154,6 +154,16 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
                 if (!response.ok) {
                     return fail(response.status < 500 ? response.status : 502, body.code || 'bench.runner_failed', body.detail || body.message || 'Codes could not start this benchmark.');
                 }
+                // Codes has started it: the cap is kept with Codes' session, so each run Codes publishes back under that
+                // session shows its owner the spend against it. A failed write loses only that view, never the start:
+                // answering 502 here would invite a second run of one already going.
+                if (cap.cap != null && typeof body.session === 'string' && body.session) {
+                    try {
+                        await registry.recordRunCap({ session: body.session, subject: principal.subject, benchmarkId: definition.benchmark.id, version: definition.version.version, maxUsd: cap.usd, runs: models.length * harnesses.length * repeat });
+                    } catch (err) {
+                        log.warn('[OpenVibe.Bench] keeping a run\'s spending cap failed:', (err && err.message) || err);
+                    }
+                }
                 const out = { status: 202, body: { ...body, cost_estimate_usd: cost, ...capped, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
                 started.set(key, { at: Date.now(), out });
                 return out;
