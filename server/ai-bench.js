@@ -89,7 +89,10 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return policySeen;
     }
 
-    async function read(store, key, path, label, cap, loader = null) {
+    // `revalidate`: a copy past its minute is not served as fresh; the caller waits for the refresh (shared with any
+    // already running), and a refresh that fails, or failed within the minute, answers stale. For a decision a cached
+    // copy must not make alone: a suite's visibility, which Bench's 404 for a private one would otherwise keep (12-24).
+    async function read(store, key, path, label, cap, loader = null, { revalidate = false } = {}) {
         const sig = await policy();
         const atMs = clock();
         let hit = store.get(key);
@@ -98,6 +101,11 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const rk = `${sig}\u0000${key}`;
         if (hit && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
         if (hit && hit.retryAtMs > atMs) return { data: hit.data, at: hit.at, stale: true };
+        if (hit && revalidate) {
+            if (!refreshing.has(rk)) refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig).catch(() => null).finally(() => refreshing.delete(rk)));
+            const fresh = await refreshing.get(rk);
+            return fresh && !fresh.stale ? fresh : { data: hit.data, at: hit.at, stale: true };
+        }
         if (hit) {
             // Past its minute, the last good answer serves at once and a fresh one is fetched behind it, so a visitor
             // never waits on Bench's timeout (a page took 11 s when a board read was aborted). A refresh that failed
@@ -163,17 +171,22 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(models, `model:${model}`, `/api/v1/models/${encodeURIComponent(model)}`, `bench model (${model})`, 200);
     }
 
-    function benchmarks() {
-        return read(catalog, 'benchmarks', '/api/v1/benchmarks?limit=200', 'bench benchmarks', 100);
+    // Bench lists at most 200 benchmarks, newest first. A kind board names its kind, so Bench filters before that cap:
+    // filtered here afterwards, 200 newer benchmarks of other kinds pushed an older suite off its board (12-24).
+    // `revalidate` (see read): a kind board shows a suite's rows only on a list Bench answered this minute.
+    async function benchmarks({ kind = null, revalidate = false } = {}) {
+        if (kind != null && !isKindId(kind)) return null;
+        const query = kind ? `kind=${encodeURIComponent(kind)}&limit=200` : 'limit=200';
+        return read(catalog, kind ? `benchmarks:${kind}` : 'benchmarks', `/api/v1/benchmarks?${query}`, kind ? `bench benchmarks (${kind})` : 'bench benchmarks', 100, null, { revalidate });
     }
 
-    async function benchmark(id) {
+    async function benchmark(id, { revalidate = false } = {}) {
         if (!isBenchmarkId(id)) return null;
-        return read(catalog, `benchmark:${id}`, `/api/v1/benchmarks/${encodeURIComponent(id)}`, `bench benchmark (${id})`, 500);
+        return read(catalog, `benchmark:${id}`, `/api/v1/benchmarks/${encodeURIComponent(id)}`, `bench benchmark (${id})`, 500, null, { revalidate });
     }
 
-    function overview() {
-        return read(catalog, 'overview', '/api/v1/overview', 'bench overview', 20);
+    function overview({ revalidate = false } = {}) {
+        return read(catalog, 'overview', '/api/v1/overview', 'bench overview', 20, null, { revalidate });
     }
 
     async function rankings(benchmarkId, metric = 'score') {

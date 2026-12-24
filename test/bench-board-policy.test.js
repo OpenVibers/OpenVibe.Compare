@@ -44,6 +44,32 @@ test('a stale Bench copy read under other opt-outs is never served while Bench i
     assert.equal(await bench.board('chat.arena', 'cost'), null, 'a copy from before the opt-out is not served: unavailable, not stale');
 });
 
+test('a revalidated read keeps the opt-out policy and joins the refresh already running under it (main #293 merged)', async () => {
+    let calls = 0;
+    let release = null;
+    let answer = [{ id: 'suite-a', kind: 'codes.ticket' }];
+    const fetchImpl = async () => {
+        calls++;
+        const body = okJson({ benchmarks: answer });
+        if (calls === 1) return body;
+        return new Promise((resolve) => { release = () => resolve(body); });
+    };
+    let now = 0;
+    const bench = createBenchClient({ fetchImpl, now: () => now, log: quiet, optOuts: async () => ['beta-2'] });
+    assert.ok(await bench.benchmarks({ kind: 'codes.ticket' }));
+    now = 61_000;
+    answer = [];
+    const behind = await bench.benchmarks({ kind: 'codes.ticket' });
+    assert.deepEqual(behind.data.benchmarks.map((b) => b.id), ['suite-a'], 'a plain read past its minute serves the last copy and refreshes behind it');
+    const pending = bench.benchmarks({ kind: 'codes.ticket', revalidate: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 2, 'the revalidated read joins the refresh started under the same opt-outs');
+    release();
+    const fresh = await pending;
+    assert.equal(fresh.stale, false);
+    assert.deepEqual(fresh.data.benchmarks, [], 'and answers with that refresh, not the copy past its minute');
+});
+
 test('a failed opt-out read keeps the last policy seen, and no optOuts keeps the old behaviour', async () => {
     let calls = 0;
     const fetchImpl = async () => { calls++; return okJson({ kinds: [] }); };
