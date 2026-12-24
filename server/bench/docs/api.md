@@ -75,7 +75,10 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
 A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
 token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
 median and IQR need three measured times. With `since`, a session that ran a ticket before the cutoff has no cold
-trial of it in the window: its kept trials of that ticket are warm. The runner records the model the executor says actually ran as
+trial of it in the window: its kept trials of that ticket are warm; only a stored task the table counts as a trial (a
+score, or `failed: true`) started it. On a suite whose tickets carry `added_on`, `since` is a monthly set as for the
+other metrics (`since.basis: "tasks"`): only the tickets added in or after that month are scored, and each run's cost,
+time and tokens are its sums over them. The runner records the model the executor says actually ran as
 `route.ran` (null when it does not say, or when the tickets answered with different models) and each ticket's model in
 `route.task_models`. The table counts each row's runs under each model that answered them in `ran_models` (most runs
 first; a run whose tickets answered with two models counts under both) and how many runs said in `ran_n`: `route.ran`,

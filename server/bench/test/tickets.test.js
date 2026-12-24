@@ -430,6 +430,77 @@ function kitchen(over = {}) {
         assert.deepStrictEqual(fresh.latency.warm, { n: 5, unmeasured: 0, median: 1000, q1: 1000, q3: 2000, iqr: 1000 });
     });
 
+    /** A frozen ticket benchmark from a suite; `dates` puts an added_on on tickets by id. Returns `id@version`. */
+    async function frozenSuite(suite, dates = {}) {
+        const def = tickets.benchmarkDefinition(suite);
+        def.tasks = def.tasks.map((task) => (dates[task.id] ? { ...task, added_on: dates[task.id] } : task));
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: def });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        return `${id}@${frozen.json().version.version}`;
+    }
+    /** Publishes one verified ticket run stored at `at`. */
+    async function publishAt(benchmark, at, session, tasks) {
+        const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const sum = (f) => tasks.reduce((n, x) => (n == null || x[f] == null ? null : n + x[f]), 0);
+        const out = await reg.publishRun({
+            benchmark, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high' },
+            harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+            session, tasks: tasks.map((x) => ({ artifacts: [], tokens: 1, ...x })),
+            score: 100, cost_usd: sum('cost_usd'), ms: sum('ms'), tokens: tasks.length,
+        }, { provenance: 'verified', subject: 'svc:codes' });
+        assert.ok(out.ok, JSON.stringify(out));
+    }
+    async function ticketRow(benchmark, since) {
+        const q = { benchmark, metric: 'tickets', effort: 'high', ...(since ? { since } : {}) };
+        const r = await t.get('/api/v1/rankings?' + new URLSearchParams(q), { bearer: writer });
+        assert.strictEqual(r.status, 200, r.text);
+        return r.json().rankings;
+    }
+
+    await check('since-prior-not-a-trial: a pre-cutoff task the scorer does not count does not make a later trial warm', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'prior-null-suite', tickets: [ticketDoc('alpha')] }));
+        // Session "blank" stored a task before the cutoff with no score and no failure mark: no trial, all time or not.
+        // Session "crashed" stored a confirmed failed attempt before it: a trial, so its later trials stay warm.
+        await publishAt(benchmark, '2026-12-31T23:59:40Z', 'blank', [{ task_id: 'alpha', score: null, cost_usd: 0.001, ms: 500 }]);
+        await publishAt(benchmark, '2026-12-31T23:59:50Z', 'crashed', [{ task_id: 'alpha', score: null, failed: true, cost_usd: 0.001, ms: 500 }]);
+        for (const [session, at, ms] of [
+            ['blank', '2027-01-01T00:00:10Z', 10000], ['blank', '2027-01-01T00:00:20Z', 1000], ['blank', '2027-01-01T00:00:30Z', 1000],
+            ['crashed', '2027-01-01T00:00:40Z', 2000], ['crashed', '2027-01-01T00:00:50Z', 2000],
+        ]) await publishAt(benchmark, at, session, [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms, failed: false }]);
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.deepStrictEqual([all.latency.cold.n, all.latency.warm.n], [2, 4], 'all time: the blank row is no trial, the crash is the cold one');
+        const fresh = (await ticketRow(benchmark, '2027-01')).entries[0];
+        assert.strictEqual(fresh.k, 5);
+        assert.strictEqual(fresh.latency.cold.n, 1, 'the blank session still starts cold inside the window');
+        assert.deepStrictEqual(fresh.latency.warm, { n: 4, unmeasured: 0, median: 1500, q1: 1000, q3: 2000, iqr: 1000 },
+            'its 10 s first trial is not read as warm; the crashed session has no cold trial inside the window');
+    });
+
+    await check('since-dated-tickets: a monthly set over dated tickets scores only the tickets added in that month', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'dated-suite', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        // The old ticket fails at a high cost; the fresh one passes cheaply. One more run carries only the old ticket.
+        for (const at of ['2026-11-01T00:00:10Z', '2026-11-01T00:00:20Z', '2026-11-01T00:00:30Z']) {
+            await publishAt(benchmark, at, 'dated', [
+                { task_id: 'alpha', score: 0, cost_usd: 0.5, ms: 9000, failed: false },
+                { task_id: 'beta', score: 100, cost_usd: 0.001, ms: 1000, failed: false },
+            ]);
+        }
+        await publishAt(benchmark, '2026-11-01T00:00:40Z', 'dated', [{ task_id: 'alpha', score: 0, cost_usd: 0.5, ms: 9000, failed: false }]);
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.deepStrictEqual([all.tickets, all.runs], [2, 4], 'all time: both tickets, every run');
+        const fresh = await ticketRow(benchmark, '2027-01');
+        const row = fresh.entries[0];
+        assert.deepStrictEqual([row.tickets, row.runs, row.k, row.pass_at_1, row.pass_at_k], [1, 3, 3, 1, 1], 'only the fresh ticket, in the runs that ran it');
+        assert.strictEqual(row.cost_usd_exact, '0.003', 'the cost is the fresh ticket\'s, not the whole run\'s');
+        assert.strictEqual(row.ms, 3000);
+        assert.strictEqual(row.tokens, 3);
+        assert.deepStrictEqual(fresh.since, { month: '2027-01', label: 'January 2027', basis: 'tasks' }, 'the reply says it scored tasks');
+    });
+
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
         const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
         const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };

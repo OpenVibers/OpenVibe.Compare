@@ -320,6 +320,15 @@ function ranModelsOf(route) {
 }
 
 /**
+ * Whether a stored task result is a trial: it has a score, or it is a confirmed failed attempt (the runner scores it
+ * 0). A task with neither a score nor the mark says nothing. scoreRuns and the rankings' before-the-cutoff read both
+ * ask this, so a row the scorer would not count cannot make a later trial warm.
+ */
+function isTicketTrial(task) {
+    return Boolean(task) && (task.score != null || task.failed === true);
+}
+
+/**
  * The key of one ticket's trials in one session for one model and effort. `startedBefore` in scoreRuns is a Set of
  * these: pairs whose session already ran the ticket before the rows given (a `since` cutoff fell inside the session),
  * so none of their trials here is that session's cold one.
@@ -367,7 +376,7 @@ function scoreRuns(runs, tasksByRun, { effort = null, startedBefore = null } = {
             const failed = typeof task.failed === 'boolean' ? task.failed : null;
             // A confirmed failed attempt counts even without a score: it is a trial that did not solve the ticket
             // (the runner scores it 0) and a failed attempt. A task with neither a score nor the mark says nothing.
-            if (task.score == null && failed !== true) continue;
+            if (!isTicketTrial({ score: task.score, failed })) continue;
             const id = String(task.task_id);
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
@@ -526,5 +535,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, sessionTicketKey, evaluateGate, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, isTicketTrial, sessionTicketKey, evaluateGate, sumMeasured, timeSpread,
 };
