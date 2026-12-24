@@ -38,8 +38,8 @@ function screenshotOf(uiCheck) {
 
 async function loadGallery(ctx, { kind = 'all', model = '', price = null, order = 'new', limit = 60 } = {}) {
     const db = ctx.s.db;
-    // A private kind (live.clip) is never in the gallery, even when asked for by name (as in the showcase).
-    const kinds = kind && kind !== 'all' ? (isPrivateKind(kind) ? [] : [String(kind)]) : SHOWCASE_KIND_IDS;
+    // A private kind (live.clip) is never in the gallery, even when asked for by name: the showcase pairs' own rule.
+    const kinds = kind && kind !== 'all' ? (isPrivateKind(String(kind)) ? [] : [String(kind)]) : SHOWCASE_KIND_IDS;
     const rows = await db.many(
         `SELECT r.id, r.kind_id, r.created_at, t.prompt,
             (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.judge = 'human_pairwise') AS votes,

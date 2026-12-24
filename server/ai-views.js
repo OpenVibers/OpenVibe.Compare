@@ -846,6 +846,13 @@ const failedCell = (e) => {
     const why = esc(marked != null && of != null ? `${marked} of ${of} tries marked failed or not` : 'not every try is known to be marked failed or not');
     return f > 0 ? `<span title="${why}">at least ${esc(String(Math.round(f)))}</span>` : `<span title="${why}">—</span>`;
 };
+// The gate's minimum-sample check (Bench's tickets.sampleCheck, one implementation): a row with a failed try, an unknown or
+// partial failed count, or fewer than three timed cold or warm tries is marked not enough data, as the gate's CLI says.
+const { sampleCheck } = require('./bench/server/bench/tickets');
+const sampleFlag = (e) => {
+    const s = sampleCheck(e);
+    return s.enough ? '' : ` <span class="ai-flag" title="${esc(s.warnings.join('; '))}">not enough data</span>`;
+};
 // The model that actually answered (Bench's `ran_models`, from each run's route) beside the one asked for. A run
 // that did not say is never guessed as the asked model: a dash when none said, "on n of m runs" when only some did.
 const ranCell = (e) => {
@@ -863,7 +870,7 @@ function ticketBoard(read) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
-    const note = '<p class="ai-fine">Model that ran is the model each run says answered, which can differ from the one asked for; a dash means no run said. Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured.</p>';
+    const note = '<p class="ai-fine">Model that ran is the model each run says answered, which can differ from the one asked for; a dash means no run said. Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured. Not enough data marks a row with a failed try, failed tries not recorded on every try, or fewer than three timed cold or warm tries, as the quality gate does.</p>';
     const body = entries === null
         ? kit.notice({ kind: 'info', text: 'The ticket table comes back as soon as Bench answers.' })
         : !entries.length ? '<p class="ai-fine">No ticket suite has been run yet.</p>'
@@ -873,7 +880,7 @@ function ticketBoard(read) {
                 { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'failed', label: 'Failed tries', num: true, html: true },
                 { key: 'cold', label: 'Cold time', num: true, html: true }, { key: 'warm', label: 'Warm time', num: true, html: true },
             ], rows: entries.map((e) => ({
-                model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}`,
+                model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}${sampleFlag(e)}`,
                 ran: ranCell(e), k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
                 failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
@@ -977,8 +984,17 @@ function dailyPage(data = {}) {
             const name = e.model ? `<b><a href="${idPath(e.model)}">${esc(model)}</a></b>` : `<b>${esc(model)}</b>`;
             return `<figure class="ai-daily-answer">${frame}<figcaption>${name}${meta ? ` <span class="ai-quiet">${esc(meta)}</span>` : ''}</figcaption></figure>`;
         }).join('');
+        // Models count only as OpenVibe.AI confirmed them (Bench's panel); the names shown are the ones Bench asked for.
+        const panel = k.panel && typeof k.panel === 'object' && Number.isSafeInteger(k.panel.models_verified) ? k.panel : null;
+        const confirmed = panel ? Math.max(0, Math.min(panel.models_verified, entries.length)) : 0;
+        const swapped = panel && Number.isSafeInteger(panel.substituted) && panel.substituted > 0 ? panel.substituted : 0;
+        const proof = !entries.length ? '' : ` Confirmed models: <b>${confirmed}</b>.`
+            + (entries.length >= 2 && confirmed < 2
+                ? ` <b>Not proven to be different models</b>: ${panel && confirmed === 1 && !panel.unverified ? 'OpenVibe.AI says one model wrote every answer.' : `OpenVibe.AI did not confirm which model wrote ${panel && panel.unverified === 1 ? 'one of them' : 'them'}.`}`
+                : '')
+            + (swapped ? ` ${swapped} ${swapped === 1 ? 'answer came' : 'answers came'} from another model than the one asked for.` : '');
         const status = k.status === 'created'
-            ? `<p class="ai-fine">Answered by ${entries.length} ${entries.length === 1 ? 'model' : 'models'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.</p>`
+            ? `<p class="ai-fine">${entries.length} ${entries.length === 1 ? 'answer' : 'answers'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.${proof}</p>`
             : k.status === 'skipped'
                 ? `<p class="ai-fine">No answers today: ${esc(skipWord(k.reason))}.</p>`
                 : k.status === 'failed'
@@ -1001,7 +1017,7 @@ function dailyPage(data = {}) {
             ? `<p class="ai-note">Today's prompts could not be read just now. Bench's own <a href="https://bench.openvibe.services/battle">battle page</a> still answers.</p>`
             : kinds.map(kindBlock).join('')
                 + (unreadable ? `<p class="ai-fine" role="status">${unreadable} of the day's prompts could not be read and ${unreadable === 1 ? 'is' : 'are'} left out.</p>` : '')
-                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
+                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The name under an answer is the model Bench asked for; a model counts as confirmed only when OpenVibe.AI reports which model answered. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
     return page('One prompt, many answers — AI', "Bench's prompt of the day for each design kind, with every model's answer side by side, named and priced.", body, '/ai/daily',
         [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe daily prompt answers', url: 'https://openvibe.compare/ai/daily' }]);
 }

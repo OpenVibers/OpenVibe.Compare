@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The gate warns when a row is not enough data (CMP-02).** Each gate verdict now carries `sample`
+  (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three
+  measured cold or warm times, is marked as not enough data; the CLI adds `not enough data (…)` to the row's line
+  and prints `gate sample: NOT ENOUGH DATA` before `gate: PASS`/`gate: FAIL`. It is a warning: verdicts, `ok` and
+  the exit code are unchanged. A row whose failed count is unknown (no try marked) or partial (`failed_n`, new on
+  the tickets row, below `task_trials`) is not enough data either, and Compare's whole-ticket table marks the same rows.
+
 - **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
   runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
   a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
@@ -12,11 +19,9 @@
   each clip's policy, models, title, start and end, and an abstention's reason, so the picker was named before the
   vote. It now carries only the clip, or that the picker abstained. `/battle/revealed/:id` opened the names to a voter
   who had not voted yet; it now answers `403` "Vote first" until they have, for every kind. `GET
-  /api/v1/gallery?kind=live.clip` and `GET /api/v1/pick?kind=live.clip` listed the clip rounds and their models to
-  anyone; a private kind is now refused there by name, as the showcase already did, and a clip battle has no
-  `/embed/battle/:id`. A clip round's id is in every voter's pair, and `GET /api/v1/showcase/rounds/:id` read it
-  (and its `/vote` took a signed-out vote that then named both pickers), so the showcase now answers `404` for a
-  private kind's round. `GET /api/v1/models/:model` listed a clip's entries, with the recording, the picker and the
+  /api/v1/pick?kind=live.clip` listed the clip rounds and their models to anyone; a private kind is now refused there
+  by name, as the gallery and the showcase round read and vote already do (#297), and a clip battle has no
+  `/embed/battle/:id`. `GET /api/v1/models/:model` listed a clip's entries, with the recording, the picker and the
   signed playback, to anyone; a model's summary now leaves private kinds out.
 
 - **A local ticket trial can pass again.** Since the AL8 gate (#256) a trial passes only when the model that

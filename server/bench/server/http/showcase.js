@@ -12,11 +12,14 @@ const { asyncRouter } = require('./router');
 const { sameOrigin } = require('./same-origin');
 const renderLib = require('../bench/render');
 const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
+const { SHOWCASE_TASKS, SHOWCASE_TARGET } = require('../bench/seed-tasks');
 const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
 
 
 const num = (v, d) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
+/** A round that is one of the showcase's pairs: finished, and not a daily round (those are named on the daily page). */
+const PAIR_ROUND_SQL = "r.status = 'finished' AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)";
 
 function slotsOf(entries, revealed, kind) {
     return entries.slice(0, 2).map((e, i) => {
@@ -55,7 +58,7 @@ async function loadPairs(ctx, opts) {
     const kinds = kind && kind !== 'all' ? (isPrivateKind(kind) ? [] : [kind]) : SHOWCASE_KIND_IDS;
     const limit = Math.min(100, Math.max(1, num(opts && opts.limit, 24)));
     const rows = await db.many(
-        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id) ORDER BY r.created_at DESC, r.id LIMIT $2",
+        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE " + PAIR_ROUND_SQL + " AND r.kind_id = ANY($1::text[]) ORDER BY r.created_at DESC, r.id LIMIT $2",
         [kinds, limit]);
     const out = [];
     for (const r of rows) {
@@ -71,14 +74,46 @@ async function loadPairs(ctx, opts) {
     return out;
 }
 
+/**
+ * The forty showcase tasks and how near each is to a side-by-side vote: its pairs (the pairs list's own rule: a
+ * finished, non-daily round with two good outputs), their votes and the newest pair. A task with no public row in
+ * Bench says so (in_bench: false) instead of passing for a task that has no pairs yet.
+ */
+async function loadTasks(ctx) {
+    const db = ctx.s.db;
+    const rows = await db.many(
+        'SELECT id, kind_id, prompt FROM bench_tasks WHERE public = true AND kind_id = ANY($1::text[]) AND prompt = ANY($2::text[])',
+        [SHOWCASE_KIND_IDS, SHOWCASE_TASKS.map((t) => t.prompt)]);
+    const pairs = rows.length ? await db.many(
+        "SELECT r.id, r.task_id, (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.method = 'human_pairwise') AS votes FROM bench_rounds r"
+        + ' WHERE r.task_id = ANY($1::text[]) AND ' + PAIR_ROUND_SQL
+        + ' AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2 ORDER BY r.created_at DESC, r.id',
+        [rows.map((r) => r.id)]) : [];
+    const tasks = SHOWCASE_TASKS.map((t) => {
+        const ids = new Set(rows.filter((r) => r.kind_id === t.kind && r.prompt === t.prompt).map((r) => r.id));
+        const mine = pairs.filter((p) => ids.has(p.task_id));
+        const k = kindById(t.kind);
+        return {
+            kind_id: t.kind, kind_name: k ? k.name : t.kind, task_class: t.task_class, prompt: t.prompt,
+            in_bench: ids.size > 0, pairs: mine.length, votes: mine.reduce((n, p) => n + num(p.votes, 0), 0),
+            newest_round_id: mine.length ? mine[0].id : null,
+        };
+    });
+    const kinds = SHOWCASE_KIND_IDS.map((id) => {
+        const of = tasks.filter((t) => t.kind_id === id);
+        return { kind_id: id, kind_name: (kindById(id) || {}).name || id, tasks: of.length, with_pairs: of.filter((t) => t.pairs > 0).length, votes: of.reduce((n, t) => n + t.votes, 0) };
+    });
+    return { target: SHOWCASE_TARGET, count: tasks.length, in_bench: tasks.filter((t) => t.in_bench).length, with_pairs: tasks.filter((t) => t.pairs > 0).length, kinds, tasks };
+}
+
 async function loadRound(ctx, id, subject) {
     const db = ctx.s.db;
     const r = await db.maybe(
         "SELECT r.*, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.id = $1",
         [String(id || '')]);
     // A daily round is named on the public daily page: the showcase is a blind vote, so it is not one of its pairs.
-    // A private kind's round (live.clip) is not either: its clips play only in its own vote, and the showcase would
-    // name its pickers to anyone who votes there, signed out too.
+    // A private kind (live.clip) is never one either, the pairs list's own rule: its round, prompt and vote stay with
+    // its submitter and /battle, so the round, its page and its vote answer 404 here as /api/v1/rounds/:id does.
     if (!r || isPrivateKind(r.kind_id) || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
     const entries = await entriesOf(db, r.id);
     if (entries.length < 2) {
@@ -250,6 +285,17 @@ function createShowcaseRoutes(ctx) {
             return res.json({ count: pairs.length, pairs });
         } catch (err) {
             ctx.log.warn('[OpenVibe.Bench] showcase pairs failed:', (err && err.message) || err);
+            return problem(res, 500, 'internal.error', 'Bench could not answer. Try again in a moment.');
+        }
+    });
+
+    r.get('/tasks', async (req, res) => {
+        try {
+            const out = await loadTasks(ctx);
+            res.set('Cache-Control', 'public, max-age=60');
+            return res.json(out);
+        } catch (err) {
+            ctx.log.warn('[OpenVibe.Bench] showcase tasks failed:', (err && err.message) || err);
             return problem(res, 500, 'internal.error', 'Bench could not answer. Try again in a moment.');
         }
     });
@@ -429,4 +475,4 @@ function createShowcasePages(ctx) {
     return r;
 }
 
-module.exports = { createShowcaseRoutes, createShowcasePages, loadPairs, loadRound, loadStats, SHOWCASE_KIND_IDS };
+module.exports = { createShowcaseRoutes, createShowcasePages, loadPairs, loadTasks, loadRound, loadStats, SHOWCASE_KIND_IDS };
