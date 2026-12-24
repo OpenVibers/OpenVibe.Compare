@@ -59,7 +59,10 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "cost_usd": 0.31, "solved": 3,
       "cost_per_solved": 0.103333,  // every trial's cost ÷ the tickets solved at least once
       "insufficient_trials": false,
+      "ran_models": [{ "model": "deepseek-ai/deepseek-flash", "runs": 3 }], // what the runs say actually answered
+      "ran_n": 3,                   // how many runs said; a run that did not is never counted as the requested model
       "failed_attempts": 1,         // attempts that crashed or gave no result; null when no task records the mark
+      "failed_n": 9,                // tries that carry the mark (true or false); below task_trials, the count is partial
       "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
         "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
         "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
@@ -73,12 +76,25 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
 A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
 token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
 median and IQR need three measured times. The runner records the model the executor says actually ran as
-`route.ran` (null when it does not say), and counts attempts that crashed or gave no result as failed, not solved. The suite file
+`route.ran` (null when it does not say, or when the tickets answered with different models) and each ticket's model in
+`route.task_models`. The table counts each row's runs under each model that answered them in `ran_models` (most runs
+first; a run whose tickets answered with two models counts under both) and how many runs said in `ran_n`: `route.ran`,
+else the tickets' models when every ticket named one. Runs stored before the fields, or that did not say, are left
+out, not read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
 scheduled.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
+
+The gate (`--gate-min-pass1`, `--gate-min-passk`, `--gate-max-cost`) adds a minimum-sample warning to each verdict:
+`sample: { enough, warnings }`, and `enough_data` for the whole gate in the `--out` report. A row is not enough data
+when it has a failed attempt (its cost and time are unknown) or fewer than three measured cold or warm times (no
+median to compare); a row without the time split says its times were not recorded. An unknown failure count is not
+zero: a row whose `failed_attempts` is null says `failed attempts not recorded`, and one whose `failed_n` is below
+`task_trials` says on how many tries the mark was recorded. The CLI prints the warnings on the row's line and
+`gate sample: NOT ENOUGH DATA` before the overall line. The warning never turns a verdict into a pass or a fail.
+Compare's whole-ticket table runs the same check on these rows and marks such a row `not enough data`.
 
 Each task in `POST /api/v1/runs` may carry `failed`: `true` when the attempt crashed, timed out or gave no result,
 `false` when it finished. Bench stores the mark with the task and returns it on the task when the run is read back;

@@ -126,3 +126,50 @@ test('unequal-ticket-counts: tickets with five and three tries show the range, n
     assert.equal(text(cell(row(board, 'maker/delta'), 'Tries per ticket')), 'at least 3');
     assert.equal(text(cell(row(board, 'maker/eps'), 'Tries per ticket')), '3');
 });
+
+test('the model that ran sits beside the model asked for, and a run that did not say is never filled in', async () => {
+    const board = await boardFor([
+        { ...base, runs: 3, ran_models: [{ model: 'maker/gamma-2025-12', runs: 3 }], ran_n: 3 },
+        { ...base, model: 'maker/delta', runs: 3, ran_models: [{ model: 'maker/delta-v2', runs: 1 }, { model: 'other/fallback', runs: 1 }], ran_n: 2 },
+        // Nothing said, and a Bench from before this field: both a dash, not the asked model.
+        { ...base, model: 'maker/eps', runs: 3, ran_models: [], ran_n: 0 },
+        { ...base, model: 'maker/zeta', runs: 3 },
+    ]);
+    assert.match(board, /<th[^>]*>Model that ran<\/th>/);
+    const g = cell(row(board, 'maker/gamma'), 'Model that ran');
+    // A break hint is not a space: read the words without it.
+    const plain = (h) => text(h.replace(/<wbr>/g, ''));
+    assert.equal(plain(g), 'maker/gamma-2025-12', 'every run said the same model: just its name');
+    assert.match(g, /maker\/<wbr>gamma/, 'a long id may break after its slash on a phone');
+    const d = plain(cell(row(board, 'maker/delta'), 'Model that ran'));
+    assert.equal(d, 'maker/delta-v2 1× other/fallback 1× on 2 of 3 runs', 'two models with their counts, and only two runs said');
+    for (const [m, why] of [['maker/eps', /no run said which model answered/], ['maker/zeta', /not known which model answered/]]) {
+        const c = cell(row(board, m), 'Model that ran');
+        assert.equal(text(c), '—', `${m}: unknown is a dash`);
+        assert.match(c, why);
+    }
+    assert.match(board, /Model that ran is the model each run says answered/);
+});
+
+// The twin of Bench's gate (tickets.sampleCheck): the page marks the rows the gate calls not enough data, and only those.
+test('not-enough-data: the page marks a failed try, an unknown failed count or too few timed tries, as the gate does', async () => {
+    const { evaluateGate } = require('../server/bench/server/bench/tickets');
+    const timed = { cold: { n: 3, unmeasured: 0, median: 9000, q1: 8500, q3: 10500, iqr: 2000 }, warm: { n: 6, unmeasured: 0, median: 1200, q1: 1100, q3: 1300, iqr: 200 } };
+    const clean = { ...base, model: 'maker/clean', runs: 3, k: 3, tickets: 3, task_trials: 9, per_ticket: undefined, insufficient_trials: false, failed_attempts: 0, failed_n: 9, latency: timed };
+    const rows = [
+        clean,
+        { ...clean, model: 'maker/crash', failed_attempts: 1 },
+        { ...clean, model: 'maker/old', failed_attempts: null, failed_n: 0 },
+        { ...clean, model: 'maker/once', tickets: 1, task_trials: 3, failed_n: 3, latency: { cold: { n: 1, unmeasured: 0, median: null }, warm: { n: 2, unmeasured: 0, median: null } } },
+    ];
+    const board = await boardFor(rows);
+    assert.ok(!/not enough data/.test(cell(row(board, 'maker/clean'), 'Model')), 'a full, clean sample has no mark');
+    const crash = cell(row(board, 'maker/crash'), 'Model');
+    assert.match(crash, /not enough data/);
+    assert.match(crash, /title="1 failed attempt"/);
+    assert.match(cell(row(board, 'maker/old'), 'Model'), /title="failed attempts not recorded"[^>]*>not enough data/);
+    assert.match(cell(row(board, 'maker/once'), 'Model'), /cold time measured 1 time, need at least 3; warm time measured 2 times, need at least 3/);
+    const gate = evaluateGate(rows, { min_pass_at_1: 0.5 });
+    assert.deepEqual(rows.map((r) => /not enough data/.test(cell(row(board, r.model), 'Model'))), gate.verdicts.map((v) => !v.sample.enough), 'page and gate agree row by row');
+    assert.match(board, /Not enough data marks a row/);
+});
