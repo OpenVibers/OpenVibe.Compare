@@ -119,6 +119,8 @@ main:has(>.ai-page){margin-top:0}
 .ai-page .ai-flag{font-size:.8rem;color:var(--warning-text,var(--warning,#f59e0b))}
 /* Plan 71 CMP-02: a ticket time's middle half sits under its median, muted and small. */
 .ai-page .ai-iqr{display:block;color:var(--text-muted);font-size:.8rem;white-space:nowrap}
+/* The model that ran: one name a line; it breaks after a slash (<wbr>), and anywhere only on a phone (below). */
+.ai-page .ai-ran{display:block}
 .ai-page .ai-method{display:grid;gap:10px;max-width:75ch}
 .ai-page .ai-method h2{margin:16px 0 0;font-size:1.12rem}
 .ai-page .ai-method p{margin:0;color:var(--text-secondary);line-height:1.6}
@@ -136,6 +138,7 @@ main:has(>.ai-page){margin-top:0}
   .ai-page .ovk-table--stack td .ai-cell{text-align:right}
   .ai-page .ovk-table--stack td .ai-cell small{text-align:right}
   .ai-page .ovk-table--stack td .ai-iqr{text-align:right}
+  .ai-page .ovk-table--stack td .ai-ran{text-align:right;overflow-wrap:anywhere}
   .ai-page .ovk-table--stack td .ai-model{text-align:left}
   .ai-page .ovk-table--stack td .ai-model-text small{justify-content:flex-start}
   .ai-page .ai-picks{grid-template-columns:1fr}
