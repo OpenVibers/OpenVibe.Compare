@@ -566,13 +566,15 @@ function spendingSection(sp) {
     if (!sp) return '';
     const floor = sp.runs_cost_unknown > 0;
     const over = sp.max_usd != null && sp.spent_usd > sp.max_usd;
+    // Costs are kept to the nano-dollar, so a start can be over by less than the micro-dollar shown: never "$0 over".
+    const overBy = over ? Math.round((sp.spent_usd - sp.max_usd) * 1e6) / 1e6 : 0;
     const rows = [
         ['Your cap', `${fmtUsd(sp.max_usd)} for this start`],
         ['Spent so far', `${floor ? 'at least ' : ''}${fmtUsd(sp.spent_usd)}`],
         ['This run', sp.run_cost_usd == null ? 'not reported' : fmtUsd(sp.run_cost_usd)],
         ['Runs in', `${sp.runs_reported} of ${sp.runs_expected}`],
     ];
-    return html`<section class="bm-section" aria-labelledby="br-cap-h" id="br-cap"><h2 id="br-cap-h">Your spending cap</h2><p class="br-fine">Only you see this. It counts every run of this start that is in so far.</p><dl class="br-env">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>${floor ? html`<p class="br-fine">${plural(sp.runs_cost_unknown, 'run')} did not report a cost, so the real spend may be higher.</p>` : ''}${over ? html`<p class="br-fine" role="status"><b>${fmtUsd(Math.round((sp.spent_usd - sp.max_usd) * 1e6) / 1e6)} over your cap.</b> Each task stops at its own limit, but its last answer can go a little past it.</p>` : ''}</section>`;
+    return html`<section class="bm-section" aria-labelledby="br-cap-h" id="br-cap"><h2 id="br-cap-h">Your spending cap</h2><p class="br-fine">Only you see this. It counts every run of this start that is in so far.</p><dl class="br-env">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>${floor ? html`<p class="br-fine">${plural(sp.runs_cost_unknown, 'run')} did not report a cost, so the real spend may be higher.</p>` : ''}${over ? html`<p class="br-fine" role="status"><b>${overBy > 0 ? fmtUsd(overBy) : 'Less than $0.000001'} over your cap.</b> Each task stops at its own limit, but its last answer can go a little past it.</p>` : ''}</section>`;
 }
 
 function runPage({ run, benchmark, definition, pct, spending = null }) {

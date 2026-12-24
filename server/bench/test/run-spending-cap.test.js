@@ -15,18 +15,30 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
-/** A stand-in for Codes' POST /api/v1/benchmarks/:id/run: answers 202 with a new session each time. */
+/**
+ * A stand-in for Codes' POST /api/v1/benchmarks/:id/run: answers 202 with a new session each time. `hold()` keeps the
+ * next start waiting, as a slow Codes does, until the function it returns is called.
+ */
 function fakeCodes() {
-    const codes = { sessions: 0, starts: 0 };
+    const codes = { sessions: 0, starts: 0, gate: null, arrived: null };
+    codes.hold = () => {
+        let release, arrived;
+        codes.gate = new Promise((r) => { release = r; });
+        codes.arrived = new Promise((r) => { arrived = r; });
+        codes.arrivedNow = arrived;
+        return () => { codes.gate = null; release(); };
+    };
     const server = http.createServer((req, res) => {
         req.resume();
-        req.on('end', () => {
+        req.on('end', async () => {
             res.setHeader('content-type', 'application/json');
             if (req.url === '/api/v1/harnesses') return res.end(JSON.stringify({ harnesses: [{ id: 'codex', label: 'Codex' }] }));
             if (/^\/api\/v1\/benchmarks\/[^/]+\/run$/.test(req.url) && req.method === 'POST') {
                 codes.starts += 1; codes.sessions += 1;
+                const session = `ses_${codes.sessions}`;
+                if (codes.gate) { codes.arrivedNow(); await codes.gate; }
                 res.statusCode = 202;
-                return res.end(JSON.stringify({ session: `ses_${codes.sessions}`, tasks: [{ id: 'tsk_1' }], task: { id: 'tsk_1' }, total: 4 }));
+                return res.end(JSON.stringify({ session, tasks: [{ id: 'tsk_1' }], task: { id: 'tsk_1' }, total: 4 }));
             }
             res.statusCode = 404; res.end('{}');
         });
@@ -50,7 +62,7 @@ function fakeCodes() {
     const id = created.json().benchmark.id;
     assert.strictEqual((await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: publisher, json: {} })).status, 201);
     // 2 tasks × 2 models × 1 harness × once × $0.5 = $2 at most: within a $5 cap; Codes publishes two runs.
-    const start = (over = {}) => t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { models: ['model-a', 'model-b'], harnesses: ['codex'], repeat: 1, confirm: true, ...over } });
+    const start = (over = {}, as = alice) => t.get(`/api/v1/benchmarks/${id}/run`, { as, json: { models: ['model-a', 'model-b'], harnesses: ['codex'], repeat: 1, confirm: true, ...over } });
     let seq = 0;
     const publish = async (session, { cost = 0.4, model = 'model-a', as = null, version = 1 } = {}) => {
         seq += 1;
@@ -160,6 +172,35 @@ function fakeCodes() {
             assert.strictEqual(codes.starts, before + 1);
             assert.match(t.logs(), /keeping a run's spending cap failed: database restarting/);
         } finally { t.ctx.registry.recordRunCap = keep; }
+    });
+
+    await check('a person erased while Codes answers their capped start keeps no cap row', async () => {
+        const carol = t.network.addUser('carol');
+        const release = codes.hold();
+        const go = start({ max_usd: 3 }, carol);
+        await codes.arrived;
+        // Network's deletion reaches Bench while Codes is still starting the run.
+        const erased = await t.ctx.accountData.apply({ event_id: 'evt_cap_delete', event_type: 'network.account.deleted', source: 'network',
+            payload: { deletion_id: 'del_01M624SX2FFR7RMSXMFJ2GM16G', subject: carol.subject } }, { send: async () => ({ ok: true, status: 200 }) });
+        assert.strictEqual(erased, 'erased');
+        release();
+        assert.strictEqual((await go).status, 202);
+        assert.deepStrictEqual(await t.store.db.many('SELECT session FROM bench_run_caps WHERE subject = $1', [carol.subject]), []);
+        // Someone not erased still has their cap kept.
+        const kept = await start({ max_usd: 2.5 });
+        assert.strictEqual(kept.status, 202, kept.text);
+        assert.strictEqual((await t.store.db.many('SELECT session FROM bench_run_caps WHERE session = $1', [kept.json().session])).length, 1);
+    });
+
+    await check('a start over its cap by less than a micro-dollar still reads as over, never "$0 over"', async () => {
+        const go = await start({ max_usd: 2 });
+        assert.strictEqual(go.status, 202, go.text);
+        await publish(go.json().session, { cost: 1, version: 2 });
+        const last = await publish(go.json().session, { cost: 1.0000000004, model: 'model-b', version: 2 });
+        const page = await t.get(`/runs/${last.id}`, { as: alice });
+        assert.strictEqual(page.status, 200);
+        assert.doesNotMatch(page.text, /<b>\$0 over your cap/);
+        assert.match(page.text, /<b>Less than \$0\.000001 over your cap\.<\/b>/);
     });
 
     await check('stop', async () => { await t.close(); codes.close(); });

@@ -823,11 +823,15 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     /**
      * Keep the spending cap of a start handed to openvibe.codes with the session Codes answered with (cut to 120
      * characters, as publishRun stores a run's session). The same start recorded twice keeps its first row.
+     * Codes may take seconds to answer, and the person's account can be erased meanwhile: a person whose deletion
+     * Bench has already applied (account_data_events) gets no row, or it would outlive their erasure.
      */
     async function recordRunCap({ session, subject, benchmarkId, version, maxUsd, runs }) {
         await db.exec(
             `INSERT INTO bench_run_caps (session, subject, benchmark_id, benchmark_version, max_usd, runs, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz) ON CONFLICT (session) DO NOTHING`,
+             SELECT $1::text, $2::text, $3::text, $4::integer, $5::numeric, $6::integer, $7::timestamptz
+             WHERE NOT EXISTS (SELECT 1 FROM account_data_events WHERE kind = 'deletion' AND subject = $2)
+             ON CONFLICT (session) DO NOTHING`,
             [String(session).slice(0, 120), String(subject), String(benchmarkId), num(version), Number(maxUsd), num(runs), s.iso()]);
     }
 
