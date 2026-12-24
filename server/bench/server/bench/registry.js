@@ -763,6 +763,11 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const storedCost = exactUsd(measuredUsdAtoms(cost, doc.cost_usd_atoms)) ?? cost;
         const ms = numOrNull(doc.ms);
         const tokens = numOrNull(doc.tokens);
+        // The tasks are read back ORDER BY created_at, id. They are all written within the same millisecond, and ULIDs
+        // made in one millisecond are random among themselves, so the ids are sorted before they are handed out and the
+        // tasks share one time: a run reads back its tasks in the order it sent them.
+        const taskIds = storedTasks.map(() => s.newId('brt')).sort();
+        const tasksAt = s.iso();
         await db.tx(async () => {
             await db.exec(
                 `INSERT INTO bench_runs (id, benchmark_id, benchmark_version, model, route, provider, harness, settings, executor,
@@ -774,11 +779,6 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                     JSON.stringify(doc.source || {}),
                     doc.session == null ? null : String(doc.session).slice(0, 120), String(subject || 'unknown'), s.iso()],
             );
-            // Every reader lists a run's tasks ORDER BY created_at, id. A ULID's tail is random, so two tasks saved in
-            // the same millisecond would come back in either order: the run's tasks share one moment and take their
-            // ids in ascending order, so they read back in the order the publisher sent them.
-            const taskAt = s.iso();
-            const taskIds = storedTasks.map(() => s.newId('brt')).sort();
             for (const [i, t] of storedTasks.entries()) {
                 const meta = taskMetaById.get(String(t.task_id)) || {};
                 const taskCost = numOrNull(t.cost_usd);
@@ -791,7 +791,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                         JSON.stringify(Array.isArray(t.artifacts) ? t.artifacts : []), t.transcript_url == null ? null : String(t.transcript_url),
                         addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta),
                         // The attempt mark (CMP-02): true or false as the publisher said, else NULL for "not recorded".
-                        typeof t.failed === 'boolean' ? t.failed : null, taskAt],
+                        typeof t.failed === 'boolean' ? t.failed : null, tasksAt],
                 );
             }
         });
