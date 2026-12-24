@@ -501,6 +501,50 @@ function kitchen(over = {}) {
         assert.deepStrictEqual(fresh.since, { month: '2027-01', label: 'January 2027', basis: 'tasks' }, 'the reply says it scored tasks');
     });
 
+    await check('since-dated-attribution: a monthly set reads model evidence only from the tickets it scores', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'dated-attribution-suite', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        const ev = (task_id, status, model) => ({ task_id, requested: 'deepseek-flash', expected: 'deepseek-flash', actual_models: [model], status });
+        // Stored as the runner stores it: the run-level flags cover every ticket, task_models says which one fell back.
+        const publish = async (benchmarkRef, at, route, alpha, beta) => {
+            const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+            const out = await reg.publishRun({
+                benchmark: benchmarkRef, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high', ...route },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+                session: 'attr', tasks: [
+                    { task_id: 'alpha', score: alpha, cost_usd: 0.001, ms: 1000, tokens: 1, artifacts: [], failed: false },
+                    { task_id: 'beta', score: beta, cost_usd: 0.001, ms: 1000, tokens: 1, artifacts: [], failed: false },
+                ], score: (alpha + beta) / 2, cost_usd: 0.002, ms: 2000, tokens: 2,
+            }, { provenance: 'verified', subject: 'svc:codes' });
+            assert.ok(out.ok, JSON.stringify(out));
+        };
+        // The old ticket fell back to another model in every run; the fresh one ran on the requested model each time.
+        for (const at of ['2027-01-06T00:00:10Z', '2027-01-06T00:00:20Z', '2027-01-06T00:00:30Z']) {
+            await publish(benchmark, at, { ran: null, models_verified: false,
+                task_models: [ev('alpha', 'fallback', 'deepseek-pro'), ev('beta', 'verified', 'deepseek-flash')] }, 0, 100);
+        }
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.strictEqual(all.model_attribution_failures, 3, 'all time: the fallback on the old ticket still counts');
+        const fresh = (await ticketRow(benchmark, '2027-01')).entries[0];
+        assert.deepStrictEqual([fresh.tickets, fresh.k, fresh.pass_at_1], [1, 3, 1]);
+        assert.strictEqual(fresh.model_attribution_failures, undefined, 'a fallback only on a left-out ticket is not the scored tickets\' failure');
+        assert.deepStrictEqual([fresh.ran_models, fresh.ran_n], [[{ model: 'deepseek-flash', runs: 3 }], 3]);
+        const gate = tickets.evaluateGate([fresh], { min_pass_at_1: 0.5 });
+        assert.strictEqual(gate.verdicts[0].verdict, 'pass', JSON.stringify(gate.verdicts[0].reasons));
+
+        // A fallback on the fresh ticket still fails it, and a run stored without per-ticket evidence keeps its own flag.
+        const other = await frozenSuite(kitchen({ suite: 'dated-attribution-mixed', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        await publish(other, '2027-01-06T00:01:10Z', { ran: null, models_verified: false,
+            task_models: [ev('alpha', 'verified', 'deepseek-flash'), ev('beta', 'fallback', 'deepseek-pro')] }, 100, 100);
+        await publish(other, '2027-01-06T00:01:20Z', { ran: null, models_verified: false }, 100, 100);
+        await publish(other, '2027-01-06T00:01:30Z', { ran: null, models_verified: false,
+            task_models: [ev('alpha', 'fallback', 'deepseek-pro')] }, 100, 100);
+        const mixed = (await ticketRow(other, '2027-01')).entries[0];
+        assert.strictEqual(mixed.model_attribution_failures, 3, 'a fresh-ticket fallback, a run with no task_models and one missing the fresh ticket all stay unverified');
+        assert.strictEqual(tickets.evaluateGate([mixed], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
+    });
+
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
         const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
         const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };

@@ -21,7 +21,7 @@ const { isHeldOut, addedOn, humanMinutes, humanMinutesSource } = require('./task
 const { cutoffFor } = require('./model-cutoffs');
 const { contaminationFor } = require('./contamination');
 const { estimateHorizon } = require('./horizon');
-const { scoreRuns, isTicketTrial, sessionTicketKey, measuredUsdAtoms, exactUsd, USD_ATOMS, decimalUsdAtoms, sumUsdAtoms, usdOf } = require('./tickets');
+const { scoreRuns, scopeRoute, isTicketTrial, sessionTicketKey, measuredUsdAtoms, exactUsd, USD_ATOMS, decimalUsdAtoms, sumUsdAtoms, usdOf } = require('./tickets');
 
 /** The metric names the gate answers to. `tickets` is the API's name; pass@k aliases are what callers type. */
 const TICKET_METRICS = Object.freeze(['tickets', 'pass_k', 'pass@k', 'pass^k']);
@@ -925,7 +925,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (ticketMetric) {
             // A monthly set over dated tasks scores only the tasks added in or after that month, as the other metrics
             // do: a run's older tickets are left out, its cost, time and tokens are the sums over the fresh ones (unknown
-            // when any of them is), and a run with none of the fresh ones adds nothing.
+            // when any of them is), its model evidence is that of the fresh ones (scopeRoute), and a run with none of
+            // the fresh ones adds nothing.
             let ticketRuns = rows.map((row) => ({ ...wireRun(row), cost_usd_exact: row.cost_usd_exact }));
             let ticketTasks = tasksByRun;
             if (taskBasis) {
@@ -937,7 +938,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                     ticketTasks.set(run.id, picked);
                     const atoms = sumUsdAtoms(picked.map((task) => decimalUsdAtoms(task.cost_usd_exact)));
                     kept.push({
-                        ...run, [USD_ATOMS]: atoms, cost_usd: usdOf(atoms), cost_usd_exact: atoms == null ? null : exactUsd(atoms),
+                        ...run, route: scopeRoute(run.route, picked.map((task) => task.task_id)), [USD_ATOMS]: atoms, cost_usd: usdOf(atoms), cost_usd_exact: atoms == null ? null : exactUsd(atoms),
                         ms: sumMeasured(picked.map((task) => task.ms)), tokens: sumMeasured(picked.map((task) => task.tokens)),
                     });
                 }

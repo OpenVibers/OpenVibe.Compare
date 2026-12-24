@@ -40,7 +40,7 @@
   `failed: true` counts as not solved and as a failed attempt (`failed_attempts`); `route.ran` is the model the
   executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial in each session; with `since`, none for a session
   that ran the ticket before the cutoff, counting only stored tasks the table counts as trials; on dated tickets `since` scores
-  only the tickets added in that month, with each run's cost, time and tokens summed over them) and
+  only the tickets added in that month, with each run's cost, time and tokens summed over them and its model evidence read from them alone) and
   `latency.warm` (the repeats), each with n, median, quartiles and IQR, which need three measured times.
 
 - **The matchmaker for battles.** A battle no longer takes a random finished round and always puts its first entry on

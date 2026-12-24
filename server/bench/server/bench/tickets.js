@@ -320,6 +320,28 @@ function ranModelsOf(route) {
 }
 
 /**
+ * A run's model evidence for only some of its tickets (a monthly set that leaves the older ones out). The runner stores
+ * one `task_models` entry per ticket; when every kept ticket has one, `models_verified` and `ran` are worked out again
+ * over the kept entries as the runner does, so a fallback on a left-out ticket does not fail the kept ones. When a kept
+ * ticket has no entry (a run stored before the field, or a partial list), the run's own evidence cannot be split and is
+ * kept whole: an unverified run stays unverified.
+ */
+function scopeRoute(route, taskIds) {
+    if (!route || typeof route !== 'object' || !Array.isArray(route.task_models)) return route;
+    const ids = new Set([...taskIds].map(String));
+    const kept = route.task_models.filter((m) => m && ids.has(String(m.task_id)));
+    const covered = new Set(kept.map((m) => String(m.task_id)));
+    if (!ids.size || [...ids].some((id) => !covered.has(id))) return route;
+    const actual = [...new Set(kept.flatMap((m) => (Array.isArray(m.actual_models) ? m.actual_models.map(ranName) : [])).filter(Boolean))];
+    return {
+        ...route,
+        ran: actual.length === 1 && kept.every((m) => m.status === 'verified' || m.status === 'fallback') ? actual[0] : null,
+        models_verified: kept.every((m) => m.status === 'verified'),
+        task_models: kept,
+    };
+}
+
+/**
  * Whether a stored task result is a trial: it has a score, or it is a confirmed failed attempt (the runner scores it
  * 0). A task with neither a score nor the mark says nothing. scoreRuns and the rankings' before-the-cutoff read both
  * ask this, so a row the scorer would not count cannot make a later trial warm.
@@ -567,5 +589,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, isTicketTrial, sessionTicketKey, evaluateGate, sampleCheck, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, scopeRoute, isTicketTrial, sessionTicketKey, evaluateGate, sampleCheck, sumMeasured, timeSpread,
 };
