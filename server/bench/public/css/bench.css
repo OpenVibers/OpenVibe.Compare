@@ -260,6 +260,13 @@ html[data-ov-motion=off] .br-card-link:hover{transform: none}
 
 /* The run form (B3): models, harnesses, how many times; large touch targets, nothing sideways on a phone */
 .br-form { display: grid; gap: 18px; margin-top: 8px; }
+/* A started run (plan 276): the count line, and 44 px buttons on touch. */
+.br-session-line { margin: 20px 0 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.br-session .bm-btn { min-height: 44px; max-width: 100%; }
+.br-session .br-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); margin-top: 16px; }
+.br-session .br-facts + .br-fine { margin-top: 12px; }
+.br-cancel { margin-top: 22px; gap: 0; }
+.br-cancel .bm-actions { margin-top: 10px; }
 .br-form fieldset { margin: 0; padding: 16px; border-radius: 16px; border: 1px solid var(--border, #1f2d47); background: var(--bg-card, #0f1729); display: grid; gap: 12px; min-width: 0; }
 .br-form legend { padding: 0 6px; font-weight: 800; }
 .br-checks { display: flex; flex-wrap: wrap; gap: 8px; }

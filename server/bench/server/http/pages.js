@@ -360,10 +360,43 @@ function createPageRoutes(ctx) {
         const repeat = Number(b.repeat || 1);
         const picked = { models, harnesses, repeat };
         const out = await ctx.launcher.launch({ principal: req.principal, id: req.params.ref, models, harnesses, repeat, confirm: b.confirm === '1' });
-        if (out.status === 202) return res.redirect(303, out.body.tasks_url || config.codesRunUrl);
+        if (out.status === 202) return res.redirect(303, out.body.session_path || out.body.tasks_url || config.codesRunUrl);
         if (out.status === 404) return notFound(req, res, 'benchmark');
         if (out.status === 409) return runFormPage(req, res, { picked, confirm: out.body.cost_estimate_usd == null ? 'unknown' : out.body.cost_estimate_usd });
         return runFormPage(req, res, { picked, error: out.body.detail || 'The run could not start.', status: out.status === 400 ? 400 : 200 });
+    });
+
+    // One started matrix (plan 276, behind BENCH_CODES_SESSIONS): how many of its tasks run and wait on Codes, and
+    // "Cancel all". Codes answers only for the person who started it; a failed read says so and shows no count.
+    const sessionPage = async (req, res, extra = {}) => {
+        const ref = String(req.params.ref || '');
+        const id = String(req.params.session || '');
+        const out = config.codesSessions && config.codesRunUrl && id.startsWith(`${ref}:`) ? await readableBenchmark(req, ref) : null;
+        if (!out) return notFound(req, res, 'run');
+        const signedIn = req.principal && req.principal.kind === 'user';
+        const read = !signedIn ? null : extra.answer || await ctx.launcher.session({ principal: req.principal, session: id });
+        if (read && read.status === 404) return notFound(req, res, 'run');
+        return page(req, res, {
+            index: false, title: `Your run of ${out.benchmark.title}`, description: `Your run of ${out.benchmark.title} on openvibe.codes.`,
+            body: raw(String(results.sessionPage({
+                benchmark: out.benchmark, signedIn, state: read && read.status === 200 ? read.body : null,
+                cancelled: !!extra.answer, error: extra.error || null, path: ctx.launcher.sessionPath(ref, id),
+                tasksUrl: new URL('/tasks', config.codesRunUrl).toString(), loginUrl: `/auth/login?next=${encodeURIComponent(ctx.launcher.sessionPath(ref, id))}`,
+            }))),
+        }, extra.status || 200);
+    };
+    r.get('/benchmarks/:ref/sessions/:session', ctx.principal.middleware, (req, res) => sessionPage(req, res));
+    r.post('/benchmarks/:ref/sessions/:session/cancel', express.urlencoded({ extended: false, limit: '1kb' }), ctx.principal.middleware, async (req, res) => {
+        if (!sameOrigin(req, config)) return res.status(403).type('text').send('This form only works from Bench itself.');
+        const ref = String(req.params.ref || '');
+        const id = String(req.params.session || '');
+        if (!(config.codesSessions && config.codesRunUrl && id.startsWith(`${ref}:`) && await readableBenchmark(req, ref))) return notFound(req, res, 'run');
+        if (!req.principal || req.principal.kind !== 'user') return sessionPage(req, res);
+        const answer = await ctx.launcher.session({ principal: req.principal, session: id, cancel: true });
+        if (answer.status === 200) return sessionPage(req, res, { answer });
+        if (answer.status === 404) return notFound(req, res, 'run');
+        // Not confirmed is not cancelled: say so, and read the matrix again rather than guess.
+        return sessionPage(req, res, { error: 'Codes did not confirm the cancel, so some tasks may still run or start. Try again.', status: 502 });
     });
 
     r.get('/runs/:id', async (req, res) => {

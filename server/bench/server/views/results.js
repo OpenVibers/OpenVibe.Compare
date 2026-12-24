@@ -555,6 +555,33 @@ ${confirm != null ? html`<input type="hidden" name="confirm" value="1">` : ''}
 </div>`;
 }
 
+/**
+ * One started matrix on openvibe.codes (plan 276): how many of its tasks run, wait for one of the person's slots and
+ * have ended, and "Cancel all". `state` null means Codes did not answer: no count is shown, and Cancel stays offered.
+ */
+function sessionPage({ benchmark, signedIn, state = null, cancelled = false, error = null, path, tasksUrl, loginUrl }) {
+    const head = html`<nav class="br-crumbs" aria-label="Breadcrumb"><a href="/benchmarks">Benchmarks</a><span aria-hidden="true">/</span><a href="${benchmarkHref(benchmark.id)}">${benchmark.title}</a><span aria-hidden="true">/</span><span>Your run</span></nav>
+<header class="bm-page-h"><p class="bm-kicker">Your run</p><h1>${benchmark.title}</h1></header>`;
+    if (!signedIn) return html`<div class="bm-wrap br bm-narrow br-session" id="br-session">${head}${empty('Sign in first', 'Only the person who started this run can see it.', html`<a class="bm-btn bm-btn-small" href="${loginUrl}">Sign in with OpenVibe</a>`)}</div>`;
+    const n = (v) => (v == null ? '—' : String(v));
+    const open = !state || state.running == null || state.waiting == null || state.running + state.waiting > 0;
+    const line = !state ? null
+        : state.running == null || state.waiting == null ? 'Codes did not say how many tasks run or wait.'
+            : !open ? `All ${n(state.total)} tasks ended.`
+                : `${state.waiting} waiting · ${state.running} running`;
+    return html`<div class="bm-wrap br bm-narrow br-session" id="br-session">${head}
+${error ? html`<div class="bm-note is-bad" role="alert">${error}</div>` : ''}
+${cancelled && state && state.cancelled === 0 && state.stopped === 0 ? html`<div class="bm-note" role="status">Nothing was left to stop: this run had already ended or been cancelled.</div>`
+        : cancelled && state ? html`<div class="bm-note" role="status">Cancelled. ${[state.cancelled == null ? null : `${plural(state.cancelled, 'waiting task')} will not start.`, state.stopped == null ? null : `${plural(state.stopped, 'running task')} stopped.`].filter(Boolean).join(' ')} A run that does not finish is not published.</div>` : ''}
+${state ? html`<p class="br-session-line" role="status"><b>${line}</b></p>
+<dl class="br-facts"><div><dt>Waiting</dt><dd>${n(state.waiting)}</dd></div><div><dt>Running</dt><dd>${n(state.running)}</dd></div><div><dt>Ended</dt><dd>${n(state.ended)}</dd></div><div><dt>All tasks</dt><dd>${n(state.total)}</dd></div></dl>
+${open && state.limit != null ? html`<p class="br-fine">At most ${state.limit} of your benchmark tasks run at once. The rest wait and start as others end.</p>` : ''}`
+        : html`<div class="bm-note" role="status">Codes did not answer, so how many tasks run or wait is not known right now.</div>`}
+${open ? html`<form class="br-form br-cancel" method="post" action="${path}/cancel"><p class="br-fine">Cancel all stops every task of this run, the waiting ones too.</p><div class="bm-actions"><button class="bm-btn" type="submit">Cancel all</button></div></form>` : ''}
+<div class="bm-actions"><a class="bm-btn bm-btn-quiet" href="${path}">Check again</a><a class="bm-btn bm-btn-quiet" href="${tasksUrl}">Your tasks on openvibe.codes</a></div>
+</div>`;
+}
+
 function runPage({ run, benchmark, definition, pct }) {
     const tasksDef = new Map(((definition && definition.tasks) || []).map((t) => [t.id, t]));
     const env = [
@@ -623,7 +650,7 @@ ${modelUseThis({ baseUrl, model, rows, viewer })}
 
 module.exports = {
     benchmarksIndex, benchmarkPage, newBenchmarkPage, myBenchmarks, promptLeaderboard, promptBoards, shareBox,
-    runForm, runPage, comparePage, modelPage, taskPage, valueChart, METRICS,
+    runForm, sessionPage, runPage, comparePage, modelPage, taskPage, valueChart, METRICS,
     fmtMinutes, horizonText, horizonLine,
     fmtScore, fmtUsd, fmtMs, fmtTokens, ordinal, benchmarkCard, render,
 };

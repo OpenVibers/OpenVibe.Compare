@@ -11,12 +11,20 @@ const { canViewBenchmark } = require('./registry');
 
 const CONFIRM_ABOVE_USD = 1;
 const HARNESS_TTL_MS = 10 * 60 * 1000;
+// A benchmark session id as Codes makes them (`<benchmark>:<ms>:<random>`): printable, short.
+const SESSION = /^[\x21-\x7e]{1,300}$/;
 
 function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = console }) {
-    const codesTokens = config.oauth && config.oauth.clientSecret ? createServiceTokenClient({
+    const tokensFor = (scope) => (config.oauth && config.oauth.clientSecret ? createServiceTokenClient({
         tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId,
-        clientSecret: config.oauth.clientSecret, audience: 'openvibe.codes', scope: 'codes.task.start', fetch: fetchImpl,
-    }) : null;
+        clientSecret: config.oauth.clientSecret, audience: 'openvibe.codes', scope, fetch: fetchImpl,
+    }) : null);
+    const codesTokens = tokensFor('codes.task.start');
+    // Reading and cancelling a started matrix: Bench's own token, so Codes shows only the matrices Bench admitted for
+    // the person named in X-OV-Subject.
+    const readTokens = tokensFor('codes.task.read');
+    const cancelTokens = tokensFor('codes.task.cancel');
+    const sessionPath = (id, session) => `/benchmarks/${encodeURIComponent(String(id))}/sessions/${encodeURIComponent(session)}`;
 
     /**
      * The cost a run may reach: tasks × models × harnesses × repeats × the benchmark's per-task dollar limit. Null when
@@ -70,10 +78,43 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             if (!response.ok) {
                 return fail(response.status < 500 ? response.status : 502, body.code || 'bench.runner_failed', body.detail || body.message || 'Codes could not start this benchmark.');
             }
-            return { status: 202, body: { ...body, cost_estimate_usd: cost, tasks_url: new URL('/tasks', config.codesRunUrl).toString() } };
+            const session = config.codesSessions && typeof body.session === 'string' && SESSION.test(body.session) ? body.session : null;
+            return { status: 202, body: { ...body, cost_estimate_usd: cost, tasks_url: new URL('/tasks', config.codesRunUrl).toString(), ...(session ? { session_url: `${config.baseUrl}${sessionPath(id, session)}`, session_path: sessionPath(id, session) } : {}) } };
         } catch (err) {
             log.warn('[OpenVibe.Bench] starting a Codes run failed:', (err && err.message) || err);
             return fail(502, 'bench.runner_failed', 'Codes did not answer. Try again in a minute.');
+        }
+    }
+
+    /**
+     * One started matrix from Codes (GET /api/v1/benchmarks/sessions/:session), or with cancel: true the whole matrix
+     * cancelled (POST …/cancel). Returns { status, body }: 200 with the counts, 404 when it is not this person's (or
+     * the switch is off), 502/503 when Codes did not answer. A count Codes did not send stays null, never 0.
+     */
+    async function session({ principal, session: id, cancel = false }) {
+        const fail = (status, code, detail) => ({ status, body: { code, detail } });
+        if (!config.codesSessions || !config.codesRunUrl) return fail(404, 'bench.session_not_found', 'No such run.');
+        if (!principal || principal.kind !== 'user') return fail(403, 'bench.person_required', 'Sign in as the person who started this run.');
+        if (!SESSION.test(String(id || ''))) return fail(404, 'bench.session_not_found', 'No such run.');
+        const tokens = cancel ? cancelTokens : readTokens;
+        if (!tokens) return fail(503, 'bench.runner_unavailable', 'Bench has no Network client credentials for Codes.');
+        try {
+            const url = new URL(`/api/v1/benchmarks/sessions/${encodeURIComponent(id)}${cancel ? '/cancel' : ''}`, config.codesRunUrl).toString();
+            // redirect: 'manual': a Codes without this route moves it elsewhere; that is "no answer", and the token
+            // and the person's id are never sent on to another host.
+            const response = await fetchImpl(url, {
+                method: cancel ? 'POST' : 'GET', redirect: 'manual',
+                headers: { ...(await tokens.authHeaders()), 'x-ov-subject': principal.subject },
+                signal: AbortSignal.timeout(10000),
+            });
+            const body = await response.json().catch(() => null);
+            if (response.status === 404) return fail(404, 'bench.session_not_found', 'No such run of yours.');
+            if (response.status !== 200 || !body || typeof body !== 'object') return fail(502, 'bench.runner_failed', 'Codes did not answer.');
+            const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+            return { status: 200, body: { session: id, total: n(body.total), running: n(body.running), ended: n(body.ended), waiting: n(body.waiting), limit: n(body.limit), ...(cancel ? { cancelled: n(body.cancelled), stopped: n(body.stopped) } : {}) } };
+        } catch (err) {
+            log.warn(`[OpenVibe.Bench] ${cancel ? 'cancelling' : 'reading'} a Codes benchmark session failed:`, (err && err.message) || err);
+            return fail(502, 'bench.runner_failed', 'Codes did not answer.');
         }
     }
 
@@ -96,7 +137,7 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         }
     }
 
-    return { launch, estimate, harnessList, CONFIRM_ABOVE_USD };
+    return { launch, estimate, harnessList, session, sessionPath, CONFIRM_ABOVE_USD };
 }
 
 module.exports = { createLauncher, CONFIRM_ABOVE_USD };
