@@ -483,6 +483,35 @@ function harnessStrip(h, scale) {
         + `<span class="ai-hstrip-dot" style="left:${at(effect).toFixed(2)}%"></span></div>`;
 }
 
+// ── What each harness says it can do (Codes' list beside Bench's measured effect) ──
+const ABILITY_WORD = { edit: 'edit files', review: 'review a change', tools: 'run tools', vision: 'read images', browser: 'use a browser', computer_use: 'use a desktop', mcp: 'use MCP tools', resume: 'resume a run', long_autonomy: 'work alone for long', host_access: 'reach the host machine' };
+const ADDRESS_WORD = { cli: 'Command line', api: 'Web API', mcp: 'MCP server' };
+const KEY_WORD = { true: 'Your own provider key', false: 'No key of yours' };
+const notStated = quiet('Not stated');
+const tokensText = (n) => (n >= 1000 ? `${Math.round(n / 1000).toLocaleString('en-US')}k tokens` : `${n} tokens`);
+const secondsText = (s) => (s >= 3600 ? `${Math.round((s / 3600) * 10) / 10} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+function harnessFit(catalog, fit) {
+    const head = '<p class="ai-fine">What each harness says it can do, from OpenVibe.Codes. These are its own claims, not tests; the effect beside each is Bench\'s measurement. This list does not pick for you: a harness you chose stays your choice.</p>';
+    if (!catalog || !Array.isArray(catalog.harnesses)) return kit.section({ title: 'What each harness can do', body: head + '<p class="ai-note" role="status">OpenVibe.Codes did not answer its harness list. Nothing is filled in; it comes back when Codes answers.</p>' });
+    const stale = catalog.stale ? `<p class="ai-fine" role="status">OpenVibe.Codes is unavailable. Showing the last good list, read ${esc(String(catalog.stale).slice(0, 16).replace('T', ' '))} UTC.</p>` : '';
+    const left = catalog.unreadable ? `<p class="ai-fine" role="status">${esc(String(catalog.unreadable))} ${catalog.unreadable === 1 ? 'row' : 'rows'} could not be read and ${catalog.unreadable === 1 ? 'is' : 'are'} left out.</p>` : '';
+    const effects = new Map((fit && fit.harnesses || []).map((h) => [h.harness, h]));
+    const fact = (label, html) => `<div><dt>${esc(label)}</dt><dd>${html}</dd></div>`;
+    const words = (row, want) => Object.keys(ABILITY_WORD).filter((k) => row.abilities[k] === want).map((k) => ABILITY_WORD[k]).join(', ');
+    const items = catalog.harnesses.map((row) => {
+        const e = effects.get(row.id);
+        const effect = e && value(e.effect) != null ? `${esc(pointsText(e.effect))} Elo${value(e.games) == null ? '' : ` · ${esc(Number(e.games).toLocaleString('en-US'))} games`}` : quiet('Not in this fit yet');
+        const runs = [row.address ? ADDRESS_WORD[row.address] : null, row.runtimes && row.runtimes.length ? row.runtimes.join(', ') : null].filter(Boolean).join(' · ');
+        return `<li class="ai-harness"><div class="ai-harness-head"><b>${esc(row.name)}</b><span class="ai-harness-meta">${esc(row.provider || 'maker not stated')} · <code>${esc(row.id)}</code></span></div><dl class="ai-fit">`
+            + fact('Can', esc(words(row, true)) || notStated) + fact('Cannot', esc(words(row, false)) || quiet('None stated')) + fact('Not stated', esc(words(row, null)) || quiet('Nothing'))
+            + fact('Runs as', runs ? esc(runs) : notStated) + fact('Key', row.byo_key == null ? notStated : esc(KEY_WORD[row.byo_key])) + fact('Context', row.context_tokens ? esc(tokensText(row.context_tokens)) : notStated)
+            + fact('Longest run', row.max_seconds ? esc(secondsText(row.max_seconds)) : notStated) + fact('Effect here', effect) + `</dl></li>`;
+    }).join('');
+    const list = catalog.harnesses.length ? `<ol class="ai-harness-board">${items}</ol>` : '<p class="ai-fine">OpenVibe.Codes lists no harness right now.</p>';
+    const read = catalog.read_at ? ` Read ${esc(String(catalog.read_at).slice(0, 10))}.` : '';
+    return kit.section({ title: 'What each harness can do', count: catalog.harnesses.length, body: head + stale + left + list + `<p class="ai-fine">From OpenVibe.Codes' harness list.${read}</p><p class="ai-fine">${act(catalog.source_url || 'https://openvibe.codes/api/v1/harnesses', 'The list as JSON')} ${act('https://openvibe.codes/harnesses', 'Each harness on Codes')}</p>` });
+}
+
 // ── /ai/harnesses ──
 function harnesses(data = {}) {
     const fit = data.fit || null;
@@ -516,6 +545,7 @@ function harnesses(data = {}) {
         + (!fit ? '' : kit.stats([[list.length, list.length === 1 ? 'harness' : 'harnesses'], [fit.games || 0, 'games'], [fit.matches || 0, 'matches'], [agents.length, agents.length === 1 ? 'agent' : 'agents'], [fit.models ? fit.models.length : 0, 'models']], { label: 'The harness board in numbers' }))
         + (empty ? kit.empty({ icon: 'trophy', title: 'No harness board yet', text: 'No harness has enough matches yet: a harness shows after it has run against others on the same tasks.' })
             : kit.section({ title: 'The harness board', count: list.length, body: `<ol class="ai-harness-board">${rows}</ol>${agents.length ? `<p class="ai-fine">An agent is named harness+model. <a href="/ai/matrix?task_kind=${encodeURIComponent(data.taskKind || 'code')}&days=${encodeURIComponent(String(data.days || 90))}">See every harness against every model</a>.</p>` : ''}` }))
+        + ('catalog' in data ? harnessFit(data.catalog, fit) : '')
         + (fit ? factorMethod(fit, data.taskKind || 'code', data.days || 90) : '');
     return page('Harness effects — AI', 'Each harness\'s effect apart from its model, with its 95% interval and games, from OpenVibe.Bench.', body, '/ai/harnesses', [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe harness effects', url: 'https://openvibe.compare/ai/harnesses' }]);
 }
@@ -823,22 +853,35 @@ const sampleFlag = (e) => {
     const s = sampleCheck(e);
     return s.enough ? '' : ` <span class="ai-flag" title="${esc(s.warnings.join('; '))}">not enough data</span>`;
 };
+// The model that actually answered (Bench's `ran_models`, from each run's route) beside the one asked for. A run
+// that did not say is never guessed as the asked model: a dash when none said, "on n of m runs" when only some did.
+const ranCell = (e) => {
+    const list = Array.isArray(e.ran_models) ? e.ran_models.filter((m) => m && typeof m.model === 'string' && m.model && value(m.runs) != null) : null;
+    const said = value(e.ran_n), runs = value(e.runs);
+    if (!list || said == null) return `<span title="${esc('not known which model answered')}">—</span>`;
+    if (!list.length || said <= 0) return `<span title="${esc('no run said which model answered')}">—</span>`;
+    const many = list.length > 1;
+    const names = list.map((m) => `<span class="ai-ran">${esc(m.model).replace(/\//g, '/<wbr>')}${many ? ` <span class="ai-fine">${esc(`${Math.round(value(m.runs))}×`)}</span>` : ''}</span>`).join('');
+    const of = runs == null ? `on ${Math.round(said)} ${said === 1 ? 'run' : 'runs'}` : said < runs ? `on ${Math.round(said)} of ${Math.round(runs)} runs` : '';
+    const part = of ? `<span class="ai-fine ai-ran">${esc(of)}</span>` : '';
+    return `<span class="ai-cell">${names}${part}</span>`;
+};
 function ticketBoard(read) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
-    const note = '<p class="ai-fine">Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured. Not enough data marks a row with a failed try, failed tries not recorded on every try, or fewer than three timed cold or warm tries, as the quality gate does.</p>';
+    const note = '<p class="ai-fine">Model that ran is the model each run says answered, which can differ from the one asked for; a dash means no run said. Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured. Not enough data marks a row with a failed try, failed tries not recorded on every try, or fewer than three timed cold or warm tries, as the quality gate does.</p>';
     const body = entries === null
         ? kit.notice({ kind: 'info', text: 'The ticket table comes back as soon as Bench answers.' })
         : !entries.length ? '<p class="ai-fine">No ticket suite has been run yet.</p>'
             : kit.table({ caption: 'Each model and effort on the suite', columns: [
-                { key: 'model', label: 'Model', primary: true, html: true }, { key: 'k', label: 'Tries per ticket', num: true, html: true },
+                { key: 'model', label: 'Model', primary: true, html: true }, { key: 'ran', label: 'Model that ran', html: true }, { key: 'k', label: 'Tries per ticket', num: true, html: true },
                 { key: 'pass', label: 'Pass rate', num: true, html: true }, { key: 'all', label: 'All passed', num: true, html: true },
                 { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'failed', label: 'Failed tries', num: true, html: true },
                 { key: 'cold', label: 'Cold time', num: true, html: true }, { key: 'warm', label: 'Warm time', num: true, html: true },
             ], rows: entries.map((e) => ({
                 model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}${sampleFlag(e)}`,
-                k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
+                ran: ranCell(e), k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
                 failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
     return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
@@ -941,8 +984,17 @@ function dailyPage(data = {}) {
             const name = e.model ? `<b><a href="${idPath(e.model)}">${esc(model)}</a></b>` : `<b>${esc(model)}</b>`;
             return `<figure class="ai-daily-answer">${frame}<figcaption>${name}${meta ? ` <span class="ai-quiet">${esc(meta)}</span>` : ''}</figcaption></figure>`;
         }).join('');
+        // Models count only as OpenVibe.AI confirmed them (Bench's panel); the names shown are the ones Bench asked for.
+        const panel = k.panel && typeof k.panel === 'object' && Number.isSafeInteger(k.panel.models_verified) ? k.panel : null;
+        const confirmed = panel ? Math.max(0, Math.min(panel.models_verified, entries.length)) : 0;
+        const swapped = panel && Number.isSafeInteger(panel.substituted) && panel.substituted > 0 ? panel.substituted : 0;
+        const proof = !entries.length ? '' : ` Confirmed models: <b>${confirmed}</b>.`
+            + (entries.length >= 2 && confirmed < 2
+                ? ` <b>Not proven to be different models</b>: ${panel && confirmed === 1 && !panel.unverified ? 'OpenVibe.AI says one model wrote every answer.' : `OpenVibe.AI did not confirm which model wrote ${panel && panel.unverified === 1 ? 'one of them' : 'them'}.`}`
+                : '')
+            + (swapped ? ` ${swapped} ${swapped === 1 ? 'answer came' : 'answers came'} from another model than the one asked for.` : '');
         const status = k.status === 'created'
-            ? `<p class="ai-fine">Answered by ${entries.length} ${entries.length === 1 ? 'model' : 'models'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.</p>`
+            ? `<p class="ai-fine">${entries.length} ${entries.length === 1 ? 'answer' : 'answers'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.${proof}</p>`
             : k.status === 'skipped'
                 ? `<p class="ai-fine">No answers today: ${esc(skipWord(k.reason))}.</p>`
                 : k.status === 'failed'
@@ -965,7 +1017,7 @@ function dailyPage(data = {}) {
             ? `<p class="ai-note">Today's prompts could not be read just now. Bench's own <a href="https://bench.openvibe.services/battle">battle page</a> still answers.</p>`
             : kinds.map(kindBlock).join('')
                 + (unreadable ? `<p class="ai-fine" role="status">${unreadable} of the day's prompts could not be read and ${unreadable === 1 ? 'is' : 'are'} left out.</p>` : '')
-                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
+                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The name under an answer is the model Bench asked for; a model counts as confirmed only when OpenVibe.AI reports which model answered. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
     return page('One prompt, many answers — AI', "Bench's prompt of the day for each design kind, with every model's answer side by side, named and priced.", body, '/ai/daily',
         [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe daily prompt answers', url: 'https://openvibe.compare/ai/daily' }]);
 }
