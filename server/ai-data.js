@@ -370,7 +370,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             benchClient.kinds(),
             benchClient.board(kindId, tab),
             tab === 'pareto' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
-            benchClient.benchmarks({ kind: kindId }),
+            benchClient.benchmarks({ kind: kindId, revalidate: kindId === 'codes.ticket' }),
             benchClient.runs({ kind: kindId, limit: 8 }),
             benchClient.overview(),
         ]);
@@ -379,35 +379,44 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const kindBenchmarks = benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks)
             ? benchmarks.data.benchmarks.filter((b) => b.kind === kindId) : [];
         // Plan 71 CMP-02: the codes.ticket board also reads each suite's whole-ticket table. A suite list that failed is
-        // null (the page says so), never "no suites"; other kinds get undefined and read nothing.
+        // null (the page says so), never "no suites"; other kinds get undefined and read nothing. Only a list Bench
+        // answered this minute (revalidated above) names the public suites: a copy kept because its refresh failed is
+        // the suites as they were, and Bench's 404 for one made private since keeps that suite's last rows too (12-24).
         const ticketKind = kindId === 'codes.ticket';
+        const listed = !!(benchmarks && !benchmarks.stale && benchmarks.data && Array.isArray(benchmarks.data.benchmarks));
         const [rankings, ticketReads] = await Promise.all([
             Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score'))),
-            ticketKind ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'tickets'))) : [],
+            ticketKind && listed ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'tickets'))) : [],
         ]);
-        const listed = !!(benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks));
         const tickets = !ticketKind ? undefined : !listed ? null : kindBenchmarks.map((b, i) => ({ id: b.id, title: b.title, read: ticketReads[i] }));
         return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, tickets, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview, ...ticketReads].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
 
     async function benchmarkPage(benchmarkId) {
         if (!benchClient.isBenchmarkId(benchmarkId)) return null;
-        const [first, rankings, runs, overview] = await Promise.all([
+        const [first, rankings, runs, listing] = await Promise.all([
             benchClient.benchmark(benchmarkId), benchClient.rankings(benchmarkId, 'score'), benchClient.runs({ benchmark: benchmarkId, limit: 20 }), benchClient.overview(),
         ]);
         // Public only. Bench's overview lists at most its 200 newest public benchmarks, so an older public suite is
-        // absent from it: a lookup that says public is enough (12-24). An unlisted or private one is a 404. A lookup
-        // that failed, served a stale copy or names no visibility falls back to the overview's list, as before.
-        const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
-        const listedHere = !list || list.some((b) => b.id === benchmarkId);
+        // absent from it: a lookup that says public is enough (12-24). An unlisted or private one is a 404.
+        // Only a revalidated lookup says anything: a copy past its minute is the suite as it was, and Bench's 404 for one
+        // made private since is a failed refresh that keeps the old "public". Every copy is revalidated, a stale one too
+        // (after six idle minutes the copy read as stale was never revalidated: 404 first, 200 on retry). Within its
+        // minute this is the same copy; past it, the refresh the first read started (one lookup).
+        const benchmark = first && first.data ? await benchClient.benchmark(benchmarkId, { revalidate: true }) : first;
         const visibility = (r) => { const m = r && !r.stale && r.data && r.data.benchmark; return m && typeof m.visibility === 'string' ? m.visibility : null; };
-        // Only a revalidated lookup may open a page the overview does not list: a copy past its minute is the suite as
-        // it was, and Bench's 404 for one made private since is a failed refresh, which kept the old "public" (12-24).
-        const benchmark = !listedHere && visibility(first) === 'public' ? await benchClient.benchmark(benchmarkId, { revalidate: true }) : first;
-        const meta = benchmark && benchmark.data && benchmark.data.benchmark;
         const said = visibility(benchmark);
         if (said && said !== 'public') return null;
+        // A lookup that failed, or names no visibility, falls back to the overview's list. A kept copy (the lookup's
+        // refresh failed) is shown only on an overview Bench answered this minute that lists it: with that refresh
+        // failing too, the page is Bench's unavailable state, never the cached suite.
+        const kept = said !== 'public' && !!(benchmark && benchmark.data && benchmark.data.benchmark);
+        const overview = kept ? await benchClient.overview({ revalidate: true }) : listing;
+        const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
+        const listedHere = !list || list.some((b) => b.id === benchmarkId);
         if (said !== 'public' && !listedHere) return null;
+        if (kept && (!list || overview.stale)) return { benchmarkId, benchmark: null, rankings: null, tickets: undefined, runs: null, overview, stale: overview && overview.at || benchmark.at || null };
+        const meta = benchmark && benchmark.data && benchmark.data.benchmark;
         // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
         const tickets = meta && meta.kind === 'codes.ticket' ? await benchClient.rankings(benchmarkId, 'tickets') : undefined;
         return { benchmarkId, benchmark, rankings, tickets, runs, overview, stale: [benchmark, rankings, tickets, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };

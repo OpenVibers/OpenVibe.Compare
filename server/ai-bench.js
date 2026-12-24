@@ -158,10 +158,11 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
 
     // Bench lists at most 200 benchmarks, newest first. A kind board names its kind, so Bench filters before that cap:
     // filtered here afterwards, 200 newer benchmarks of other kinds pushed an older suite off its board (12-24).
-    async function benchmarks({ kind = null } = {}) {
+    // `revalidate` (see read): the codes.ticket board shows a suite's rows only on a list Bench answered this minute.
+    async function benchmarks({ kind = null, revalidate = false } = {}) {
         if (kind != null && !isKindId(kind)) return null;
         const query = kind ? `kind=${encodeURIComponent(kind)}&limit=200` : 'limit=200';
-        return read(catalog, kind ? `benchmarks:${kind}` : 'benchmarks', `/api/v1/benchmarks?${query}`, kind ? `bench benchmarks (${kind})` : 'bench benchmarks', 100);
+        return read(catalog, kind ? `benchmarks:${kind}` : 'benchmarks', `/api/v1/benchmarks?${query}`, kind ? `bench benchmarks (${kind})` : 'bench benchmarks', 100, null, { revalidate });
     }
 
     async function benchmark(id, { revalidate = false } = {}) {
@@ -169,8 +170,8 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(catalog, `benchmark:${id}`, `/api/v1/benchmarks/${encodeURIComponent(id)}`, `bench benchmark (${id})`, 500, null, { revalidate });
     }
 
-    function overview() {
-        return read(catalog, 'overview', '/api/v1/overview', 'bench overview', 20);
+    function overview({ revalidate = false } = {}) {
+        return read(catalog, 'overview', '/api/v1/overview', 'bench overview', 20, null, { revalidate });
     }
 
     async function rankings(benchmarkId, metric = 'score') {

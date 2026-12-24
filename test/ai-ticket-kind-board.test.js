@@ -97,19 +97,21 @@ test('another kind board neither reads nor shows the tickets table', async () =>
 // public ones of every kind; a lookup by id answers a public or unlisted one and 404s a private one.
 const OTHER = Array.from({ length: 200 }, (_, i) => 'bmk_C' + String(i).padStart(25, '0'));
 const UNLISTED = 'bmk_' + '4'.repeat(26);
-function capped({ lookupDown = false, clock = { ms: Date.parse(at) } } = {}) {
+function capped({ lookupDown = false, listDown = { on: false }, overviewDown = { on: false }, clock = { ms: Date.parse(at) } } = {}) {
     const vis = new Map([[ONE, 'public'], [TWO, 'public'], [UNLISTED, 'unlisted'], ...OTHER.map((id) => [id, 'public'])]);
     // Newest first: the 200 chat benchmarks were published after both ticket suites.
     const all = [...OTHER.map((id) => ({ id, title: id, kind: 'chat.arena' })), { id: UNLISTED, title: 'Unlisted suite', kind: 'codes.ticket' }, { id: TWO, title: 'Suite two', kind: 'codes.ticket' }, { id: ONE, title: 'Suite one', kind: 'codes.ticket' }];
     const listed = (kind, limit) => all.filter((b) => vis.get(b.id) === 'public' && (!kind || b.kind === kind)).slice(0, Math.max(1, Math.min(200, limit || 50)));
     const lookups = [];
+    const reads = { list: 0 };
     const fetchImpl = async (url) => {
         const u = new URL(String(url));
         const p = u.pathname;
         if (p.startsWith('/api/v1/benchmarks/')) lookups.push(p.split('/').pop());
         if (p === '/api/v1/kinds') return answer({ kinds: [{ id: 'codes.ticket', name: 'Whole tickets', room: 'codes', judge: 'tests' }, { id: 'chat.arena', name: 'Chat', room: 'chat', judge: 'votes' }] });
-        if (p === '/api/v1/benchmarks') return answer({ benchmarks: listed(u.searchParams.get('kind'), Number(u.searchParams.get('limit'))) });
-        if (p === '/api/v1/overview') return answer({ list: listed(null, 500) });
+        if (p === '/api/v1/benchmarks') reads.list += 1;
+        if (p === '/api/v1/benchmarks') return listDown.on ? fail() : answer({ benchmarks: listed(u.searchParams.get('kind'), Number(u.searchParams.get('limit'))) });
+        if (p === '/api/v1/overview') return overviewDown.on ? fail() : answer({ list: listed(null, 500) });
         if (p.startsWith('/api/v1/benchmarks/')) {
             const id = p.split('/').pop(), b = all.find((x) => x.id === id);
             if (lookupDown === true || (lookupDown && lookupDown.on)) return fail();
@@ -126,7 +128,7 @@ function capped({ lookupDown = false, clock = { ms: Date.parse(at) } } = {}) {
         if (p.startsWith('/api/v1/boards/')) return answer({ board: { kind_id: p.split('/').pop(), type: u.searchParams.get('type'), rows: [] } });
         return answer(null);
     };
-    return { vis, clock, lookups, ai: createAi({ fetchImpl, log: { warn() {} }, now: () => new Date(clock.ms).toISOString() }) };
+    return { vis, clock, lookups, reads, ai: createAi({ fetchImpl, log: { warn() {} }, now: () => new Date(clock.ms).toISOString() }) };
 }
 
 // Through Compare's own route (/ai/:ref in server/app.js), as a visitor opens it.
@@ -232,18 +234,113 @@ test('a lookup that fails after its copy expires does not keep an older suite op
     });
 });
 
-// The twin path: the codes.ticket board's suite list. Bench's list answers (it drops a suite made private), so its
-// refresh replaces the copy and the suite does not come back.
-test('a suite made private leaves the codes.ticket board once its list refreshes, and stays off', async () => {
+// The twin path: the codes.ticket board's suite list. Bench's list answers (it drops a suite made private); past its
+// minute the board waits for that answer, so the first response after it is already without the suite.
+test('a suite made private leaves the codes.ticket board on the first read past the list\'s minute, and stays off', async () => {
     const { vis, clock, ai } = capped();
     await serve(ai, async (get) => {
         assert.match((await get('/ai/codes.ticket')).html, /Whole tickets: Suite one/);
         vis.set(ONE, 'private');
         clock.ms += 2 * 60_000;
-        await get('/ai/codes.ticket'); // the last list serves while it refreshes, as every Bench read does
-        for (const step of [0, 61_000, 120_000]) {
+        for (const step of [0, 0, 61_000, 120_000]) {
             clock.ms += step;
             assert.doesNotMatch((await get('/ai/codes.ticket')).html, /Suite one/);
         }
+    });
+});
+
+// The review on b38ae32b: with the suite private and the list's refresh failing, the anonymous board kept its cached
+// ticket rows at 120, 181 and 401 s, the first response past the list's minute included. An expired suite block needs a
+// fresh public list behind it; without one the board says the tables come back, and shows no suite's rows.
+test('a suite made private while the list refresh fails leaves the codes.ticket board at once, never its cached rows', async () => {
+    const listDown = { on: false };
+    const { vis, clock, ai } = capped({ listDown });
+    const start = clock.ms;
+    await serve(ai, async (get) => {
+        assert.match((await get('/ai/codes.ticket')).html, /Whole tickets: Suite one/);
+        vis.set(ONE, 'private');
+        listDown.on = true;
+        for (const s of [120, 120, 181, 401]) {
+            clock.ms = start + s * 1000;
+            const { status, html } = await get('/ai/codes.ticket');
+            assert.equal(status, 200, `at ${s} s`);
+            assert.doesNotMatch(html, /Suite one|maker\/alpha/, `no block and no row of the private suite at ${s} s`);
+            assert.match(html, /ticket tables come back as soon as Bench answers/, `at ${s} s`);
+        }
+        listDown.on = false;
+        clock.ms = start + 500_000;
+        const html = (await get('/ai/codes.ticket')).html;
+        assert.doesNotMatch(html, /Suite one/);
+        assert.match(html, /Whole tickets: Suite two/, 'a fresh list brings the public suites back');
+    });
+});
+
+test('past its minute two codes.ticket boards at once share one list read and both show the public suites', async () => {
+    const { clock, reads, ai } = capped();
+    await serve(ai, async (get) => {
+        assert.match((await get('/ai/codes.ticket')).html, /Whole tickets: Suite one/);
+        clock.ms += 30_000;
+        reads.list = 0;
+        assert.match((await get('/ai/codes.ticket')).html, /Whole tickets: Suite one/);
+        assert.equal(reads.list, 0, 'within its minute the list it has is fresh');
+        clock.ms += 90_000;
+        const both = await Promise.all([get('/ai/codes.ticket'), get('/ai/codes.ticket')]);
+        for (const r of both) assert.match(r.html, /Whole tickets: Suite one[\s\S]*maker\/alpha/);
+        assert.equal(reads.list, 1, 'one list read for both');
+    });
+});
+
+// The review's follow-up: after six idle minutes a still-public older suite answered 404 first and 200 on retry. Its
+// lookup copy read as stale, so it was never revalidated; the first read must wait for the refresh instead.
+test('after six idle minutes a still-public older suite opens on the first read', async () => {
+    const { clock, lookups, ai } = capped();
+    await serve(ai, async (get) => {
+        assert.equal((await get(`/ai/${ONE}`)).status, 200);
+        clock.ms += 6 * 60_000;
+        lookups.length = 0;
+        const both = await Promise.all([get(`/ai/${ONE}`), get(`/ai/${ONE}`)]);
+        assert.deepEqual(both.map((r) => r.status), [200, 200]);
+        assert.match(both[0].html, /<h2>Whole tickets<span class="ovk-count">1<\/span><\/h2>/);
+        assert.deepEqual(lookups, [ONE], 'one lookup for both');
+    });
+});
+
+// The twin on the suite page: a newer suite the overview lists, made private while the overview's refresh fails. Its
+// lookup now 404s and the overview cannot say, so the page is Bench's unavailable state, never the cached suite; once
+// the overview answers again, the suite is a 404.
+test('a listed suite made private while the overview refresh fails never shows its cached page', async () => {
+    const overviewDown = { on: false };
+    const { vis, clock, ai } = capped({ overviewDown });
+    const NEW = OTHER[0];
+    const start = clock.ms;
+    await serve(ai, async (get) => {
+        const before = await get(`/ai/${NEW}`);
+        assert.equal(before.status, 200);
+        assert.match(before.html, /No run has been published on this benchmark yet/, 'the suite page, as a visitor saw it');
+        vis.set(NEW, 'private');
+        overviewDown.on = true;
+        for (const s of [120, 120, 181, 401]) {
+            clock.ms = start + s * 1000;
+            const { html } = await get(`/ai/${NEW}`);
+            assert.match(html, /Bench is unavailable/, `at ${s} s`);
+            assert.ok(!html.includes('No run has been published') && !html.includes(`${NEW}: AI benchmark`), `nothing of the suite at ${s} s`);
+        }
+        overviewDown.on = false;
+        clock.ms = start + 500_000;
+        assert.equal((await get(`/ai/${NEW}`)).status, 404);
+    });
+});
+
+test('a listed public suite whose lookup fails past its minute still shows, marked stale, on a fresh overview', async () => {
+    const down = { on: false };
+    const { clock, ai } = capped({ lookupDown: down });
+    const NEW = OTHER[0];
+    await serve(ai, async (get) => {
+        assert.equal((await get(`/ai/${NEW}`)).status, 200);
+        down.on = true;
+        clock.ms += 2 * 60_000;
+        const { status, html } = await get(`/ai/${NEW}`);
+        assert.equal(status, 200);
+        assert.match(html, /No run has been published on this benchmark yet/, 'the overview Bench answered lists it: public');
     });
 });
