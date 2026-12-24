@@ -119,6 +119,8 @@ main:has(>.ai-page){margin-top:0}
 .ai-page .ai-flag{font-size:.8rem;color:var(--warning-text,var(--warning,#f59e0b))}
 /* Plan 71 CMP-02: a ticket time's middle half sits under its median, muted and small. */
 .ai-page .ai-iqr{display:block;color:var(--text-muted);font-size:.8rem;white-space:nowrap}
+/* The model that ran: one name a line; it breaks after a slash (<wbr>), and anywhere only on a phone (below). */
+.ai-page .ai-ran{display:block}
 .ai-page .ai-method{display:grid;gap:10px;max-width:75ch}
 .ai-page .ai-method h2{margin:16px 0 0;font-size:1.12rem}
 .ai-page .ai-method p{margin:0;color:var(--text-secondary);line-height:1.6}
@@ -136,6 +138,7 @@ main:has(>.ai-page){margin-top:0}
   .ai-page .ovk-table--stack td .ai-cell{text-align:right}
   .ai-page .ovk-table--stack td .ai-cell small{text-align:right}
   .ai-page .ovk-table--stack td .ai-iqr{text-align:right}
+  .ai-page .ovk-table--stack td .ai-ran{text-align:right;overflow-wrap:anywhere}
   .ai-page .ovk-table--stack td .ai-model{text-align:left}
   .ai-page .ovk-table--stack td .ai-model-text small{justify-content:flex-start}
   .ai-page .ai-picks{grid-template-columns:1fr}
@@ -164,6 +167,12 @@ main:has(>.ai-page){margin-top:0}
 .ai-agent>span[aria-hidden]{color:var(--text-muted);margin:0 1px}
 .ai-harness-agents b{font-variant-numeric:tabular-nums}
 .ai-harness-agents small{display:block;color:var(--text-muted);font-size:.78rem;font-variant-numeric:tabular-nums}
+/* What each harness says it can do: label over value, as many columns as fit; on a phone one column, label beside value. */
+.ai-fit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px 16px;margin:0;min-width:0}
+.ai-fit>div{min-width:0}
+.ai-fit dt{color:var(--text-muted);font-size:.78rem}
+.ai-fit dd{margin:2px 0 0;font-size:.88rem;color:var(--text-secondary);overflow-wrap:anywhere}
+@media (max-width:600px){.ai-fit{gap:6px}.ai-fit>div{display:grid;grid-template-columns:minmax(0,6.5rem) minmax(0,1fr);gap:0 10px;align-items:baseline}.ai-fit dd{margin:0}}
 
 /* The matrix: a cell is an agent's score, its interval in words and the tooltip; the best pair per model is marked. */
 .ai-interactions{margin:12px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);font-size:.88rem;line-height:1.5;min-width:0;overflow-wrap:anywhere}

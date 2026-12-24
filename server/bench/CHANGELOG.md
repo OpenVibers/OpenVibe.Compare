@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
+  runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
+  a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
+  said. A run that did not say, or was stored before the runner recorded it, is not counted as
+  the requested model. Compare's Whole tickets table shows it as "Model that ran".
+
 - **A local ticket trial can pass again.** Since the AL8 gate (#256) a trial passes only when the model that
   answered is verified, and that check read only OpenVibe receipts, which the operator's own local server (llama.cpp,
   vLLM, Ollama) never sends: every `local` trial scored 0 even when its check passed. On the local lane only, a reply
