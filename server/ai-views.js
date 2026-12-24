@@ -977,8 +977,17 @@ function dailyPage(data = {}) {
             const name = e.model ? `<b><a href="${idPath(e.model)}">${esc(model)}</a></b>` : `<b>${esc(model)}</b>`;
             return `<figure class="ai-daily-answer">${frame}<figcaption>${name}${meta ? ` <span class="ai-quiet">${esc(meta)}</span>` : ''}</figcaption></figure>`;
         }).join('');
+        // Models count only as OpenVibe.AI confirmed them (Bench's panel); the names shown are the ones Bench asked for.
+        const panel = k.panel && typeof k.panel === 'object' && Number.isSafeInteger(k.panel.models_verified) ? k.panel : null;
+        const confirmed = panel ? Math.max(0, Math.min(panel.models_verified, entries.length)) : 0;
+        const swapped = panel && Number.isSafeInteger(panel.substituted) && panel.substituted > 0 ? panel.substituted : 0;
+        const proof = !entries.length ? '' : ` Confirmed models: <b>${confirmed}</b>.`
+            + (entries.length >= 2 && confirmed < 2
+                ? ` <b>Not proven to be different models</b>: ${panel && confirmed === 1 && !panel.unverified ? 'OpenVibe.AI says one model wrote every answer.' : `OpenVibe.AI did not confirm which model wrote ${panel && panel.unverified === 1 ? 'one of them' : 'them'}.`}`
+                : '')
+            + (swapped ? ` ${swapped} ${swapped === 1 ? 'answer came' : 'answers came'} from another model than the one asked for.` : '');
         const status = k.status === 'created'
-            ? `<p class="ai-fine">Answered by ${entries.length} ${entries.length === 1 ? 'model' : 'models'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.</p>`
+            ? `<p class="ai-fine">${entries.length} ${entries.length === 1 ? 'answer' : 'answers'} today${k.errored ? `; ${k.errored} ${k.errored === 1 ? 'answer' : 'answers'} could not be made` : ''}.${proof}</p>`
             : k.status === 'skipped'
                 ? `<p class="ai-fine">No answers today: ${esc(skipWord(k.reason))}.</p>`
                 : k.status === 'failed'
@@ -1001,7 +1010,7 @@ function dailyPage(data = {}) {
             ? `<p class="ai-note">Today's prompts could not be read just now. Bench's own <a href="https://bench.openvibe.services/battle">battle page</a> still answers.</p>`
             : kinds.map(kindBlock).join('')
                 + (unreadable ? `<p class="ai-fine" role="status">${unreadable} of the day's prompts could not be read and ${unreadable === 1 ? 'is' : 'are'} left out.</p>` : '')
-                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
+                + `<p class="ai-fine">The prompts rotate daily from Bench's curated lists; the same date always shows the same prompt. Answers are the day's round entries, shown in Bench's sandboxed render. The name under an answer is the model Bench asked for; a model counts as confirmed only when OpenVibe.AI reports which model answered. The data: <a href="https://bench.openvibe.services/api/v1/daily?date=${esc(data.date || '')}">JSON</a>.</p>`);
     return page('One prompt, many answers — AI', "Bench's prompt of the day for each design kind, with every model's answer side by side, named and priced.", body, '/ai/daily',
         [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe daily prompt answers', url: 'https://openvibe.compare/ai/daily' }]);
 }
