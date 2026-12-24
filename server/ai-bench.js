@@ -24,6 +24,8 @@ const BENCHMARK_RE = /^bmk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:+\/~\-]{0,119}$/;
 const BOARD_TYPES = Object.freeze(['elo', 'pareto', 'cost']);
 const METRICS = Object.freeze(['score', 'value', 'speed', 'consistency', 'horizon']);
+// `tickets` is the whole-ticket table (codes.ticket): read for a ticket suite's page, never a sort a visitor picks.
+const RANKING_METRICS = Object.freeze([...METRICS, 'tickets']);
 const FACTOR_KINDS = Object.freeze(['chat', 'code', 'design', 'image', 'speech', 'search', 'computer', 'game']);
 const FACTOR_DAYS = Object.freeze([7, 30, 90, 365]);
 
@@ -175,7 +177,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     async function rankings(benchmarkId, metric = 'score') {
-        if (!isBenchmarkId(benchmarkId) || !METRICS.includes(metric)) return null;
+        if (!isBenchmarkId(benchmarkId) || !RANKING_METRICS.includes(metric)) return null;
         return read(results, `rankings:${benchmarkId}:${metric}`, `/api/v1/rankings?benchmark=${encodeURIComponent(benchmarkId)}&metric=${metric}`, `bench rankings (${benchmarkId}, ${metric})`, 500);
     }
 

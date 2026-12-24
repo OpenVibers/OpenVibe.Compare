@@ -11,11 +11,16 @@
  * The board is a pure function of the votes, so it is cached on the shape of the vote set and recomputed when a
  * new vote lands. The open dump (/api/v1/datasets/votes.jsonl) carries the same weights, so the board can be
  * re-derived from the file alone.
+ *
+ * A vote on two answers OpenVibe.AI reported as the same model (exact, or the same id under another provider's prefix,
+ * the matchmaker's sameModel) is not a game: it stays in bench_judgements, but not in the board, its vote counts, the
+ * voter weights or the open dump.
  */
 
 const style = require('./style');
 // Private kinds' votes (live.clip) are never in the open vote dump or the public ratings.
 const { PRIVATE_KIND_IDS } = require('../kinds');
+const { sameModel } = require('../bench/matchmaker');
 // k>=20 (item 73): the bootstrap board ranks only models with at least this many votes.
 const MIN_GAMES = 20;
 
@@ -36,6 +41,7 @@ async function loadVotes(db) {
     const optedOut = new Set((await db.many('SELECT model FROM bench_model_optouts')).map((r) => r.model));
     const out = [];
     for (const row of rows) {
+        if (!row.left_model || !row.right_model || sameModel(row.left_model, row.right_model)) continue;
         if (optedOut.has(row.left_model) || optedOut.has(row.right_model)) continue;
         const left = styleOf(row.left_payload, row.left_length, row.left_markup);
         const right = styleOf(row.right_payload, row.right_length, row.right_markup);

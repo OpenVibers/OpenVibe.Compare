@@ -765,6 +765,11 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const storedCost = exactUsd(measuredUsdAtoms(cost, doc.cost_usd_atoms)) ?? cost;
         const ms = numOrNull(doc.ms);
         const tokens = numOrNull(doc.tokens);
+        // The tasks are read back ORDER BY created_at, id. They are all written within the same millisecond, and ULIDs
+        // made in one millisecond are random among themselves, so the ids are sorted before they are handed out and the
+        // tasks share one time: a run reads back its tasks in the order it sent them.
+        const taskIds = storedTasks.map(() => s.newId('brt')).sort();
+        const tasksAt = s.iso();
         await db.tx(async () => {
             await db.exec(
                 `INSERT INTO bench_runs (id, benchmark_id, benchmark_version, model, route, provider, harness, settings, executor,
@@ -776,7 +781,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                     JSON.stringify(doc.source || {}),
                     doc.session == null ? null : String(doc.session).slice(0, 120), String(subject || 'unknown'), s.iso()],
             );
-            for (const t of storedTasks) {
+            for (const [i, t] of storedTasks.entries()) {
                 const meta = taskMetaById.get(String(t.task_id)) || {};
                 const taskCost = numOrNull(t.cost_usd);
                 const storedTaskCost = exactUsd(measuredUsdAtoms(taskCost, t.cost_usd_atoms)) ?? taskCost;
@@ -784,11 +789,11 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                     `INSERT INTO bench_run_tasks (id, run_id, task_id, score, cost_usd, ms, tokens, artifacts, transcript_url,
                          added_on, held_out, human_minutes, human_minutes_source, failed, created_at)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, $12, $13, $14, $15::timestamptz)`,
-                    [s.newId('brt'), id, String(t.task_id), t.score == null ? null : num(t.score), storedTaskCost, numOrNull(t.ms), numOrNull(t.tokens),
+                    [taskIds[i], id, String(t.task_id), t.score == null ? null : num(t.score), storedTaskCost, numOrNull(t.ms), numOrNull(t.tokens),
                         JSON.stringify(Array.isArray(t.artifacts) ? t.artifacts : []), t.transcript_url == null ? null : String(t.transcript_url),
                         addedOn(meta), isHeldOut(meta), humanMinutes(meta), humanMinutesSource(meta),
                         // The attempt mark (CMP-02): true or false as the publisher said, else NULL for "not recorded".
-                        typeof t.failed === 'boolean' ? t.failed : null, s.iso()],
+                        typeof t.failed === 'boolean' ? t.failed : null, tasksAt],
                 );
             }
         });
