@@ -389,6 +389,45 @@ function kitchen(over = {}) {
         }
     });
 
+    await check('since-mid-session: a cutoff inside a session does not make its first kept repeat the cold trial', async () => {
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ suite: 'midnight-suite', tickets: [ticketDoc('alpha')] })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        const benchmark = `${id}@${frozen.json().version.version}`;
+        // Session "across" starts cold before midnight on the first of the month and repeats after it; session
+        // "inside" runs wholly after it. Each publish is stored at its own instant.
+        const trialsAt = [
+            ['across', '2026-12-31T23:59:50Z', 10000], ['across', '2027-01-01T00:00:10Z', 1000],
+            ['across', '2027-01-01T00:00:20Z', 1000], ['across', '2027-01-01T00:00:30Z', 1000],
+            ['inside', '2027-01-02T00:00:10Z', 20000], ['inside', '2027-01-02T00:00:20Z', 2000], ['inside', '2027-01-02T00:00:30Z', 2000],
+        ];
+        for (const [session, at, ms] of trialsAt) {
+            const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+            const out = await reg.publishRun({
+                benchmark, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high' },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+                session, tasks: [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms, tokens: 1, artifacts: [], failed: false }],
+                score: 100, cost_usd: 0.001, ms, tokens: 1,
+            }, { provenance: 'verified', subject: 'svc:codes' });
+            assert.ok(out.ok, JSON.stringify(out));
+        }
+        const read = async (since) => {
+            const q = { benchmark, metric: 'tickets', effort: 'high', ...(since ? { since } : {}) };
+            const r = await t.get('/api/v1/rankings?' + new URLSearchParams(q), { bearer: writer });
+            assert.strictEqual(r.status, 200, r.text);
+            return r.json().rankings.entries[0];
+        };
+        const all = await read(null);
+        assert.deepStrictEqual([all.latency.cold.n, all.latency.warm.n], [2, 5], 'all time: each session has its own cold start');
+        const fresh = await read('2027-01');
+        assert.strictEqual(fresh.k, 6, 'the cutoff still leaves the six repeats in the counts');
+        assert.deepStrictEqual(fresh.latency.cold, { n: 1, unmeasured: 0, median: null, q1: null, q3: null, iqr: null },
+            'only the session that started inside the window has a cold trial; the other one started before it');
+        assert.deepStrictEqual(fresh.latency.warm, { n: 5, unmeasured: 0, median: 1000, q1: 1000, q3: 2000, iqr: 1000 });
+    });
+
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
         const row = (over = {}) => ({ model: 'local', effort: 'high', k: 3, pass_at_1: 0.9, pass_at_k: 0.8, cost_per_solved: 0.01, insufficient_trials: false, ...over });
         const th = { min_pass_at_1: 0.5, min_pass_at_k: 0.5, max_cost_per_solved: 0.05 };

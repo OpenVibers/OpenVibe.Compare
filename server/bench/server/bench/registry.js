@@ -21,7 +21,7 @@ const { isHeldOut, addedOn, humanMinutes, humanMinutesSource } = require('./task
 const { cutoffFor } = require('./model-cutoffs');
 const { contaminationFor } = require('./contamination');
 const { estimateHorizon } = require('./horizon');
-const { scoreRuns, measuredUsdAtoms, exactUsd } = require('./tickets');
+const { scoreRuns, sessionTicketKey, measuredUsdAtoms, exactUsd } = require('./tickets');
 
 /** The metric names the gate answers to. `tickets` is the API's name; pass@k aliases are what callers type. */
 const TICKET_METRICS = Object.freeze(['tickets', 'pass_k', 'pass@k', 'pass^k']);
@@ -923,7 +923,23 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         // The AL8 gate reads the same stored runs, one row per model and effort. A ticket is a task; a run is one
         // trial of the whole suite, so pass^k needs every trial's task row.
         if (ticketMetric) {
-            const scored = scoreRuns(rows.map((row) => ({ ...wireRun(row), cost_usd_exact: row.cost_usd_exact })), tasksByRun, { effort });
+            // A time cutoff can fall inside a session: its first trials are then left out, and the first one kept is a
+            // repeat. Read which (session, model, effort, ticket) already ran before the cutoff, under the same filters,
+            // so those trials stay warm instead of one of them being called the session's cold start.
+            let startedBefore = null;
+            if (sinceParsed && !taskBasis && rows.length) {
+                const sessions = [...new Set(rows.map((row) => row.session).filter((v) => v != null && v !== ''))];
+                const unnamed = rows.some((row) => row.session == null || row.session === '');
+                const before = [ref.id, wanted, sinceParsed.timestamp, sessions, unnamed];
+                let where = `r.benchmark_id = $1 AND r.benchmark_version = ANY($2::int[]) AND r.created_at < $3::timestamptz
+                    AND (r.session = ANY($4::text[]) OR ($5::boolean AND (r.session IS NULL OR r.session = '')))`;
+                if (!includeSubmitted) where += " AND r.provenance = 'verified'";
+                if (harness) { before.push(String(harness)); where += ` AND r.harness->>'name' = $${before.length}`; }
+                const prior = await db.many(`SELECT DISTINCT r.session, r.model, r.settings->>'effort' AS effort, t.task_id
+                    FROM bench_runs r JOIN bench_run_tasks t ON t.run_id = r.id WHERE ${where}`, before);
+                startedBefore = new Set(prior.map((p) => sessionTicketKey(p.session, p.model, p.effort, p.task_id)));
+            }
+            const scored = scoreRuns(rows.map((row) => ({ ...wireRun(row), cost_usd_exact: row.cost_usd_exact })), tasksByRun, { effort, startedBefore });
             const latest = definitions.get(Math.max(...wanted));
             return {
                 benchmark: ref.id,

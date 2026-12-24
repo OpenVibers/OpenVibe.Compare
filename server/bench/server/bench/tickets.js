@@ -302,6 +302,16 @@ function scoreTicket(trials) {
 }
 
 /**
+ * The key of one ticket's trials in one session for one model and effort. `startedBefore` in scoreRuns is a Set of
+ * these: pairs whose session already ran the ticket before the rows given (a `since` cutoff fell inside the session),
+ * so none of their trials here is that session's cold one.
+ */
+function sessionTicketKey(session, model, effort, taskId) {
+    const s = session == null || session === '' ? null : String(session);
+    return JSON.stringify([s, String(model), effort == null ? 'default' : String(effort), String(taskId)]);
+}
+
+/**
  * The gate's table: one row per model and effort, from runs whose tasks are ticket results (100 = the check
  * passed, 0 = it did not).
  *
@@ -314,7 +324,7 @@ function scoreTicket(trials) {
  * `k` is the smallest number of trials any ticket got; a ticket with fewer trials than k cannot pass^k. A group
  * with fewer than three trials says so (`insufficient_trials`) instead of pretending to be a gate result.
  */
-function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
+function scoreRuns(runs, tasksByRun, { effort = null, startedBefore = null } = {}) {
     const groups = new Map();
     for (const run of runs) {
         if (!run) continue;
@@ -340,7 +350,7 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             group.trialsByTicket.get(id).push({
                 score: task.score == null ? 0 : num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
                 [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
-                tokens: numOrNull(task.tokens), run: run.id, session: run.session == null ? null : String(run.session),
+                tokens: numOrNull(task.tokens), run: run.id, session: run.session == null || run.session === '' ? null : String(run.session),
                 at: Number.isFinite(at) ? at : 0, failed,
             });
         }
@@ -357,13 +367,18 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         // A session starts cold once per ticket: the first trial of each (ticket, session) is cold, its later trials
         // warm, so stored rows from several sessions are not read as one long warm streak. Fresh/mixed API replies may
         // present trials out of order: order a copy, leaving the gate inputs intact. Runs without a session share one.
-        const trials = [...group.trialsByTicket.values()].flatMap((list) => {
+        // A session that ran the ticket before these rows (`startedBefore`) has its cold trial outside them: all warm.
+        const trials = [...group.trialsByTicket.entries()].flatMap(([id, list]) => {
             const bySession = new Map();
             for (const t of list) {
                 if (!bySession.has(t.session)) bySession.set(t.session, []);
                 bySession.get(t.session).push(t);
             }
-            return [...bySession.values()].map((s) => s.sort((a, b) => a.at - b.at));
+            return [...bySession.entries()].map(([session, s]) => {
+                s.sort((a, b) => a.at - b.at);
+                s.warmOnly = Boolean(startedBefore && startedBefore.has(sessionTicketKey(session, group.model, group.effort, id)));
+                return s;
+            });
         });
         const marked = trials.flat().filter((t) => t.failed != null);
         const costAtoms = sumUsdAtoms(group.costs);
@@ -392,8 +407,8 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
             failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
             latency: {
-                cold: timeSpread(trials.map((list) => list[0].ms)),
-                warm: timeSpread(trials.flatMap((list) => list.slice(1).map((t) => t.ms))),
+                cold: timeSpread(trials.filter((list) => !list.warmOnly).map((list) => list[0].ms)),
+                warm: timeSpread(trials.flatMap((list) => list.slice(list.warmOnly ? 0 : 1).map((t) => t.ms))),
             },
             insufficient_trials: kk < TRIAL_MIN,
             per_ticket: perTicket.map((t) => ({
@@ -486,5 +501,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, sessionTicketKey, evaluateGate, sumMeasured, timeSpread,
 };

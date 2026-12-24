@@ -72,7 +72,8 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
 
 A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
 token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
-median and IQR need three measured times. The runner records the model the executor says actually ran as
+median and IQR need three measured times. With `since`, a session that ran a ticket before the cutoff has no cold
+trial of it in the window: its kept trials of that ticket are warm. The runner records the model the executor says actually ran as
 `route.ran` (null when it does not say), and counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is

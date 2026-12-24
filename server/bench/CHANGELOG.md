@@ -25,7 +25,8 @@
   or token count the executor did not report: it stays null, so a crashed trial cannot make a model look free or
   fast, and the run's total and cost per solved are null over it. An attempt that threw, printed no result or says
   `failed: true` counts as not solved and as a failed attempt (`failed_attempts`); `route.ran` is the model the
-  executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial in each session) and
+  executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial in each session; with `since`, none for a session
+  that ran the ticket before the cutoff) and
   `latency.warm` (the repeats), each with n, median, quartiles and IQR, which need three measured times.
 
 - **The matchmaker for battles.** A battle no longer takes a random finished round and always puts its first entry on
