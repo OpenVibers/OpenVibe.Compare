@@ -182,7 +182,7 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                 const method = options?.method || request?.method;
                 const pathname = new URL(request?.url || request).pathname;
                 if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
-                    slot = { cost: null, usable: false, models: null, run: null };
+                    slot = { cost: null, usable: false, models: null, run: null, own: false };
                     calls.push(slot);
                 }
             } catch { /* not a completion request of the supported transport */ }
@@ -194,7 +194,11 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                     slot.cost = completionAtoms(body, receipt);
                     slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
                     slot.usable = !!body?.choices?.[0];
-                    if (slot.usable) slot.models = modelLabels(body, receipt) ?? (ownServer ? ownServerModels(body) : null);
+                    if (slot.usable) {
+                        slot.models = modelLabels(body, receipt);
+                        // Only a reply credited by its own server's model field is known to carry no run id.
+                        if (!slot.models && ownServer) slot.own = !!(slot.models = ownServerModels(body));
+                    }
                 } catch { /* the caller still receives the original reply */ }
             }
             return response;
@@ -209,8 +213,9 @@ function completionCosts(fetch, { ownServer = false } = {}) {
             const usable = calls.filter((call) => call.usable);
             const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
             const actual_models = [...new Set(actual.filter(Boolean))];
-            // A receipt always names its run; a local server's reply has none, so it is not a repeated one.
-            const ids = usable.filter((call) => call.models && call.run != null).map((call) => call.run);
+            // A local server's reply names no run, so it is not a repeated one. A receipt-backed call still counts
+            // here even when its run id is not a string: one receipt replayed for two turns is not two answers.
+            const ids = usable.filter((call) => call.models && !call.own).map((call) => call.run);
             const status = !modelId(expected) ? 'unknown'
                 : actual_models.some((model) => !modelMatches(expected, model)) ? 'fallback'
                 : answered && Number.isSafeInteger(turns) && turns >= 1 && usable.length >= turns

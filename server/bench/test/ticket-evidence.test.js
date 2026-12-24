@@ -435,6 +435,18 @@ check('a local trial is verified by its own server’s model field and can pass;
         assert.strictEqual((await evidence('local', { model: 'qwen3-coder', x_openvibe: { synthetic: false } })).status, 'unknown', 'a routed reply still needs its receipt');
         assert.strictEqual((await evidence('deepseek-flash', { model: 'deepseek-flash' })).status, 'unknown', 'only the local lane trusts the wire model');
 
+        // One routed receipt replayed for both turns is one answer, not two, whatever type its run id has: leaving
+        // the local lane's run-less replies out of the repeated-run check must not leave a receipt's out too.
+        const replayed = (model, run_id) => async () => Response.json({
+            model, choices: [{ message: { content: 'done' } }],
+            x_openvibe: { synthetic: false, run_id, receipt_id: 'rcp_1', provider: 'deepseek', fallback_used: false, cost_usd: 0.001 },
+        }, { headers: { 'x-openvibe-receipt': JSON.stringify({ id: 'rcp_1', run_id, offer: `deepseek/${model}` }) } });
+        const replay = async (lane, model, run_id) => (await executor.runAgent({ model: lane, ticket: kitchen().tickets[0] }, dir, { fetch: replayed(model, run_id) })).model_evidence.status;
+        for (const run_id of [42, 'run_1']) {
+            assert.strictEqual(await replay('deepseek-flash', 'deepseek-flash', run_id), 'unknown', `a replayed receipt (run id ${JSON.stringify(run_id)}) on deepseek-flash`);
+            assert.strictEqual(await replay('local', 'qwen3-coder', run_id), 'unknown', `a replayed receipt (run id ${JSON.stringify(run_id)}) on the local lane`);
+        }
+
         // The whole lane: a passing check on the local model is a pass, not a 0.
         const out = await runSuite({ suite: kitchen(), run: true, execute: async () => ({
             passed: true, model_evidence: await evidence('local', { model: 'qwen3-coder' }),
