@@ -16,6 +16,8 @@ const runner = require('../server/bench/ticket-runner');
 const cli = require('../scripts/ticket-suite');
 const executor = require('../scripts/ticket-executor');
 const { createRegistryApi } = require('../server/http/registry');
+const { createRegistry } = require('../server/bench/registry');
+const { createStore } = require('../server/db');
 const { kindById } = require('../server/kinds');
 
 /** One ticket in the committed shape, with a one-line check patch. */
@@ -189,6 +191,8 @@ function kitchen(over = {}) {
         assert.strictEqual(row.pass_at_1, 0.5);
         assert.strictEqual(row.pass_at_k, 0.25);
         assert.ok(Math.abs(row.cost_per_solved - 0.004) < 1e-9, 'every trial cost, divided by the three solved tickets');
+        assert.deepStrictEqual(row.ran_models, [{ model: 'deepseek-flash', runs: 3 }], 'stored runs say which model ran');
+        assert.strictEqual(row.ran_n, 3);
         assert.strictEqual(row.per_ticket.find((x) => x.task_id === 'alpha').pass_at_k, true);
         assert.strictEqual(row.per_ticket.find((x) => x.task_id === 'delta').pass_at_k, false);
         const alias = await t.get(`/api/v1/rankings?benchmark=${encodeURIComponent(benchmark)}&metric=pass_k`, { bearer: writer });
@@ -253,6 +257,31 @@ function kitchen(over = {}) {
             assert.strictEqual(refused.status, 400, `${why}: ${refused.text}`);
             assert.match(refused.text, /failed/);
         }
+    });
+
+    await check('a run reads back its tasks in the order it sent them, even when every task is written in the same millisecond', async () => {
+        const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ tickets: names.map((n) => ticketDoc(n)) })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        // A clock that never moves: every task of the run gets the same created_at, so only the ids decide the order.
+        const instant = Date.now();
+        const stuck = createRegistry(createStore(t.store.db, { now: () => instant }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const sent = [...names].reverse();
+        const out = await stuck.publishRun({
+            benchmark: `${id}@${frozen.json().version.version}`, model: 'deepseek-flash', provider: 'deepseek',
+            route: { requested: 'deepseek-flash', effort: 'high' }, harness: { name: 'openvibe-codes', version: '0.4.0' },
+            settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' }, session: 'task-order-test',
+            tasks: sent.map((task_id, i) => ({ task_id, score: i % 2 ? 0 : 100, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [], failed: i % 3 === 0 })),
+            score: 50, cost_usd: null, ms: null, tokens: null,
+        }, { provenance: 'verified', subject: 'svc:codes' });
+        assert.ok(out.ok, JSON.stringify(out));
+        const one = await t.get(`/api/v1/runs/${out.run.id}`, { bearer: writer });
+        assert.strictEqual(one.status, 200, one.text);
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.task_id), sent, 'the tasks come back in the order they were sent');
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.failed), sent.map((_, i) => i % 3 === 0), 'each mark stays with its own task');
     });
 
     // Shared by the two checks below: a frozen two-ticket benchmark and a trial body on it.

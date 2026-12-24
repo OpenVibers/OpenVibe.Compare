@@ -8,7 +8,7 @@ const { comparisonCatalogue } = require('./ai-market');
 const { catalogIndex, makerOf } = require('./ai-join');
 const { createBenchClient, isKindId, isModelName, normaliseTab, normaliseFactorKind, normaliseFactorDays, FACTOR_KINDS } = require('./ai-bench');
 const { requestJson } = require('./ai-source');
-const { measuredRows, measuredOf } = require('./data');
+const { measuredRows, measuredOf, ENDPOINTS } = require('./data');
 
 const TTL_MS = 120_000;
 const PERF_URL = 'https://openvibe.report/api/v1/ai/performance?group=model&days=30';
@@ -123,6 +123,33 @@ function buildComparison({ kindsRead = null, boards = [], catalogue = null, perf
     if (!perf) availability.push({ id: 'perf', text: "OpenVibe.Report's measured AI performance is unavailable; the measured columns show a dash." });
     const dates = rows.map((r) => r.source && r.source.date).filter(iso).concat([perfAt, catalogue && catalogue.generated_at].filter(iso));
     return { rows, providers: catOffers, tasks, catalogue, availability, stale, measured_at: perfAt, updated_at: dates.sort().at(-1) || iso(now) };
+}
+
+// ── What each harness says it can do (OpenVibe.Codes' harness list, platform.harness-offer@1 rows) ──
+// Declared, not measured: kept as read. A flag that is not a boolean is "not stated" (null), never "no"; a limit that
+// is not a positive number is not stated, never zero. A body without a list, or with rows of which none can be read,
+// is a failed read, not an empty list.
+const HARNESS_ABILITIES = ['edit', 'review', 'tools', 'vision', 'browser', 'computer_use', 'mcp', 'resume', 'long_autonomy', 'host_access'];
+const plainObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
+const positive = (x) => typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : null;
+function harnessFacts(h) {
+    if (!plainObject(h) || typeof h.id !== 'string' || !h.id.trim()) return null;
+    const caps = plainObject(h.capabilities) ? h.capabilities : {};
+    const limits = plainObject(h.limits) ? h.limits : {};
+    return {
+        id: h.id, name: typeof h.name === 'string' && h.name.trim() ? h.name : h.id, provider: typeof h.provider === 'string' && h.provider.trim() ? h.provider : null,
+        abilities: Object.fromEntries(HARNESS_ABILITIES.map((k) => [k, typeof caps[k] === 'boolean' ? caps[k] : null])),
+        runtimes: Array.isArray(caps.runtimes) ? caps.runtimes.filter((x) => typeof x === 'string' && /^[a-z]{1,20}$/.test(x)) : null,
+        address: plainObject(h.address) && ['cli', 'api', 'mcp'].includes(h.address.kind) ? h.address.kind : null,
+        byo_key: typeof h.byo_key === 'boolean' ? h.byo_key : null,
+        context_tokens: positive(limits.max_context_tokens), max_seconds: positive(limits.max_duration_seconds),
+    };
+}
+function normaliseHarnessCatalog(body) {
+    if (!plainObject(body) || !Array.isArray(body.harnesses)) return null;
+    const rows = body.harnesses.map(harnessFacts).filter(Boolean);
+    if (body.harnesses.length && !rows.length) return null;
+    return { harnesses: rows, unreadable: body.harnesses.length - rows.length };
 }
 
 // ── Model and harness, apart ──
@@ -416,6 +443,41 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         return { taskKind, days, fit, unavailable: !read, stale: read && read.stale ? read.at : null };
     }
 
+    // Codes' harness list for /ai/harnesses: 3 s, like Report; held as long as the pages, one read in flight at a time. Once a good
+    // list is held, a visitor never waits on Codes (as Bench's reads, 11-13): past its time the last good copy answers at once and a
+    // fresh one is read behind it; a refresh that failed marks the copy stale (with its read time) and Codes is asked again a page
+    // lifetime later, not on every request. Never read: null, and the page says so.
+    let codesLast = null;
+    let codesAt = 0;
+    let codesRetryAt = 0;
+    let codesPending = null;
+    function readCodes(at) {
+        if (codesPending) return codesPending;
+        codesPending = (async () => {
+            const read = normaliseHarnessCatalog(await requestJson(ENDPOINTS.harnesses, { fetchImpl, log, label: 'Codes harnesses', timeoutMs: 3000 }));
+            if (read) {
+                codesLast = { ...read, read_at: new Date(at).toISOString(), source_url: ENDPOINTS.harnesses };
+                codesAt = at;
+                codesRetryAt = 0;
+                return { ...codesLast, stale: null };
+            }
+            if (codesLast) {
+                codesRetryAt = at + ttl;
+                return { ...codesLast, stale: codesLast.read_at };
+            }
+            return { harnesses: null, unreadable: 0, read_at: null, source_url: ENDPOINTS.harnesses, stale: null };
+        })().finally(() => { codesPending = null; });
+        return codesPending;
+    }
+    async function harnessCatalog() {
+        const at = Date.parse(clock()) || Date.now();
+        if (!codesLast) return readCodes(at);
+        if (at < codesAt + ttl) return { ...codesLast, stale: null };
+        if (at < codesRetryAt) return { ...codesLast, stale: codesLast.read_at };
+        readCodes(at).catch(() => null);
+        return { ...codesLast, stale: at - codesAt > 5 * ttl ? codesLast.read_at : null };
+    }
+
     async function agentSplit(a, b) {
         if (!looksLikeAgent(a) || !looksLikeAgent(b)) return null;
         const first = await factorFit('code', 365);
@@ -555,10 +617,10 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
     }
 
     return {
-        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit, daily, changes,
+        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, harnessCatalog, agentSplit, daily, changes,
         bench: benchClient, catalogue: catClient, readRows, ttlMs: ttl,
         isKindId: benchClient.isKindId, isBenchmarkId: benchClient.isBenchmarkId, isModelName: benchClient.isModelName, normaliseTab: benchClient.normaliseTab,
     };
 }
 
-module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
+module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, normaliseHarnessCatalog, splitOf, agentLabel, TTL_MS, PERF_URL };
