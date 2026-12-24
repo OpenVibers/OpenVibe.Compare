@@ -80,8 +80,9 @@ trial of it in the window: its kept trials of that ticket are warm; only a store
 score, or `failed: true`) started it. On a suite whose tickets carry `added_on`, `since` is a monthly set as for the
 other metrics (`since.basis: "tasks"`): only the tickets added in or after that month are scored, and each run's cost,
 time and tokens are its sums over them, and its
-`models_verified` and `ran` are read from those tickets' `route.task_models` alone (a run with no entry for one of
-them keeps its own). The runner records the model the executor says actually ran as
+`models_verified` and `ran` are read from those tickets' `route.task_models` alone: a ticket counts as verified only
+when its entry says `verified` and names the model, and a run with no entry for one of them keeps its own
+`models_verified` but names no model in `ran_models`. The runner records the model the executor says actually ran as
 `route.ran` (null when it does not say, or when the tickets answered with different models) and each ticket's model in
 `route.task_models`. The table counts each row's runs under each model that answered them in `ran_models` (most runs
 first; a run whose tickets answered with two models counts under both) and how many runs said in `ran_n`: `route.ran`,

@@ -543,6 +543,32 @@ function kitchen(over = {}) {
         const mixed = (await ticketRow(other, '2027-01')).entries[0];
         assert.strictEqual(mixed.model_attribution_failures, 3, 'a fresh-ticket fallback, a run with no task_models and one missing the fresh ticket all stay unverified');
         assert.strictEqual(tickets.evaluateGate([mixed], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
+        assert.deepStrictEqual([mixed.ran_models, mixed.ran_n], [[{ model: 'deepseek-pro', runs: 1 }], 1],
+            'only the fresh ticket\'s fallback names a model: the run with evidence for the old ticket alone names none');
+
+        // Evidence only for the left-out ticket: its fallback model never answered a scored ticket, whether the run
+        // names it in `ran` or only in that ticket's entry, so no run is credited to it and the failure stands.
+        const leftOnly = await frozenSuite(kitchen({ suite: 'dated-attribution-left-only', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        for (const [at, ran] of [['2027-01-06T00:02:10Z', 'deepseek-pro'], ['2027-01-06T00:02:20Z', null], ['2027-01-06T00:02:30Z', 'deepseek-pro']]) {
+            await publish(leftOnly, at, { ran, models_verified: false, task_models: [ev('alpha', 'fallback', 'deepseek-pro')] }, 0, 100);
+        }
+        const left = (await ticketRow(leftOnly, '2027-01')).entries[0];
+        assert.deepStrictEqual([left.ran_models, left.ran_n], [[], 0], 'no scored ticket said which model ran');
+        assert.strictEqual(left.model_attribution_failures, 3);
+        assert.strictEqual(tickets.evaluateGate([left], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
+
+        // A `verified` mark that names no model is no evidence: it does not clear the run's failure.
+        const unnamed = await frozenSuite(kitchen({ suite: 'dated-attribution-unnamed', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        for (const at of ['2027-01-06T00:03:10Z', '2027-01-06T00:03:20Z', '2027-01-06T00:03:30Z']) {
+            await publish(unnamed, at, { ran: null, models_verified: false,
+                task_models: [ev('alpha', 'fallback', 'deepseek-pro'), { ...ev('beta', 'verified', 'deepseek-flash'), actual_models: [] }] }, 0, 100);
+        }
+        const blank = (await ticketRow(unnamed, '2027-01')).entries[0];
+        assert.strictEqual(blank.model_attribution_failures, 3, 'an empty actual_models does not verify the fresh ticket');
+        assert.deepStrictEqual([blank.ran_models, blank.ran_n], [[], 0]);
+        assert.strictEqual(tickets.evaluateGate([blank], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
     });
 
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {

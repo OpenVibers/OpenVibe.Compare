@@ -303,6 +303,8 @@ function scoreTicket(trials) {
 
 const RAN_STATUSES = new Set(['verified', 'fallback']);
 const ranName = (m) => (typeof m === 'string' ? m.trim().slice(0, 200) : '');
+/** A ticket's evidence that names the model that answered it (a status that ran, and at least one model name). */
+const namedModel = (m) => Boolean(m) && RAN_STATUSES.has(m.status) && Array.isArray(m.actual_models) && m.actual_models.some((x) => ranName(x));
 
 /**
  * The models a run says answered its tickets: `route.ran` when it names one. The runner leaves `ran` null when the
@@ -314,29 +316,31 @@ function ranModelsOf(route) {
     const one = ranName(route?.ran);
     if (one) return [one];
     const list = Array.isArray(route?.task_models) ? route.task_models : [];
-    const said = (m) => m && RAN_STATUSES.has(m.status) && Array.isArray(m.actual_models) && m.actual_models.some((x) => ranName(x));
-    if (!list.length || !list.every(said)) return [];
+    if (!list.length || !list.every(namedModel)) return [];
     return [...new Set(list.flatMap((m) => m.actual_models.map(ranName)).filter(Boolean))].slice(0, 20);
 }
 
 /**
  * A run's model evidence for only some of its tickets (a monthly set that leaves the older ones out). The runner stores
  * one `task_models` entry per ticket; when every kept ticket has one, `models_verified` and `ran` are worked out again
- * over the kept entries as the runner does, so a fallback on a left-out ticket does not fail the kept ones. When a kept
- * ticket has no entry (a run stored before the field, or a partial list), the run's own evidence cannot be split and is
- * kept whole: an unverified run stays unverified.
+ * over the kept entries, so a fallback on a left-out ticket does not fail the kept ones. Clearing a failure needs
+ * evidence: a kept ticket is verified only when its entry says `verified` and names the model that ran, and `ran` names
+ * a model only when every kept entry named one and they agree. When a kept ticket has no entry (a run stored before the
+ * field, or a partial list), the run's own `models_verified` is kept (an unverified run stays unverified), but it names
+ * no model: its `ran` and the left-out tickets' entries may name a model that never answered a scored ticket.
  */
 function scopeRoute(route, taskIds) {
     if (!route || typeof route !== 'object' || !Array.isArray(route.task_models)) return route;
     const ids = new Set([...taskIds].map(String));
     const kept = route.task_models.filter((m) => m && ids.has(String(m.task_id)));
     const covered = new Set(kept.map((m) => String(m.task_id)));
-    if (!ids.size || [...ids].some((id) => !covered.has(id))) return route;
-    const actual = [...new Set(kept.flatMap((m) => (Array.isArray(m.actual_models) ? m.actual_models.map(ranName) : [])).filter(Boolean))];
+    if (!ids.size || [...ids].some((id) => !covered.has(id))) return { ...route, ran: null, task_models: [] };
+    const named = kept.every(namedModel);
+    const actual = named ? [...new Set(kept.flatMap((m) => m.actual_models.map(ranName)).filter(Boolean))] : [];
     return {
         ...route,
-        ran: actual.length === 1 && kept.every((m) => m.status === 'verified' || m.status === 'fallback') ? actual[0] : null,
-        models_verified: kept.every((m) => m.status === 'verified'),
+        ran: actual.length === 1 ? actual[0] : null,
+        models_verified: named && kept.every((m) => m.status === 'verified'),
         task_models: kept,
     };
 }
