@@ -148,8 +148,12 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(models, `model:${model}`, `/api/v1/models/${encodeURIComponent(model)}`, `bench model (${model})`, 200);
     }
 
-    function benchmarks() {
-        return read(catalog, 'benchmarks', '/api/v1/benchmarks?limit=200', 'bench benchmarks', 100);
+    // Bench lists at most 200 benchmarks, newest first. A kind board names its kind, so Bench filters before that cap:
+    // filtered here afterwards, 200 newer benchmarks of other kinds pushed an older suite off its board (12-24).
+    async function benchmarks({ kind = null } = {}) {
+        if (kind != null && !isKindId(kind)) return null;
+        const query = kind ? `kind=${encodeURIComponent(kind)}&limit=200` : 'limit=200';
+        return read(catalog, kind ? `benchmarks:${kind}` : 'benchmarks', `/api/v1/benchmarks?${query}`, kind ? `bench benchmarks (${kind})` : 'bench benchmarks', 100);
     }
 
     async function benchmark(id) {

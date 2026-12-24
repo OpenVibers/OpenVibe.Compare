@@ -91,3 +91,95 @@ test('another kind board neither reads nor shows the tickets table', async () =>
     assert.ok(!asked.some((x) => x.endsWith(':tickets')));
     assert.equal(sections(html).length, 0);
 });
+
+// Bench as it answers (server/bench/server/bench/registry.js listBenchmarks, overview; http/registry.js): a list is the
+// public benchmarks, filtered by ?kind= first, newest first, at most 200; the overview lists at most the 200 newest
+// public ones of every kind; a lookup by id answers a public or unlisted one and 404s a private one.
+const OTHER = Array.from({ length: 200 }, (_, i) => 'bmk_C' + String(i).padStart(25, '0'));
+const UNLISTED = 'bmk_' + '4'.repeat(26);
+function capped({ lookupDown = false, clock = { ms: Date.parse(at) } } = {}) {
+    const vis = new Map([[ONE, 'public'], [TWO, 'public'], [UNLISTED, 'unlisted'], ...OTHER.map((id) => [id, 'public'])]);
+    // Newest first: the 200 chat benchmarks were published after both ticket suites.
+    const all = [...OTHER.map((id) => ({ id, title: id, kind: 'chat.arena' })), { id: UNLISTED, title: 'Unlisted suite', kind: 'codes.ticket' }, { id: TWO, title: 'Suite two', kind: 'codes.ticket' }, { id: ONE, title: 'Suite one', kind: 'codes.ticket' }];
+    const listed = (kind, limit) => all.filter((b) => vis.get(b.id) === 'public' && (!kind || b.kind === kind)).slice(0, Math.max(1, Math.min(200, limit || 50)));
+    const fetchImpl = async (url) => {
+        const u = new URL(String(url));
+        const p = u.pathname;
+        if (p === '/api/v1/kinds') return answer({ kinds: [{ id: 'codes.ticket', name: 'Whole tickets', room: 'codes', judge: 'tests' }, { id: 'chat.arena', name: 'Chat', room: 'chat', judge: 'votes' }] });
+        if (p === '/api/v1/benchmarks') return answer({ benchmarks: listed(u.searchParams.get('kind'), Number(u.searchParams.get('limit'))) });
+        if (p === '/api/v1/overview') return answer({ list: listed(null, 500) });
+        if (p.startsWith('/api/v1/benchmarks/')) {
+            const id = p.split('/').pop(), b = all.find((x) => x.id === id);
+            if (lookupDown) return fail();
+            if (!b || vis.get(id) === 'private') return { ...fail(), status: 404 };
+            return answer({ benchmark: { ...b, visibility: vis.get(id) }, version: { version: 1 }, definition: { tasks: [{ id: 't1' }] } });
+        }
+        if (p === '/api/v1/rankings') {
+            const id = u.searchParams.get('benchmark');
+            if (vis.get(id) === 'private') return { ...fail(), status: 404 };
+            if (u.searchParams.get('metric') !== 'tickets') return answer({ rankings: { entries: [] } });
+            return answer({ rankings: { metric: 'tickets', entries: [row(id === ONE ? 'maker/alpha' : 'maker/beta')] } });
+        }
+        if (p === '/api/v1/runs') return answer({ runs: [] });
+        if (p.startsWith('/api/v1/boards/')) return answer({ board: { kind_id: p.split('/').pop(), type: u.searchParams.get('type'), rows: [] } });
+        return answer(null);
+    };
+    return { vis, clock, ai: createAi({ fetchImpl, log: { warn() {} }, now: () => new Date(clock.ms).toISOString() }) };
+}
+
+// Through Compare's own route (/ai/:ref in server/app.js), as a visitor opens it.
+async function serve(ai, run) {
+    const { createApp } = require('../server/app');
+    const server = createApp({ getData: async () => [], getCompute: async () => ({ offers: [], cheapest: {}, expired_count: 0 }), ways: { board: async () => ({}) }, ai, log: { warn() {}, error() {}, info() {}, log() {} } }).listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try { await run(async (path) => { const res = await fetch(base + path); return { status: res.status, html: await res.text() }; }); }
+    finally { await new Promise((r) => server.close(r)); }
+}
+
+test('200 newer benchmarks of other kinds do not push a ticket suite off the codes.ticket board', async () => {
+    const { ai } = capped();
+    await serve(ai, async (get) => {
+        const { status, html } = await get('/ai/codes.ticket');
+        assert.equal(status, 200);
+        const blocks = sections(html);
+        assert.deepEqual(blocks.map((b) => (b.match(/<h2>(Whole tickets: [^<]+)/) || [])[1]), ['Whole tickets: Suite two', 'Whole tickets: Suite one']);
+        assert.ok(blocks[1].includes('maker/alpha') && blocks[1].includes(`href="/ai/${ONE}"`));
+        assert.ok(!html.includes('Unlisted suite'), 'an unlisted suite is never on the board');
+    });
+});
+
+test('an older public suite the overview no longer lists opens on its own page', async () => {
+    const { ai } = capped();
+    await serve(ai, async (get) => {
+        const { status, html } = await get(`/ai/${ONE}`);
+        assert.equal(status, 200);
+        assert.match(html, /Suite one/);
+        assert.match(html, /<h2>Whole tickets<span class="ovk-count">1<\/span><\/h2>/);
+    });
+});
+
+test('an unlisted benchmark Bench answers by id is still a 404; so is one made private, once its copy is stale', async () => {
+    const { vis, clock, ai } = capped();
+    await serve(ai, async (get) => {
+        assert.equal((await get(`/ai/${UNLISTED}`)).status, 404, 'unlisted: Bench answers the lookup, Compare does not publish it');
+        assert.equal((await get(`/ai/${ONE}`)).status, 200);
+        vis.set(ONE, 'private');
+        clock.ms += 2 * 60_000;
+        await get(`/ai/${ONE}`); // the last copy serves while its refresh runs, as every Bench read does
+        assert.equal((await get(`/ai/${ONE}`)).status, 404, 'a lookup that now fails is not read as "still public"');
+        clock.ms += 10 * 60_000;
+        assert.equal((await get(`/ai/${ONE}`)).status, 404);
+    });
+});
+
+test('a lookup that fails falls back to the overview: listed is the unavailable page, unlisted a 404', async () => {
+    const { vis, ai } = capped({ lookupDown: true });
+    vis.set(OTHER[0], 'public');
+    await serve(ai, async (get) => {
+        const listed = await get(`/ai/${OTHER[0]}`);
+        assert.equal(listed.status, 200);
+        assert.match(listed.html, /Bench is unavailable/);
+        assert.equal((await get(`/ai/${ONE}`)).status, 404, 'what the lookup could not say is not taken as public');
+    });
+});

@@ -370,7 +370,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             benchClient.kinds(),
             benchClient.board(kindId, tab),
             tab === 'pareto' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
-            benchClient.benchmarks(),
+            benchClient.benchmarks({ kind: kindId }),
             benchClient.runs({ kind: kindId, limit: 8 }),
             benchClient.overview(),
         ]);
@@ -395,10 +395,15 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const [benchmark, rankings, runs, overview] = await Promise.all([
             benchClient.benchmark(benchmarkId), benchClient.rankings(benchmarkId, 'score'), benchClient.runs({ benchmark: benchmarkId, limit: 20 }), benchClient.overview(),
         ]);
-        const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
-        if (list && !list.some((b) => b.id === benchmarkId)) return null;
-        // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
+        // Public only. Bench's overview lists at most its 200 newest public benchmarks, so an older public suite is
+        // absent from it: a fresh lookup that says public is enough (12-24). An unlisted or private one is a 404. A
+        // lookup that failed, served a stale copy or names no visibility falls back to the overview's list, as before.
         const meta = benchmark && benchmark.data && benchmark.data.benchmark;
+        const said = meta && !benchmark.stale && typeof meta.visibility === 'string' ? meta.visibility : null;
+        if (said && said !== 'public') return null;
+        const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
+        if (said !== 'public' && list && !list.some((b) => b.id === benchmarkId)) return null;
+        // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
         const tickets = meta && meta.kind === 'codes.ticket' ? await benchClient.rankings(benchmarkId, 'tickets') : undefined;
         return { benchmarkId, benchmark, rankings, tickets, runs, overview, stale: [benchmark, rankings, tickets, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
