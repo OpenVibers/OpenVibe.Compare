@@ -17,6 +17,7 @@ const cli = require('../scripts/ticket-suite');
 const executor = require('../scripts/ticket-executor');
 const { createRegistryApi } = require('../server/http/registry');
 const { kindById } = require('../server/kinds');
+const { createStore } = require('../server/db');
 
 /** One ticket in the committed shape, with a one-line check patch. */
 function ticketDoc(id, prompt = 'The example test passes.') {
@@ -253,6 +254,32 @@ function kitchen(over = {}) {
             assert.strictEqual(refused.status, 400, `${why}: ${refused.text}`);
             assert.match(refused.text, /failed/);
         }
+    });
+
+    await check('a run\'s tasks read back in the order they were sent, also when they are stored in one millisecond', async () => {
+        // Ids made in one millisecond keep their order, so ORDER BY created_at, id is the order of writing.
+        const s = createStore(null, { now: () => 1766448000000 });
+        const made = Array.from({ length: 200 }, () => s.newId('brt'));
+        assert.deepStrictEqual([...made].sort(), made, 'ids from one millisecond sort in the order they were made');
+        assert.strictEqual(new Set(made).size, made.length, 'and stay distinct');
+
+        const names = Array.from({ length: 16 }, (_, i) => `task-${String.fromCharCode(112 - i)}`);
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ tickets: names.map((n) => ticketDoc(n)) })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        const run = await t.get('/api/v1/runs', { bearer: writer, json: {
+            benchmark: `${id}@${frozen.json().version.version}`, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high' },
+            harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' }, session: 'task-order-test',
+            tasks: names.map((task_id, i) => ({ task_id, score: i % 2 ? 0 : 100, cost_usd: 0.001, ms: 100, tokens: 10, artifacts: [], failed: i % 2 === 1 })),
+            score: 50, cost_usd: null, ms: null, tokens: null,
+        } });
+        assert.strictEqual(run.status, 201, run.text);
+        const one = await t.get(`/api/v1/runs/${run.json().run.id}`, { bearer: writer });
+        assert.strictEqual(one.status, 200, one.text);
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.task_id), names, 'the tasks in the order sent');
+        assert.deepStrictEqual(one.json().run.tasks.map((x) => x.failed), names.map((_, i) => i % 2 === 1), 'each with its own mark');
     });
 
     // Shared by the two checks below: a frozen two-ticket benchmark and a trial body on it.
