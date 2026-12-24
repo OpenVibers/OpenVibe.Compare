@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
+  runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
+  a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
+  said. A run that did not say, or was stored before the runner recorded it, is not counted as
+  the requested model. Compare's Whole tickets table shows it as "Model that ran".
+
 - **A clip pair is blind until the vote.** A voter's `live.clip` pair (the API, the MCP tool and the battle) carried
   each clip's policy, models, title, start and end, and an abstention's reason, so the picker was named before the
   vote. It now carries only the clip, or that the picker abstained. `/battle/revealed/:id` opened the names to a voter

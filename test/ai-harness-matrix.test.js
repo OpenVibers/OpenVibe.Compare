@@ -65,6 +65,7 @@ function stub({ down = false, empty = false } = {}, seen = []) {
         else if (u.origin === ai && p === '/api/v1/exchange/catalog') reply = catalogue;
         else if (u.origin === ai && p === '/api/v1/exchange/market') reply = market;
         else if (u.origin === 'https://openvibe.report' && p === '/api/v1/ai/performance') reply = perf;
+        else if (u.origin === 'https://openvibe.codes' && p === '/api/v1/harnesses') reply = { harnesses: [] };
         // Classify first: the outage must not disguise a missing fixture as an expected failure.
         if (reply === undefined) {
             seen.push(u.origin + p);
