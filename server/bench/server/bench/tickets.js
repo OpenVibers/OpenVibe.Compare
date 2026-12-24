@@ -301,6 +301,24 @@ function scoreTicket(trials) {
     };
 }
 
+const RAN_STATUSES = new Set(['verified', 'fallback']);
+const ranName = (m) => (typeof m === 'string' ? m.trim().slice(0, 200) : '');
+
+/**
+ * The models a run says answered its tickets: `route.ran` when it names one. The runner leaves `ran` null when the
+ * tickets were answered by different models (one fell back), so then every ticket's evidence (`route.task_models`) is
+ * read instead, each model once, when every ticket named its model. A run with a ticket that did not say, or stored
+ * before either field, names none: it is never read as the requested model.
+ */
+function ranModelsOf(route) {
+    const one = ranName(route?.ran);
+    if (one) return [one];
+    const list = Array.isArray(route?.task_models) ? route.task_models : [];
+    const said = (m) => m && RAN_STATUSES.has(m.status) && Array.isArray(m.actual_models) && m.actual_models.some((x) => ranName(x));
+    if (!list.length || !list.every(said)) return [];
+    return [...new Set(list.flatMap((m) => m.actual_models.map(ranName)).filter(Boolean))].slice(0, 20);
+}
+
 /**
  * The gate's table: one row per model and effort, from runs whose tasks are ticket results (100 = the check
  * passed, 0 = it did not).
@@ -321,10 +339,15 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const runEffort = run.settings && run.settings.effort != null ? String(run.settings.effort) : null;
         if (effort != null && String(effort) !== (runEffort == null ? 'default' : runEffort)) continue;
         const key = `${String(run.model)}\u0000${runEffort == null ? 'default' : runEffort}`;
-        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
+        if (!groups.has(key)) groups.set(key, { model: String(run.model), effort: runEffort, trialsByTicket: new Map(), runs: 0, modelFailures: 0, ran: new Map(), ranN: 0, costs: [], times: [], tokenCounts: [], session: run.session || null });
         const group = groups.get(key);
         group.runs++;
         if (run.route?.models_verified === false) group.modelFailures++;
+        // The models the run says actually answered. A run that does not say is not counted as any model: `ran_n`
+        // below tells how many runs said.
+        const ran = ranModelsOf(run.route);
+        if (ran.length) group.ranN++;
+        for (const model of ran) group.ran.set(model, (group.ran.get(model) || 0) + 1);
         group.costs.push(run[USD_ATOMS] ?? decimalUsdAtoms(run.cost_usd_exact) ?? numOrNull(run.cost_usd));
         group.times.push(numOrNull(run.ms));
         group.tokenCounts.push(numOrNull(run.tokens));
@@ -381,6 +404,8 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             ms_n: group.times.filter((v) => v != null).length,
             tokens: tokens == null ? null : Math.round(tokens),
             tokens_n: group.tokenCounts.filter((v) => v != null).length,
+            ran_models: [...group.ran].map(([model, runs]) => ({ model, runs })).sort((a, b) => b.runs - a.runs || a.model.localeCompare(b.model)),
+            ran_n: group.ranN,
             failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
             latency: {
                 cold: timeSpread(trials.map((list) => list[0].ms)),

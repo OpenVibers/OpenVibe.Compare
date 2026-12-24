@@ -17,6 +17,8 @@ const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
 const { createWillingReader } = require('./bench/willing');
 const money = require('./bench/eval-money');
+// One rule for "the same model" in the matchmaker and every rating: "openai/gpt-4o" and "gpt-4o" are one model.
+const { sameModel, stemOf } = require('./bench/matchmaker');
 
 const BASE_ELO = ratingLib.BASE_ELO;
 const K = 32;
@@ -388,8 +390,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         if (clean.some((e) => !e.provider || !e.model || !e.answer.trim())) {
             throw new BenchError(422, 'bench.invalid_entries', 'Every answer needs a provider, a model and text.');
         }
-        // One model against itself is not a comparison: it could never move a rating.
-        if (new Set(clean.map((e) => e.model)).size < 2) {
+        // One model against itself is not a comparison: it could never move a rating. "openai/gpt-4o" and "gpt-4o" are
+        // one model here as in every rating (the matchmaker's sameModel), so they do not make a round either.
+        if (new Set(clean.map((e) => stemOf(e.model))).size < 2) {
             throw new BenchError(422, 'bench.invalid_entries', 'An arena round needs answers from two different models.');
         }
 
@@ -540,7 +543,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 const counts = typeof j.vote_counts === 'string' ? JSON.parse(j.vote_counts) : j.vote_counts;
                 if (!counts || !num(counts.voters)) continue;
             }
-            if (!j.left_model || !j.right_model || j.left_model === j.right_model) continue;
+            // Two answers OpenVibe.AI reported as the same model are not a game: the vote stays recorded, never rated.
+            if (!j.left_model || !j.right_model || sameModel(j.left_model, j.right_model)) continue;
             const outcome = j.outcome === 'left' ? 'a' : j.outcome === 'right' ? 'b' : (j.outcome === 'tie' || j.outcome === 'draw') ? 'tie' : null;
             if (!outcome) continue;
             out.push({ id: j.id, a: j.left_model, b: j.right_model, outcome });
@@ -654,7 +658,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
     async function applyPairwiseRating(roundId, kindId, left, right, outcome, voterKind = 'person', taskCategory = null) {
         if (outcome === 'both_bad') return;
-        if (!left || !right || left.model === right.model) return;
+        // A vote on two answers OpenVibe.AI reported as one model (exact, or the same id under another provider's
+        // prefix) moves no rating: it would be a model playing itself.
+        if (!left || !right || sameModel(left.model, right.model)) return;
         const models = [left.model, right.model];
         const now = s.iso();
         // The vote is counted for everyone ('all'), for the kind of voter it came from ('people' or 'anon')
