@@ -415,3 +415,39 @@ check('model gates require actual wire-and-receipt evidence, not aliases, reques
         assert.equal(got.status, status, JSON.stringify({ wire, offer, resolved_model, expected, extra, got }));
     }
 });
+
+check('a local trial is verified by its own server’s model field and can pass; other lanes still need a receipt', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-local-'));
+    const saved = { dir: process.env.OPENVIBE_CODES_DIR, model: process.env.OPENVIBE_CODES_MODEL };
+    try {
+        // Two completions per run, like a two-turn agent on the operator's own llama.cpp server.
+        fs.writeFileSync(path.join(dir, 'harness.js'), `'use strict';module.exports={createHarness:({fetch})=>({run:()=>(async function*(){
+            for (let turn=0; turn<2; turn++) await (await fetch('http://127.0.0.1:8080/v1/chat/completions',{method:'POST'})).text();
+            yield {type:'result',result:'done',num_turns:2,usage:{input_tokens:5}};
+        })()})};`);
+        process.env.OPENVIBE_CODES_DIR = dir;
+        process.env.OPENVIBE_CODES_MODEL = 'qwen3-coder';
+        const llama = (fields) => async () => Response.json({ object: 'chat.completion', choices: [{ message: { content: 'done' } }], ...fields });
+        const evidence = async (model, fields) => (await executor.runAgent({ model, ticket: kitchen().tickets[0] }, dir, { fetch: llama(fields) })).model_evidence;
+
+        assert.deepStrictEqual(await evidence('local', { model: 'qwen3-coder' }), { status: 'verified', actual_models: ['qwen3-coder'] });
+        assert.deepStrictEqual(await evidence('local', { model: 'llama-3-8b' }), { status: 'fallback', actual_models: ['llama-3-8b'] }, 'another model answered');
+        assert.strictEqual((await evidence('local', {})).status, 'unknown', 'no model field proves nothing');
+        assert.strictEqual((await evidence('local', { model: 'qwen3-coder', x_openvibe: { synthetic: false } })).status, 'unknown', 'a routed reply still needs its receipt');
+        assert.strictEqual((await evidence('deepseek-flash', { model: 'deepseek-flash' })).status, 'unknown', 'only the local lane trusts the wire model');
+
+        // The whole lane: a passing check on the local model is a pass, not a 0.
+        const out = await runSuite({ suite: kitchen(), run: true, execute: async () => ({
+            passed: true, model_evidence: await evidence('local', { model: 'qwen3-coder' }),
+        }) });
+        assert.strictEqual(out.ok, true);
+        assert.deepStrictEqual(out.runs.map((r) => r.tasks[0].score), [100, 100, 100]);
+        assert.strictEqual(out.table[0].pass_at_1, 1);
+    } finally {
+        for (const [key, value] of [['OPENVIBE_CODES_DIR', saved.dir], ['OPENVIBE_CODES_MODEL', saved.model]]) {
+            if (value == null) delete process.env[key];
+            else process.env[key] = value;
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
