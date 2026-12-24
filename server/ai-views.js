@@ -734,6 +734,8 @@ function emptyFor(kind) {
 
 function boardPage(data = {}) {
     const { kindId, kind, tab, board: boardRead, cost, kinds, benchmarks, rankings = [], runs, overview } = data;
+    // rankings null: the suite list Bench answered this minute is missing, so no suite's score rows are shown (12-24).
+    const suitesUnread = rankings === null;
     const name = kind && kind.name || kindId;
     const rows = rowsOf(boardRead);
     const lastByKind = byKindFromOverview(readData(overview) || {});
@@ -741,7 +743,7 @@ function boardPage(data = {}) {
     const latest = readData(runs);
     const latestRows = latest && Array.isArray(latest.runs) ? latest.runs : [];
     const list = readData(benchmarks);
-    const kindBenchmarks = list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
+    const kindBenchmarks = !suitesUnread && list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
     const byModel = new Map();
     kindBenchmarks.forEach((b, i) => {
         const r = readData(rankings[i]);
@@ -765,6 +767,7 @@ function boardPage(data = {}) {
     ], rows: registryRows.map((r) => ({ model: modelLink(r.model), score: scoreText(r.score), runs: r.runs, cost: moneyCell(r.cost), speed: benchSpeedCell(r.speed), last: r.last_run ? esc(dayTime(r.last_run)) : '—' })) }) : '';
     let content;
     if (!boardRead) content = kit.empty({ icon: 'trophy', title: 'Bench is unavailable', text: 'This board comes back as soon as Bench answers.' });
+    else if (!played(rows) && suitesUnread) content = kit.notice({ kind: 'info', text: 'No blind vote on this task kind yet. Its verified runs come back as soon as Bench answers.' });
     else if (!played(rows) && registryRows.length) content = kit.notice({ kind: 'info', text: `No blind vote on this task kind yet. ${registryRows.length} ${registryRows.length === 1 ? 'model has' : 'models have'} verified runs below.` });
     else if (!played(rows)) content = emptyFor(kind);
     else if (tab === 'pareto') {
@@ -807,7 +810,9 @@ function boardPage(data = {}) {
         tabs: played(rows) ? kit.tabs({ base: `/ai/${encodeURIComponent(kindId)}`, items: TABS, active: tab, label: 'Board view' }) : '' });
     const body = head + benchState(data.stale)
         + `<section aria-label="${esc(TABS.find((t) => t.key === tab)?.label || 'Board')}">${content}</section>`
+        + (suitesUnread ? kit.section({ title: 'Verified runs on this task kind', body: kit.notice({ kind: 'info', text: 'The verified runs come back as soon as Bench answers.' }) }) : '')
         + (registryRows.length ? kit.section({ title: 'Verified runs on this task kind', count: registryRows.length, body: (registryRows.length > 1 ? scoreCostChart(registryRows.map((r) => ({ model: r.model, score: r.score, cost_usd: r.cost, ms: r.speed, runs: r.runs, last_run: r.last_run }))) : '') + registryTable }) : '')
+        + ticketSuites(data.tickets)
         + kit.section({ title: 'Latest runs', count: latestRows.length, body: lastRunTable })
         + `<p class="ai-fine">Download the <a href="${BENCH_API}/api/v1/datasets/${encodeURIComponent(kindId)}.jsonl">dataset JSONL</a> from Bench.</p>`
         + mineNote('Ran this task kind yourself?');
@@ -866,7 +871,7 @@ const ranCell = (e) => {
     const part = of ? `<span class="ai-fine ai-ran">${esc(of)}</span>` : '';
     return `<span class="ai-cell">${names}${part}</span>`;
 };
-function ticketBoard(read) {
+function ticketBoard(read, { title = 'Whole tickets', lead = '' } = {}) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
@@ -884,7 +889,14 @@ function ticketBoard(read) {
                 ran: ranCell(e), k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
                 failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
-    return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
+    return kit.section({ title, count: entries ? entries.length : null, body: lead + body });
+}
+// The codes.ticket kind board: the same table once per ticket suite, each linked to its own page. A suite list that
+// could not be read says so; it is never shown as "no suites".
+function ticketSuites(suites) {
+    if (suites === undefined) return '';
+    if (suites === null) return kit.section({ title: 'Whole tickets', body: kit.notice({ kind: 'info', text: 'The ticket tables come back as soon as Bench answers.' }) });
+    return suites.map((s) => ticketBoard(s.read || null, { title: `Whole tickets: ${s.title || s.id}`, lead: `<p class="ai-fine ai-suite-link"><a href="/ai/${encodeURIComponent(s.id)}">Open this suite</a></p>` })).join('');
 }
 
 function benchmarkPage(data = {}) {
