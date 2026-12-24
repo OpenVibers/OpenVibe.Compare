@@ -370,7 +370,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             benchClient.kinds(),
             benchClient.board(kindId, tab),
             tab === 'pareto' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
-            benchClient.benchmarks({ kind: kindId, revalidate: kindId === 'codes.ticket' }),
+            benchClient.benchmarks({ kind: kindId, revalidate: true }),
             benchClient.runs({ kind: kindId, limit: 8 }),
             benchClient.overview(),
         ]);
@@ -378,16 +378,18 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         if (kinds && !kind) return null;
         const kindBenchmarks = benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks)
             ? benchmarks.data.benchmarks.filter((b) => b.kind === kindId) : [];
-        // Plan 71 CMP-02: the codes.ticket board also reads each suite's whole-ticket table. A suite list that failed is
-        // null (the page says so), never "no suites"; other kinds get undefined and read nothing. Only a list Bench
-        // answered this minute (revalidated above) names the public suites: a copy kept because its refresh failed is
-        // the suites as they were, and Bench's 404 for one made private since keeps that suite's last rows too (12-24).
+        // Only a list Bench answered this minute (revalidated above) names the public suites: a copy kept because its
+        // refresh failed is the suites as they were, and Bench's 404 for one made private since keeps that suite's last
+        // rows too (12-24). So both a suite's score rows (Verified runs on this task kind) and, on the codes.ticket board
+        // (plan 71 CMP-02), its whole-ticket table are read only on such a list; without one they are null, which the
+        // page says, never "no suites" and never the cached rows. Other kinds get tickets undefined and read none.
         const ticketKind = kindId === 'codes.ticket';
         const listed = !!(benchmarks && !benchmarks.stale && benchmarks.data && Array.isArray(benchmarks.data.benchmarks));
-        const [rankings, ticketReads] = await Promise.all([
-            Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score'))),
+        const [scoreReads, ticketReads] = await Promise.all([
+            listed ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score'))) : [],
             ticketKind && listed ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'tickets'))) : [],
         ]);
+        const rankings = listed ? scoreReads : null;
         const tickets = !ticketKind ? undefined : !listed ? null : kindBenchmarks.map((b, i) => ({ id: b.id, title: b.title, read: ticketReads[i] }));
         return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, tickets, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview, ...ticketReads].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }

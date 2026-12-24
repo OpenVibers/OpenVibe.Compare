@@ -734,6 +734,8 @@ function emptyFor(kind) {
 
 function boardPage(data = {}) {
     const { kindId, kind, tab, board: boardRead, cost, kinds, benchmarks, rankings = [], runs, overview } = data;
+    // rankings null: the suite list Bench answered this minute is missing, so no suite's score rows are shown (12-24).
+    const suitesUnread = rankings === null;
     const name = kind && kind.name || kindId;
     const rows = rowsOf(boardRead);
     const lastByKind = byKindFromOverview(readData(overview) || {});
@@ -741,7 +743,7 @@ function boardPage(data = {}) {
     const latest = readData(runs);
     const latestRows = latest && Array.isArray(latest.runs) ? latest.runs : [];
     const list = readData(benchmarks);
-    const kindBenchmarks = list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
+    const kindBenchmarks = !suitesUnread && list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
     const byModel = new Map();
     kindBenchmarks.forEach((b, i) => {
         const r = readData(rankings[i]);
@@ -765,6 +767,7 @@ function boardPage(data = {}) {
     ], rows: registryRows.map((r) => ({ model: modelLink(r.model), score: scoreText(r.score), runs: r.runs, cost: moneyCell(r.cost), speed: benchSpeedCell(r.speed), last: r.last_run ? esc(dayTime(r.last_run)) : '—' })) }) : '';
     let content;
     if (!boardRead) content = kit.empty({ icon: 'trophy', title: 'Bench is unavailable', text: 'This board comes back as soon as Bench answers.' });
+    else if (!played(rows) && suitesUnread) content = kit.notice({ kind: 'info', text: 'No blind vote on this task kind yet. Its verified runs come back as soon as Bench answers.' });
     else if (!played(rows) && registryRows.length) content = kit.notice({ kind: 'info', text: `No blind vote on this task kind yet. ${registryRows.length} ${registryRows.length === 1 ? 'model has' : 'models have'} verified runs below.` });
     else if (!played(rows)) content = emptyFor(kind);
     else if (tab === 'pareto') {
@@ -807,6 +810,7 @@ function boardPage(data = {}) {
         tabs: played(rows) ? kit.tabs({ base: `/ai/${encodeURIComponent(kindId)}`, items: TABS, active: tab, label: 'Board view' }) : '' });
     const body = head + benchState(data.stale)
         + `<section aria-label="${esc(TABS.find((t) => t.key === tab)?.label || 'Board')}">${content}</section>`
+        + (suitesUnread ? kit.section({ title: 'Verified runs on this task kind', body: kit.notice({ kind: 'info', text: 'The verified runs come back as soon as Bench answers.' }) }) : '')
         + (registryRows.length ? kit.section({ title: 'Verified runs on this task kind', count: registryRows.length, body: (registryRows.length > 1 ? scoreCostChart(registryRows.map((r) => ({ model: r.model, score: r.score, cost_usd: r.cost, ms: r.speed, runs: r.runs, last_run: r.last_run }))) : '') + registryTable }) : '')
         + ticketSuites(data.tickets)
         + kit.section({ title: 'Latest runs', count: latestRows.length, body: lastRunTable })

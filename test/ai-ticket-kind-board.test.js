@@ -121,7 +121,8 @@ function capped({ lookupDown = false, listDown = { on: false }, overviewDown = {
         if (p === '/api/v1/rankings') {
             const id = u.searchParams.get('benchmark');
             if (vis.get(id) === 'private') return { ...fail(), status: 404 };
-            if (u.searchParams.get('metric') !== 'tickets') return answer({ rankings: { entries: [] } });
+            // Each suite's score rows name a model of its own (scored/<suite id>), so a board shows whose they are.
+            if (u.searchParams.get('metric') !== 'tickets') return answer({ rankings: { metric: 'score', entries: [{ model: `scored/${id}`, score: 0.8, cost_usd: 0.12, ms: 3000, runs: 2, last_run: at }] } });
             return answer({ rankings: { metric: 'tickets', entries: [row(id === ONE ? 'maker/alpha' : 'maker/beta')] } });
         }
         if (p === '/api/v1/runs') return answer({ runs: [] });
@@ -342,5 +343,54 @@ test('a listed public suite whose lookup fails past its minute still shows, mark
         const { status, html } = await get(`/ai/${NEW}`);
         assert.equal(status, 200);
         assert.match(html, /No run has been published on this benchmark yet/, 'the overview Bench answered lists it: public');
+    });
+});
+
+// The review on 9e52849a: with the list's refresh failing, the board hid a private suite's ticket block but kept its
+// score row under "Verified runs on this task kind" (model, score, cost). A suite's score rows need the same fresh
+// public list behind them; without one the section says the runs come back and shows no suite's rows.
+const verified = (html) => (html.match(/<section class="ovk-section"><h2>Verified runs on this task kind[\s\S]*?<\/section>/) || [''])[0];
+test('a suite made private while the list refresh fails leaves the board\'s verified runs too, never its cached score row', async () => {
+    const listDown = { on: false };
+    const { vis, clock, ai } = capped({ listDown });
+    const start = clock.ms;
+    await serve(ai, async (get) => {
+        const before = verified((await get('/ai/codes.ticket')).html);
+        assert.ok(before.includes(`scored/${ONE}`) && before.includes(`scored/${TWO}`), 'both suites\' score rows, as a visitor saw them');
+        vis.set(ONE, 'private');
+        listDown.on = true;
+        for (const s of [120, 120, 181, 401]) {
+            clock.ms = start + s * 1000;
+            const { status, html } = await get('/ai/codes.ticket');
+            assert.equal(status, 200, `at ${s} s`);
+            assert.ok(!html.includes(`scored/${ONE}`), `no score row of the private suite at ${s} s`);
+            assert.match(verified(html), /verified runs come back as soon as Bench answers/, `at ${s} s`);
+        }
+        listDown.on = false;
+        clock.ms = start + 500_000;
+        const html = (await get('/ai/codes.ticket')).html;
+        assert.ok(!html.includes(`scored/${ONE}`));
+        assert.ok(verified(html).includes(`scored/${TWO}`), 'a fresh list brings the public suites\' rows back');
+    });
+});
+
+// The twin: every kind board now lists its own kind's suites (older ones too), so the same gate holds off codes.ticket.
+test('on another kind board a suite made private while the list refresh fails shows no cached score row', async () => {
+    const listDown = { on: false };
+    const { vis, clock, ai } = capped({ listDown });
+    const OLD = OTHER[199];
+    const start = clock.ms;
+    await serve(ai, async (get) => {
+        assert.ok(verified((await get('/ai/chat.arena')).html).includes(`scored/${OLD}`));
+        vis.set(OLD, 'private');
+        listDown.on = true;
+        const both = await Promise.all([120, 120].map(() => { clock.ms = start + 120_000; return get('/ai/chat.arena'); }));
+        for (const s of [181, 401]) { clock.ms = start + s * 1000; both.push(await get('/ai/chat.arena')); }
+        for (const { status, html } of both) {
+            assert.equal(status, 200);
+            assert.ok(!html.includes(`scored/${OLD}`), 'no score row of the private suite');
+            assert.match(verified(html), /verified runs come back as soon as Bench answers/);
+            assert.doesNotMatch(html, /No results yet/, 'an unread list is not "no results"');
+        }
     });
 });

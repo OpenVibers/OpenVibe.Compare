@@ -158,7 +158,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
 
     // Bench lists at most 200 benchmarks, newest first. A kind board names its kind, so Bench filters before that cap:
     // filtered here afterwards, 200 newer benchmarks of other kinds pushed an older suite off its board (12-24).
-    // `revalidate` (see read): the codes.ticket board shows a suite's rows only on a list Bench answered this minute.
+    // `revalidate` (see read): a kind board shows a suite's rows only on a list Bench answered this minute.
     async function benchmarks({ kind = null, revalidate = false } = {}) {
         if (kind != null && !isKindId(kind)) return null;
         const query = kind ? `kind=${encodeURIComponent(kind)}&limit=200` : 'limit=200';
