@@ -78,11 +78,19 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     // One refresh per key at a time (11-13): stale while revalidating.
     const refreshing = new Map();
 
-    async function read(store, key, path, label, cap, loader = null) {
+    // `revalidate`: a copy past its minute is not served as fresh; the caller waits for the refresh (shared with any
+    // already running), and a refresh that fails, or failed within the minute, answers stale. For a decision a cached
+    // copy must not make alone: a suite's visibility, which Bench's 404 for a private one would otherwise keep (12-24).
+    async function read(store, key, path, label, cap, loader = null, { revalidate = false } = {}) {
         const atMs = clock();
         const hit = store.get(key);
         if (hit && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
         if (hit && hit.retryAtMs > atMs) return { data: hit.data, at: hit.at, stale: true };
+        if (hit && revalidate) {
+            if (!refreshing.has(key)) refreshing.set(key, fetchInto(store, key, path, label, cap, loader, hit).catch(() => null).finally(() => refreshing.delete(key)));
+            const fresh = await refreshing.get(key);
+            return fresh && !fresh.stale ? fresh : { data: hit.data, at: hit.at, stale: true };
+        }
         if (hit) {
             // Past its minute, the last good answer serves at once and a fresh one is fetched behind it, so a visitor
             // never waits on Bench's timeout (a page took 11 s when a board read was aborted). A refresh that failed
@@ -156,9 +164,9 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(catalog, kind ? `benchmarks:${kind}` : 'benchmarks', `/api/v1/benchmarks?${query}`, kind ? `bench benchmarks (${kind})` : 'bench benchmarks', 100);
     }
 
-    async function benchmark(id) {
+    async function benchmark(id, { revalidate = false } = {}) {
         if (!isBenchmarkId(id)) return null;
-        return read(catalog, `benchmark:${id}`, `/api/v1/benchmarks/${encodeURIComponent(id)}`, `bench benchmark (${id})`, 500);
+        return read(catalog, `benchmark:${id}`, `/api/v1/benchmarks/${encodeURIComponent(id)}`, `bench benchmark (${id})`, 500, null, { revalidate });
     }
 
     function overview() {

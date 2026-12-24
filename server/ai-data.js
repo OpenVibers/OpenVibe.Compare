@@ -392,17 +392,22 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
 
     async function benchmarkPage(benchmarkId) {
         if (!benchClient.isBenchmarkId(benchmarkId)) return null;
-        const [benchmark, rankings, runs, overview] = await Promise.all([
+        const [first, rankings, runs, overview] = await Promise.all([
             benchClient.benchmark(benchmarkId), benchClient.rankings(benchmarkId, 'score'), benchClient.runs({ benchmark: benchmarkId, limit: 20 }), benchClient.overview(),
         ]);
         // Public only. Bench's overview lists at most its 200 newest public benchmarks, so an older public suite is
-        // absent from it: a fresh lookup that says public is enough (12-24). An unlisted or private one is a 404. A
-        // lookup that failed, served a stale copy or names no visibility falls back to the overview's list, as before.
-        const meta = benchmark && benchmark.data && benchmark.data.benchmark;
-        const said = meta && !benchmark.stale && typeof meta.visibility === 'string' ? meta.visibility : null;
-        if (said && said !== 'public') return null;
+        // absent from it: a lookup that says public is enough (12-24). An unlisted or private one is a 404. A lookup
+        // that failed, served a stale copy or names no visibility falls back to the overview's list, as before.
         const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
-        if (said !== 'public' && list && !list.some((b) => b.id === benchmarkId)) return null;
+        const listedHere = !list || list.some((b) => b.id === benchmarkId);
+        const visibility = (r) => { const m = r && !r.stale && r.data && r.data.benchmark; return m && typeof m.visibility === 'string' ? m.visibility : null; };
+        // Only a revalidated lookup may open a page the overview does not list: a copy past its minute is the suite as
+        // it was, and Bench's 404 for one made private since is a failed refresh, which kept the old "public" (12-24).
+        const benchmark = !listedHere && visibility(first) === 'public' ? await benchClient.benchmark(benchmarkId, { revalidate: true }) : first;
+        const meta = benchmark && benchmark.data && benchmark.data.benchmark;
+        const said = visibility(benchmark);
+        if (said && said !== 'public') return null;
+        if (said !== 'public' && !listedHere) return null;
         // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
         const tickets = meta && meta.kind === 'codes.ticket' ? await benchClient.rankings(benchmarkId, 'tickets') : undefined;
         return { benchmarkId, benchmark, rankings, tickets, runs, overview, stale: [benchmark, rankings, tickets, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
