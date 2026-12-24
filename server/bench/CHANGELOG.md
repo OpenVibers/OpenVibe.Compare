@@ -12,6 +12,19 @@
   (and its `/vote` took a signed-out vote that then named both pickers), so the showcase now answers `404` for a
   private kind's round. `GET /api/v1/models/:model` listed a clip's entries, with the recording, the picker and the
   signed playback, to anyone; a model's summary now leaves private kinds out.
+
+- **A local ticket trial can pass again.** Since the AL8 gate (#256) a trial passes only when the model that
+  answered is verified, and that check read only OpenVibe receipts, which the operator's own local server (llama.cpp,
+  vLLM, Ollama) never sends: every `local` trial scored 0 even when its check passed. On the local lane only, a reply
+  with no `x_openvibe` is now credited to the model its own `model` field names, so a match with
+  `OPENVIBE_CODES_MODEL` (or `local`) is verified and a different model is a fallback. Routed replies and the
+  deepseek-flash lane still need the full receipt.
+
+- **A run reads back its tasks in the order it sent them.** The tasks are read `ORDER BY created_at, id`, but all of a
+  run's tasks were written within one millisecond, and ULIDs made in one millisecond are random among themselves, so a
+  run could come back with its tasks (and their marks) shuffled. The task ids are now sorted before they are handed out
+  and the tasks share one time.
+
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
   `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of
