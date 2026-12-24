@@ -62,6 +62,7 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "ran_models": [{ "model": "deepseek-ai/deepseek-flash", "runs": 3 }], // what the runs say actually answered
       "ran_n": 3,                   // how many runs said; a run that did not is never counted as the requested model
       "failed_attempts": 1,         // attempts that crashed or gave no result; null when no task records the mark
+      "failed_n": 9,                // tries that carry the mark (true or false); below task_trials, the count is partial
       "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
         "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
         "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
@@ -85,6 +86,15 @@ runs only when a person passes `--run`; the default models are `deepseek-flash` 
 scheduled.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
+
+The gate (`--gate-min-pass1`, `--gate-min-passk`, `--gate-max-cost`) adds a minimum-sample warning to each verdict:
+`sample: { enough, warnings }`, and `enough_data` for the whole gate in the `--out` report. A row is not enough data
+when it has a failed attempt (its cost and time are unknown) or fewer than three measured cold or warm times (no
+median to compare); a row without the time split says its times were not recorded. An unknown failure count is not
+zero: a row whose `failed_attempts` is null says `failed attempts not recorded`, and one whose `failed_n` is below
+`task_trials` says on how many tries the mark was recorded. The CLI prints the warnings on the row's line and
+`gate sample: NOT ENOUGH DATA` before the overall line. The warning never turns a verdict into a pass or a fail.
+Compare's whole-ticket table runs the same check on these rows and marks such a row `not enough data`.
 
 Each task in `POST /api/v1/runs` may carry `failed`: `true` when the attempt crashed, timed out or gave no result,
 `false` when it finished. Bench stores the mark with the task and returns it on the task when the run is read back;

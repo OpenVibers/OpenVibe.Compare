@@ -103,9 +103,14 @@ function gateThresholds(args) {
     return out;
 }
 
-/** One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. */
+/**
+ * One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. A row with failed
+ * attempts or too few measured times says `not enough data (…)`, and `gate sample: NOT ENOUGH DATA` comes before the
+ * overall line; the warning does not change the exit code.
+ */
 function gateLines(verdict) {
-    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}`);
+    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}${v.sample && !v.sample.enough ? ` · not enough data (${v.sample.warnings.join('; ')})` : ''}`);
+    if (verdict.verdicts.length && verdict.enough_data === false) lines.push('gate sample: NOT ENOUGH DATA');
     lines.push(`gate: ${verdict.ok ? 'PASS' : 'FAIL'}`);
     return lines;
 }

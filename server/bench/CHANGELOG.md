@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The gate warns when a row is not enough data (CMP-02).** Each gate verdict now carries `sample`
+  (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three
+  measured cold or warm times, is marked as not enough data; the CLI adds `not enough data (…)` to the row's line
+  and prints `gate sample: NOT ENOUGH DATA` before `gate: PASS`/`gate: FAIL`. It is a warning: verdicts, `ok` and
+  the exit code are unchanged. A row whose failed count is unknown (no try marked) or partial (`failed_n`, new on
+  the tickets row, below `task_trials`) is not enough data either, and Compare's whole-ticket table marks the same rows.
+
 - **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
   runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
   a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
