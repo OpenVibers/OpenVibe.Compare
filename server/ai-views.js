@@ -483,6 +483,35 @@ function harnessStrip(h, scale) {
         + `<span class="ai-hstrip-dot" style="left:${at(effect).toFixed(2)}%"></span></div>`;
 }
 
+// ── What each harness says it can do (Codes' list beside Bench's measured effect) ──
+const ABILITY_WORD = { edit: 'edit files', review: 'review a change', tools: 'run tools', vision: 'read images', browser: 'use a browser', computer_use: 'use a desktop', mcp: 'use MCP tools', resume: 'resume a run', long_autonomy: 'work alone for long', host_access: 'reach the host machine' };
+const ADDRESS_WORD = { cli: 'Command line', api: 'Web API', mcp: 'MCP server' };
+const KEY_WORD = { true: 'Your own provider key', false: 'No key of yours' };
+const notStated = quiet('Not stated');
+const tokensText = (n) => (n >= 1000 ? `${Math.round(n / 1000).toLocaleString('en-US')}k tokens` : `${n} tokens`);
+const secondsText = (s) => (s >= 3600 ? `${Math.round((s / 3600) * 10) / 10} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+function harnessFit(catalog, fit) {
+    const head = '<p class="ai-fine">What each harness says it can do, from OpenVibe.Codes. These are its own claims, not tests; the effect beside each is Bench\'s measurement. This list does not pick for you: a harness you chose stays your choice.</p>';
+    if (!catalog || !Array.isArray(catalog.harnesses)) return kit.section({ title: 'What each harness can do', body: head + '<p class="ai-note" role="status">OpenVibe.Codes did not answer its harness list. Nothing is filled in; it comes back when Codes answers.</p>' });
+    const stale = catalog.stale ? `<p class="ai-fine" role="status">OpenVibe.Codes is unavailable. Showing the last good list, read ${esc(String(catalog.stale).slice(0, 16).replace('T', ' '))} UTC.</p>` : '';
+    const left = catalog.unreadable ? `<p class="ai-fine" role="status">${esc(String(catalog.unreadable))} ${catalog.unreadable === 1 ? 'row' : 'rows'} could not be read and ${catalog.unreadable === 1 ? 'is' : 'are'} left out.</p>` : '';
+    const effects = new Map((fit && fit.harnesses || []).map((h) => [h.harness, h]));
+    const fact = (label, html) => `<div><dt>${esc(label)}</dt><dd>${html}</dd></div>`;
+    const words = (row, want) => Object.keys(ABILITY_WORD).filter((k) => row.abilities[k] === want).map((k) => ABILITY_WORD[k]).join(', ');
+    const items = catalog.harnesses.map((row) => {
+        const e = effects.get(row.id);
+        const effect = e && value(e.effect) != null ? `${esc(pointsText(e.effect))} Elo${value(e.games) == null ? '' : ` · ${esc(Number(e.games).toLocaleString('en-US'))} games`}` : quiet('Not in this fit yet');
+        const runs = [row.address ? ADDRESS_WORD[row.address] : null, row.runtimes && row.runtimes.length ? row.runtimes.join(', ') : null].filter(Boolean).join(' · ');
+        return `<li class="ai-harness"><div class="ai-harness-head"><b>${esc(row.name)}</b><span class="ai-harness-meta">${esc(row.provider || 'maker not stated')} · <code>${esc(row.id)}</code></span></div><dl class="ai-fit">`
+            + fact('Can', esc(words(row, true)) || notStated) + fact('Cannot', esc(words(row, false)) || quiet('None stated')) + fact('Not stated', esc(words(row, null)) || quiet('Nothing'))
+            + fact('Runs as', runs ? esc(runs) : notStated) + fact('Key', row.byo_key == null ? notStated : esc(KEY_WORD[row.byo_key])) + fact('Context', row.context_tokens ? esc(tokensText(row.context_tokens)) : notStated)
+            + fact('Longest run', row.max_seconds ? esc(secondsText(row.max_seconds)) : notStated) + fact('Effect here', effect) + `</dl></li>`;
+    }).join('');
+    const list = catalog.harnesses.length ? `<ol class="ai-harness-board">${items}</ol>` : '<p class="ai-fine">OpenVibe.Codes lists no harness right now.</p>';
+    const read = catalog.read_at ? ` Read ${esc(String(catalog.read_at).slice(0, 10))}.` : '';
+    return kit.section({ title: 'What each harness can do', count: catalog.harnesses.length, body: head + stale + left + list + `<p class="ai-fine">From OpenVibe.Codes' harness list.${read}</p><p class="ai-fine">${act(catalog.source_url || 'https://openvibe.codes/api/v1/harnesses', 'The list as JSON')} ${act('https://openvibe.codes/harnesses', 'Each harness on Codes')}</p>` });
+}
+
 // ── /ai/harnesses ──
 function harnesses(data = {}) {
     const fit = data.fit || null;
@@ -516,6 +545,7 @@ function harnesses(data = {}) {
         + (!fit ? '' : kit.stats([[list.length, list.length === 1 ? 'harness' : 'harnesses'], [fit.games || 0, 'games'], [fit.matches || 0, 'matches'], [agents.length, agents.length === 1 ? 'agent' : 'agents'], [fit.models ? fit.models.length : 0, 'models']], { label: 'The harness board in numbers' }))
         + (empty ? kit.empty({ icon: 'trophy', title: 'No harness board yet', text: 'No harness has enough matches yet: a harness shows after it has run against others on the same tasks.' })
             : kit.section({ title: 'The harness board', count: list.length, body: `<ol class="ai-harness-board">${rows}</ol>${agents.length ? `<p class="ai-fine">An agent is named harness+model. <a href="/ai/matrix?task_kind=${encodeURIComponent(data.taskKind || 'code')}&days=${encodeURIComponent(String(data.days || 90))}">See every harness against every model</a>.</p>` : ''}` }))
+        + ('catalog' in data ? harnessFit(data.catalog, fit) : '')
         + (fit ? factorMethod(fit, data.taskKind || 'code', data.days || 90) : '');
     return page('Harness effects — AI', 'Each harness\'s effect apart from its model, with its 95% interval and games, from OpenVibe.Bench.', body, '/ai/harnesses', [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe harness effects', url: 'https://openvibe.compare/ai/harnesses' }]);
 }
