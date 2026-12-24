@@ -223,9 +223,27 @@ function normaliseDay(value) {
 const DAILY_STATUS = new Set(['created', 'skipped', 'failed', 'pending', 'not_run']);
 const finiteOrNull = (v) => (v == null || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Number(v));
 const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v : null);
+const countOrNull = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+/**
+ * A round's model proof as Bench reports it (plan 275, Bench's `panelOf`): over how many answers, how many different
+ * models OpenVibe.AI confirmed among them, how many answers it did not confirm, and how many came from another model
+ * than the one asked for. Null, so no model counts as confirmed, when Bench sent none, a count is not a whole number,
+ * the panel covers other answers than the ones shown, or its counts cannot all be true together (more models or
+ * swaps than confirmed answers): a panel that does not add up proves nothing. The plural claim is made here, never
+ * taken from a flag.
+ */
+function dailyPanel(p, answers) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    const [said, models, unverified, substituted] = [p.answers, p.models_verified, p.unverified, p.substituted].map(countOrNull);
+    if (said == null || models == null || unverified == null || substituted == null || said !== answers || unverified > answers) return null;
+    const confirmedAnswers = answers - unverified;
+    if (models > confirmedAnswers || substituted > confirmedAnswers || (models === 0) !== (confirmedAnswers === 0)) return null;
+    return { models_verified: models, unverified, substituted, verified_plural: models >= 2 };
+}
 function dailyKind(k) {
     if (!k || typeof k !== 'object' || Array.isArray(k) || !textOrNull(k.kind_id)) return null;
     const errored = finiteOrNull(k.errored);
+    const entries = (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e));
     return {
         kind_id: k.kind_id,
         prompt: textOrNull(k.prompt),
@@ -233,7 +251,8 @@ function dailyKind(k) {
         reason: k.reason === 'no_models' || k.reason === 'budget' ? k.reason : null,
         round_id: textOrNull(k.round_id),
         errored: errored != null && errored > 0 ? Math.floor(errored) : 0,
-        entries: (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e)).map((e) => ({
+        panel: dailyPanel(k.panel, entries.length),
+        entries: entries.map((e) => ({
             id: textOrNull(e.id), provider: textOrNull(e.provider), model: textOrNull(e.model),
             ms: finiteOrNull(e.ms), cost_usd: finiteOrNull(e.cost_usd), tokens: finiteOrNull(e.tokens),
             render_url: typeof e.render_url === 'string' && /^https:\/\//.test(e.render_url) ? e.render_url : null,

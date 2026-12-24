@@ -65,12 +65,55 @@ const run = (model, benchmark_id, created_at) => ({ id: `run_${++runSeq}`, model
     assert.match(html, /A landing page for a fictional seed library\./);
     assert.match(html, /sandbox="allow-scripts allow-same-origin"/, 'answers render sandboxed');
     assert.match(html, /acme\/seed-1/);
-    assert.match(html, /Answered by 2 models today; 1 answer could not be made/);
+    assert.match(html, /2 answers today; 1 answer could not be made\./);
+    assert.ok(!/Answered by 2 models/.test(html), 'two names are not claimed as two models');
+    // Bench sent no model proof (rounds before receipts): nothing is confirmed, and the page says so.
+    assert.strictEqual(d.day.kinds[0].panel, null);
+    assert.match(html, /Confirmed models: <b>0<\/b>\. <b>Not proven to be different models<\/b>: OpenVibe\.AI did not confirm which model wrote them\./);
+    assert.match(html, /a model counts as confirmed only when OpenVibe\.AI reports which model answered/);
     assert.match(html, /No answers today: the day&#39;s budget was spent/);
     assert.match(html, /No round ran for this prompt today/);
     assert.match(html, /href="\/ai\/daily\?date=2026-10-31"/);
     assert.match(html, /href="\/ai\/daily\?date=2026-11-02"/);
     assert.ok(!html.includes('SECRET-PAYLOAD'), 'entry payloads never reach the page');
+
+    // ── the round's model proof (plan 275): the confirmed count, and "not proven" under two ──
+    const withPanel = async (panel) => {
+        const one = { ...day, kinds: [{ ...day.kinds[0], panel }] };
+        const r = await createAi({ bench: fakeBench({ dailyRead: { data: one, at: '2026-11-15T11:00:00.000Z', stale: false } }), now: NOW, log: { warn() {} } }).daily({ date: '2026-11-01' });
+        return { kind: r.day.kinds[0], html: views.dailyPage(r) };
+    };
+    let p = await withPanel({ answers: 2, models_verified: 2, unverified: 0, substituted: 0, verified_plural: true });
+    assert.deepStrictEqual(p.kind.panel, { models_verified: 2, unverified: 0, substituted: 0, verified_plural: true });
+    assert.match(p.html, /Confirmed models: <b>2<\/b>\.<\/p>/);
+    assert.ok(!p.html.includes('Not proven'), 'two confirmed models need no warning');
+    p = await withPanel({ answers: 2, models_verified: 1, unverified: 0, substituted: 1, verified_plural: true });
+    assert.strictEqual(p.kind.panel.verified_plural, false, "Bench's flag is not taken on trust: one model is one model");
+    assert.match(p.html, /Confirmed models: <b>1<\/b>\. <b>Not proven to be different models<\/b>: OpenVibe\.AI says one model wrote every answer\. 1 answer came from another model than the one asked for\./);
+    p = await withPanel({ answers: 2, models_verified: 1, unverified: 1, substituted: 0 });
+    assert.match(p.html, /Confirmed models: <b>1<\/b>\. <b>Not proven to be different models<\/b>: OpenVibe\.AI did not confirm which model wrote one of them\./);
+    // A panel that does not add up proves nothing: it is about other answers than the two shown (Bench counted one
+    // Compare left out), counts more models or swaps than confirmed answers, or leaves a count out or not a number.
+    const full = { answers: 2, models_verified: 2, unverified: 0, substituted: 0 };
+    for (const junk of [
+        { models_verified: '2' }, { models_verified: 1.5 }, { models_verified: -1 }, [2], 'two', 7,
+        { models_verified: 9, unverified: 0 }, { ...full, models_verified: 9 }, { ...full, answers: 3 }, { ...full, answers: undefined },
+        { ...full, unverified: 2 }, { ...full, unverified: 3, models_verified: 0 }, { ...full, models_verified: 0, unverified: 0 },
+        { ...full, models_verified: 0, unverified: 2, substituted: 2 },
+        { answers: 2, models_verified: 1 }, { answers: 2, models_verified: 1, unverified: '1', substituted: 0 }, { answers: 2, models_verified: 1, unverified: 0 },
+    ]) {
+        p = await withPanel(junk);
+        assert.strictEqual(p.kind.panel, null, `a malformed panel proves nothing: ${JSON.stringify(junk)}`);
+        assert.match(p.html, /Confirmed models: <b>0<\/b>\. <b>Not proven to be different models<\/b>: OpenVibe\.AI did not confirm which model wrote them\.<\/p>/);
+    }
+    // Three answers, two confirmed by one model and one unconfirmed: a whole panel that adds up.
+    const three = { ...day, kinds: [{ ...day.kinds[0], errored: 0, entries: [...day.kinds[0].entries, { ...day.kinds[0].entries[0], id: 'ent_3' }], panel: { answers: 3, models_verified: 1, unverified: 1, substituted: 0 } }] };
+    const r3 = await createAi({ bench: fakeBench({ dailyRead: { data: three, at: '2026-11-15T11:00:00.000Z', stale: false } }), now: NOW, log: { warn() {} } }).daily({ date: '2026-11-01' });
+    assert.deepStrictEqual(r3.day.kinds[0].panel, { models_verified: 1, unverified: 1, substituted: 0, verified_plural: false });
+    assert.match(views.dailyPage(r3), /3 answers today\. Confirmed models: <b>1<\/b>\. <b>Not proven to be different models<\/b>: OpenVibe\.AI did not confirm which model wrote one of them\./);
+    const solo = await createAi({ bench: fakeBench({ dailyRead: { data: { ...day, kinds: [{ ...day.kinds[0], errored: 0, entries: [day.kinds[0].entries[0]], panel: { answers: 1, models_verified: 1, unverified: 0, substituted: 0 } }] }, at: '2026-11-15T11:00:00.000Z', stale: false } }), now: NOW, log: { warn() {} } }).daily({ date: '2026-11-01' });
+    html = views.dailyPage(solo);
+    assert.match(html, /1 answer today\. Confirmed models: <b>1<\/b>\.<\/p>/, 'one answer makes no claim about different models');
 
     const bad = await ai.daily({ date: '2026-99-99' });
     assert.strictEqual(bad.fellBack, true);
