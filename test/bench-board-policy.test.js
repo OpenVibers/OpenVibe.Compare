@@ -157,3 +157,19 @@ test('Cost/Pick/Showcase::known-unknown-zero: a partly priced Total cost is draw
     const whole = page({ total_cost_usd: 0.04, total_cost_partial: false, cost_known_entries: 2 });
     assert.ok(whole.includes('$0.04') && !whole.includes('partial:'), 'a fully priced total carries no mark');
 });
+
+test('the Latest runs tables keep main\'s Model that ran column and leave out a wholly empty Cost or Time (merge of main #327)', () => {
+    const run = (id, cost, ms) => ({ id, benchmark_id: 'bmk_1', benchmark_version: 1, model: 'maker/alpha', route: { ran: 'maker/alpha' }, provenance: 'verified', score: 50, cost_usd: cost, ms, created_at: '2026-12-24T10:00:00.000Z' });
+    const latest = (html) => { const m = html.match(/<section class="ovk-section"><h2>Latest runs[\s\S]*?<\/section>/); return m ? m[0] : ''; };
+    const heads = (html) => [...latest(html).matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1]);
+    const kind = (runs) => heads(String(views.boardPage({ kindId: 'chat.arena', kind: { id: 'chat.arena', name: 'Arena', judge: 'human_pairwise', room: 'exchange' }, tab: 'elo', board: { data: { board: { rows: [] } } }, runs: { data: { runs } } })));
+    const bench = (runs) => heads(String(views.benchmarkPage({ benchmark: { data: { benchmark: { id: 'bmk_1', title: 'Set', kind: 'chat.arena' }, version: { version: 1 }, definition: { tasks: [{ id: 't1' }] } } }, rankings: { data: { rankings: { entries: [] } } }, runs: { data: { runs } } })));
+    for (const page of [kind, bench]) {
+        const empty = page([run('r1', null, null), run('r2', null, null)]);
+        assert.ok(empty.includes('Model that ran'), 'main\'s Model that ran column stays');
+        assert.ok(!empty.includes('Cost') && !empty.includes('Time'), 'no run measured a cost or a time: neither column is drawn');
+        const one = page([run('r1', 0, null), run('r2', null, 1200)]);
+        assert.ok(one.includes('Cost') && one.includes('Time'), 'one measured value (a $0 too) earns its column back');
+        assert.deepEqual(one, ['Model', 'Model that ran', 'Score', 'Cost', 'Time', 'Published', 'How']);
+    }
+});

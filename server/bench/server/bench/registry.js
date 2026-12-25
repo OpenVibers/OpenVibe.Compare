@@ -486,9 +486,13 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                 version,
                 ...(mergedTasks ? { tasks: mergedTasks.map(contractTask) } : {}),
             };
-            await db.exec(
-                'UPDATE bench_benchmark_versions SET definition = $1::jsonb, hash = $2 WHERE benchmark_id = $3 AND version = $4',
+            // Not once a run of it went to openvibe.codes: Codes reads this version after Bench checked its cost.
+            const edited = await db.maybe(
+                'UPDATE bench_benchmark_versions SET definition = $1::jsonb, hash = $2 WHERE benchmark_id = $3 AND version = $4 AND launched_at IS NULL RETURNING version',
                 [JSON.stringify(next), hashDefinition(next), benchmark.id, version]);
+            if (!edited) {
+                return refusal(409, 'bench.version_frozen', 'A version started on openvibe.codes never changes again. Freeze a new version instead.');
+            }
             if (mergedTasks) await replaceTaskMeta(benchmark.id, version, mergedTasks);
             await db.exec('UPDATE bench_benchmarks SET updated_at = $1::timestamptz WHERE id = $2', [s.iso(), benchmark.id]);
             return { ok: true, version: await getVersion(benchmark.id, version) };
@@ -497,6 +501,17 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         await db.exec('UPDATE bench_benchmarks SET draft = $1::jsonb, updated_at = $2::timestamptz WHERE id = $3',
             [JSON.stringify(draft), s.iso(), benchmark.id]);
         return { ok: true, draft };
+    }
+
+    /**
+     * Mark a version as handed to openvibe.codes, only while it is still the one that was checked (its hash). After
+     * this it is never edited in place. False when the version changed (or went) since the check.
+     */
+    async function markLaunched(benchmarkId, version, hash) {
+        const row = await db.maybe(
+            'UPDATE bench_benchmark_versions SET launched_at = COALESCE(launched_at, $4::timestamptz) WHERE benchmark_id = $1 AND version = $2 AND hash = $3 RETURNING version',
+            [String(benchmarkId || ''), num(version), String(hash || ''), s.iso()]);
+        return Boolean(row);
     }
 
     /** Freeze the working copy (or a body definition) into the next immutable version. */
@@ -805,6 +820,43 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (!row) return null;
         const tasks = (await db.many('SELECT * FROM bench_run_tasks WHERE run_id = $1 ORDER BY created_at, id', [row.id])).map(wireTask);
         return wireRun(row, tasks);
+    }
+
+    /**
+     * Keep the spending cap of a start handed to openvibe.codes with the session Codes answered with (cut to 120
+     * characters, as publishRun stores a run's session). The same start recorded twice keeps its first row.
+     * Codes may take seconds to answer, and the person's account can be erased meanwhile: a person whose deletion
+     * Bench has already applied (account_data_events) gets no row, or it would outlive their erasure.
+     */
+    async function recordRunCap({ session, subject, benchmarkId, version, maxUsd, runs }) {
+        await db.exec(
+            `INSERT INTO bench_run_caps (session, subject, benchmark_id, benchmark_version, max_usd, runs, created_at)
+             SELECT $1::text, $2::text, $3::text, $4::integer, $5::numeric, $6::integer, $7::timestamptz
+             WHERE NOT EXISTS (SELECT 1 FROM account_data_events WHERE kind = 'deletion' AND subject = $2)
+             ON CONFLICT (session) DO NOTHING`,
+            [String(session).slice(0, 120), String(subject), String(benchmarkId), num(version), Number(maxUsd), num(runs), s.iso()]);
+    }
+
+    /**
+     * What a run's start has spent against the cap its person set, for that person only; null for anyone else, a
+     * submitted run, or a start without a cap (every start before caps were kept). Only verified runs of the same
+     * benchmark version and session count, so a submitted run cannot borrow a session to show or move someone's cap.
+     * A run whose cost was not reported is counted apart: the spend is then a floor, never a guess.
+     */
+    async function runSpending(run, viewer) {
+        if (!run || !viewer || run.provenance !== 'verified' || !run.session) return null;
+        const cap = await db.maybe(
+            'SELECT max_usd, runs FROM bench_run_caps WHERE session = $1 AND subject = $2 AND benchmark_id = $3 AND benchmark_version = $4',
+            [run.session, String(viewer), run.benchmark_id, num(run.benchmark_version)]);
+        if (!cap) return null;
+        const sum = await db.maybe(
+            `SELECT COUNT(*)::int AS runs, COUNT(cost_usd)::int AS costed, SUM(cost_usd) AS spent FROM bench_runs
+             WHERE session = $1 AND provenance = 'verified' AND benchmark_id = $2 AND benchmark_version = $3`,
+            [run.session, run.benchmark_id, num(run.benchmark_version)]);
+        return {
+            max_usd: numOrNull(cap.max_usd), run_cost_usd: run.cost_usd, spent_usd: numOrNull(sum.spent) ?? 0,
+            runs_reported: num(sum.runs), runs_expected: num(cap.runs), runs_cost_unknown: num(sum.runs) - num(sum.costed),
+        };
     }
 
     /** Side by side: the same tasks, the same columns, so two runs can be read against each other. */
@@ -1468,7 +1520,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     }
 
     return {
-        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion,
+        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched, recordRunCap, runSpending,
         forkBenchmark, setVisibility, findShared, publicDatasetLines,
         listBenchmarks, publishRun, getRun, compareRuns, rankings, percentile, listRuns, modelSummary, runCounts,
         runActivity, overview, modelDetail,
