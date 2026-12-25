@@ -117,6 +117,8 @@ check('the executor refuses DEEPSEEK_API_KEY alone before it clones or starts an
     const out = JSON.parse(proc.stdout.trim().split('\n').pop());
     assert.strictEqual(out.passed, false);
     assert.strictEqual(out.cost_usd, null);
+    assert.strictEqual(out.failed, true, 'a refused trial is a failed attempt');
+    for (const key of ['ms', 'tokens', 'resolved_model']) assert.strictEqual(out[key], null, `${key} is unknown, never 0`);
     assert.match(out.check_output, /no OpenVibe receipt/);
     assert.match(proc.stderr, /no OpenVibe receipt/, 'the reason reaches the trial log');
     assert.strictEqual(fs.existsSync(workspace), false, 'nothing was cloned');

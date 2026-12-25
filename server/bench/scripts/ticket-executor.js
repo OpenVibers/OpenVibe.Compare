@@ -10,7 +10,16 @@
  * everything under test/ (so the agent cannot grade itself), applies the pull request's test patch and runs the
  * check. It prints one JSON line on stdout:
  *
- *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
+ *   { passed, failed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model,
+ *     resolved_model, effort, workspace }
+ *
+ * `resolved_model` is the exact model OpenVibe says answered: the `x_openvibe.resolved_model` of the agent's model
+ * replies, read here as they pass (the Codes harness's own events carry only the requested name). It is printed only
+ * when every answered call carried a verified receipt and the same valid disclosure; a call without one, two calls that
+ * disagree, or no call at all leave it null (unknown): a requested alias is never reported as what ran. When the
+ * agent timed out, could not start, ended without a result or ended in an error, `failed` is true and time, tokens
+ * and turns are null (unknown), never 0, so a failed attempt cannot read as a free, instant one; its cost is null
+ * too unless every model call's cost was measured.
  *
  * Environment: `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key) for deepseek-flash and every other model but
  * `local`. `DEEPSEEK_API_KEY` alone is not enough: the harness then goes straight to api.deepseek.com, which sends no
@@ -185,7 +194,7 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                 const method = options?.method || request?.method;
                 const pathname = new URL(request?.url || request).pathname;
                 if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
-                    slot = { cost: null, usable: false, models: null, run: null };
+                    slot = { cost: null, usable: false, models: null, run: null, resolved: null };
                     calls.push(slot);
                 }
             } catch { /* not a completion request of the supported transport */ }
@@ -198,6 +207,9 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                     slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
                     slot.usable = !!body?.choices?.[0];
                     if (slot.usable) slot.models = modelLabels(body, receipt) ?? (ownServer ? ownServerModels(body) : null);
+                    // What answered, as OpenVibe disclosed it: only a receipted reply whose disclosure agrees with its
+                    // offer (modelLabels checked that), and never an alias.
+                    if (slot.usable && receipt && slot.models) slot.resolved = modelId(body.x_openvibe.resolved_model);
                 } catch { /* the caller still receives the original reply */ }
             }
             return response;
@@ -208,6 +220,12 @@ function completionCosts(fetch, { ownServer = false } = {}) {
             return new Set(ids).size === ids.length ? sumUsdAtoms(calls.map((call) => call.cost)) : null;
         },
         total(turns) { return usdOf(this.atoms(turns)); },
+        /** The one model every answered call disclosed, or null when any call did not say or two calls differ. */
+        resolved() {
+            const usable = calls.filter((call) => call.usable);
+            const labels = new Set(usable.map((call) => call.resolved));
+            return usable.length && labels.size === 1 && !labels.has(null) ? [...labels][0] : null;
+        },
         attribution(turns, expected, answered) {
             const usable = calls.filter((call) => call.usable);
             const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
@@ -262,8 +280,30 @@ function routeProblem(model, { env = process.env } = {}) {
     return `${model} cannot run here: set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key); DEEPSEEK_API_KEY alone goes straight to DeepSeek, which sends no OpenVibe receipt`;
 }
 
-/** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */
-async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
+/** A model label, or null (unknown): only a non-blank string without control characters names a model. */
+function modelLabel(value) {
+    if (typeof value !== 'string') return null;
+    const label = value.trim();
+    return label && !/[\u0000-\u001f\u007f]/.test(label) ? label.slice(0, 300) : null;
+}
+
+/**
+ * An agent that timed out, could not start, left no result or ended in an error: how long it took, its tokens and
+ * its turns are unknown, and so is its spend unless every call's cost was measured (`atoms`, kept, never hidden).
+ */
+function failedAgent(text, { atoms = null, resolved_model = null, model_evidence = undefined } = {}) {
+    const cost = atoms == null ? null : usdOf(atoms);
+    return {
+        failed: true, cost_usd: cost, cost_usd_atoms: cost == null ? null : String(atoms), tokens: null, turns: null, ok: false,
+        text: String(text || ''), resolved_model: modelLabel(resolved_model), ...(model_evidence ? { model_evidence } : {}),
+    };
+}
+
+/**
+ * Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns, the final text and the model OpenVibe
+ * disclosed on its replies. `deadlineMs` replaces the wall clock (tests only).
+ */
+async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs: deadlineOverride = null } = {}) {
     const { createHarness } = codesHarness();
     const model = String(input.model);
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
@@ -284,26 +324,42 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
         stallMs: 4 * 60 * 1000,
     });
     // A hard wall clock: the harness's quiet timer cancels a model call but a command's grandchild can hold its
-    // pipe open forever, so one trial is never allowed to outlive its budget. The agent's own spend still counts.
-    const deadlineMs = Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
+    // pipe open forever, so one trial is never allowed to outlive its budget. Its spend by then is not known here,
+    // so the trial reports failed with null cost and time.
+    const deadlineMs = deadlineOverride || Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
+    // costs.resolved() reads the replies so far, so what ran is reported however the attempt ends: a result, no
+    // result, an error or the deadline.
     const consumer = (async () => {
         let result = null;
-        for await (const event of run) {
-            if (event.type === 'result') result = event;
-            if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
+        try {
+            for await (const event of run) {
+                if (event.type === 'result') result = event;
+                if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
+            }
+        } catch (err) { return failedAgent(`the agent stopped: ${err.message}`, { resolved_model: costs.resolved() }); }
+        if (!result) return failedAgent('the agent ended without a result', { resolved_model: costs.resolved() });
+        const resolved = costs.resolved();
+        // A terminal error (the harness's `is_error`, or any subtype but success) is a failed attempt, not a
+        // comparable one: its time, tokens and turns are unknown; a fully measured spend stays.
+        if (result.is_error || (result.subtype != null && result.subtype !== 'success')) {
+            return failedAgent(String(result.result || 'the agent ended in an error'), {
+                atoms: costs.atoms(result.num_turns), resolved_model: resolved, model_evidence: costs.attribution(result.num_turns, modelName, false),
+            });
         }
-        const usage = (result && result.usage) || {};
+        const usage = result.usage || {};
         const tokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0) + (Number(usage.cache_read_input_tokens) || 0);
         const amount = costs.atoms(result?.num_turns);
         const cost = usdOf(amount);
         return {
-            model_evidence: costs.attribution(result?.num_turns, modelName, !!result && !result.is_error),
+            failed: false,
+            resolved_model: resolved,
+            model_evidence: costs.attribution(result.num_turns, modelName, true),
             cost_usd: cost,
             cost_usd_atoms: cost == null ? null : String(amount),
             tokens,
-            turns: result ? Number(result.num_turns) || 0 : 0,
-            ok: Boolean(result && !result.is_error),
-            text: result ? String(result.result || '') : '',
+            turns: Number(result.num_turns) || 0,
+            ok: true,
+            text: String(result.result || ''),
         };
     })();
     let timer;
@@ -312,7 +368,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return { cost_usd: null, tokens: 0, turns: 0, ok: false, text: `the agent did not finish within ${Math.round(deadlineMs / 60000)} minutes` };
+        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`, { resolved_model: costs.resolved() });
     }
     return agentResult;
 }
@@ -339,24 +395,40 @@ async function main(raw) {
     const { workspace } = await prepare(input);
     let agent;
     try { agent = await runAgent(input, workspace); }
-    catch (err) { agent = { cost_usd: null, tokens: 0, turns: 0, ok: false, text: err.message }; }
+    catch (err) { agent = failedAgent(err.message); }
     // A test command (a URL check and a rubric are graded by a person, not this executor) still needs a workspace.
     const graded = input.ticket.check.kind === 'command' ? await grade(input, workspace) : { passed: false, check_output: `a ${input.ticket.check.kind} check is not graded by the local executor` };
+    return report(input, agent, graded, { ms: Date.now() - started, workspace });
+}
+
+/**
+ * The one line a trial prints. Only an agent that says it finished cleanly (`failed: false` and `ok: true`) is
+ * comparable; any other is failed, with null time, tokens and turns: the check still ran.
+ */
+function report(input, agent, graded, { ms, workspace }) {
+    const failed = !(agent.failed === false && agent.ok === true);
     return {
         passed: graded.passed,
+        failed,
         cost_usd: agent.cost_usd,
         cost_usd_atoms: agent.cost_usd_atoms ?? null,
         model_evidence: agent.model_evidence || { status: 'unknown', actual_models: [] },
-        ms: Date.now() - started,
-        tokens: agent.tokens,
-        turns: agent.turns,
+        ms: failed ? null : ms,
+        tokens: failed ? null : agent.tokens,
+        turns: failed ? null : agent.turns,
         agent_ok: agent.ok,
-        agent_text: agent.text.slice(0, 2000),
+        agent_text: String(agent.text || '').slice(0, 2000),
         check_output: String(graded.check_output || '').slice(-MAX_OUTPUT),
         model: input.model,
+        resolved_model: modelLabel(agent.resolved_model),
         effort: input.effort,
         workspace,
     };
+}
+
+/** The line printed when the trial could not run at all (bad input, no checkout): unknown, not free. */
+function failure(err) {
+    return { passed: false, failed: true, cost_usd: null, ms: null, tokens: null, resolved_model: null, check_output: String(err && err.message || err).slice(0, 2000) };
 }
 
 if (require.main === module) {
@@ -370,7 +442,7 @@ if (require.main === module) {
             setTimeout(() => process.exit(0), 250).unref();
         }, (err) => {
             const message = String(err && err.message || err).slice(0, 2000);
-            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: message }) + '\n');
+            process.stdout.write(JSON.stringify(failure(err)) + '\n');
             // The suite keeps stderr as the trial's log, and the exit code is what marks a failed attempt: the timer
             // below is unref'd, so a process that ends on its own must still end non-zero.
             process.stderr.write(`[ticket-executor] ${message}\n`);
@@ -380,4 +452,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, routeProblem };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, routeProblem, failedAgent, report, failure, modelLabel };

@@ -658,6 +658,25 @@ function kitchen(over = {}) {
         assert.strictEqual(zero.table[0].cost_per_solved, 0);
     });
 
+    await check('an unmeasured trial keeps its time and tokens unknown, never an instant 0; a measured failure keeps its measure', async () => {
+        const base = { suite: kitchen(), models: ['local'], trials: 3, effort: 'high', run: true };
+        const verified = (model) => ({ status: 'verified', actual_models: [model] });
+        const out = await runner.runSuite({ ...base, execute: async ({ model, ticket, trial }) => (
+            trial === 1 ? { model_evidence: verified(model), passed: false, failed: true, cost_usd: null, ms: null, tokens: null }
+                : trial === 2 && ticket.id === base.suite.tickets[0].id ? { model_evidence: verified(model), passed: false, failed: true, ms: 4000, tokens: 9 }
+                    : { model_evidence: verified(model), passed: true, cost_usd: 0.001, ms: 5, tokens: 7 }) });
+        assert.deepStrictEqual([out.runs[0].tasks[0].ms, out.runs[0].tasks[0].tokens], [null, null], 'a trial the executor did not time is not timed');
+        assert.deepStrictEqual([out.runs[0].ms, out.runs[0].tokens], [null, null], 'a run with an unknown part has an unknown total');
+        const n = out.runs[2].tasks.length;
+        assert.deepStrictEqual([out.runs[1].tasks[0].ms, out.runs[1].tasks[0].tokens, out.runs[1].tasks[0].score], [4000, 9, 0], 'a measured failure keeps its measure and is not solved');
+        assert.deepStrictEqual([out.runs[1].ms, out.runs[1].tokens], [4000 + 5 * (n - 1), 9 + 7 * (n - 1)]);
+        assert.deepStrictEqual([out.runs[2].ms, out.runs[2].tokens], [5 * n, 7 * n]);
+        assert.strictEqual(out.table[0].ms, null, 'the gate does not read an untimed attempt as an instant one');
+        assert.strictEqual(out.table[0].ms_n, 2);
+        const thrown = await runner.runSuite({ ...base, execute: async () => { throw new Error('executor gone'); } });
+        assert.deepStrictEqual([thrown.runs[0].tasks[0].ms, thrown.runs[0].tasks[0].tokens, thrown.runs[0].ms], [null, null, null]);
+    });
+
     await check('a published gate judges this session only, not historical runs on the benchmark', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-gate-publish-'));
         try {
