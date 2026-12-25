@@ -519,9 +519,10 @@ ${signedIn
 
 /**
  * The run form: pick the models, the harnesses and how many times, see what it may cost, start it on openvibe.codes
- * with your own keys. A plain form (it works without JavaScript); the estimate above $1 asks once more.
+ * with your own keys. A plain form (it works without JavaScript); the estimate above $1 asks once more. An optional
+ * spending cap refuses a run that may cost more than it; `cap` is the cap the launcher read, shown with the estimate.
  */
-function runForm({ benchmark, definition, version, signedIn, harnesses = [], suggested = [], picked = null, confirm = null, error = null, loginUrl }) {
+function runForm({ benchmark, definition, version, signedIn, harnesses = [], suggested = [], picked = null, confirm = null, cap = null, error = null, loginUrl }) {
     const d = definition || {};
     const tasks = Array.isArray(d.tasks) ? d.tasks.length : 0;
     const usd = Number(d.limits && d.limits.usd) || 0;
@@ -541,12 +542,14 @@ function runForm({ benchmark, definition, version, signedIn, harnesses = [], sug
     const check = (name, value, label, on) => html`<label class="br-check"><input type="checkbox" name="${name}" value="${value}"${on ? raw(' checked') : ''}><span>${label}</span></label>`;
     return html`<div class="bm-wrap br bm-narrow" id="br-run-form">${head}
 ${error ? html`<div class="bm-note is-bad" role="alert">${error}</div>` : ''}
-${confirm === 'unknown' ? html`<div class="bm-note" role="status">This benchmark sets no dollar limit per task, so what it costs depends on the models you pick. It runs on your own keys or the free pool, through OpenVibe.AI. Check the choices below, then confirm.</div>` : confirm != null ? html`<div class="bm-note" role="status">This run may cost up to <b>${fmtUsd(confirm)}</b> on your own keys. Check the choices below, then confirm.</div>` : ''}
+${confirm === 'unknown' ? html`<div class="bm-note" role="status">This benchmark sets no dollar limit per task, so what it costs depends on the models you pick. It runs on your own keys or the free pool, through OpenVibe.AI. Check the choices below, then confirm.</div>` : confirm != null ? html`<div class="bm-note" role="status">This run may cost up to <b>${fmtUsd(confirm)}</b> on your own keys${cap != null ? html`, within your <b>${fmtUsd(cap)}</b> cap` : ''}. Check the choices below, then confirm.</div>` : ''}
 <form class="br-form" method="post" action="${base}/run" data-tasks="${tasks}" data-usd="${usd}">
 <fieldset><legend>Models</legend>${modelList.length ? html`<div class="br-checks">${modelList.map((m) => check('models', m, m, p.models.includes(m)))}</div>` : ''}
 <label class="br-field"><span>${modelList.length ? 'More models, separated by commas' : 'Models, separated by commas (3 to 6)'}</span><input name="more_models" type="text" autocomplete="off" placeholder="deepseek-v4.1-flash, kimi-k3"></label></fieldset>
 <fieldset><legend>Harnesses</legend><div class="br-checks">${harnessList.map((h) => check('harnesses', h.id, h.label, p.harnesses.includes(h.id)))}</div></fieldset>
 <label class="br-field"><span>Runs of each</span><select name="repeat">${[1, 2, 3, 5].map((n) => html`<option value="${n}"${n === Number(p.repeat) ? raw(' selected') : ''}>${n === 1 ? 'Once' : `${n} times (shows how steady it is)`}</option>`)}</select></label>
+<label class="br-field"><span>Spending cap in dollars (optional)</span><input name="max_usd" type="text" inputmode="decimal" autocomplete="off" placeholder="5.00" value="${p.max_usd || ''}" aria-describedby="br-cap-help"></label>
+<p class="br-fine" id="br-cap-help">${usd > 0 ? 'With a cap, the run starts only if its top cost fits under it. Each task stops at its own limit; its last answer can go a little past it.' : 'This benchmark sets no dollar limit per task, so a run with a cap cannot start. Leave it empty to run it.'}</p>
 <p class="br-fine" data-estimate>${usd > 0 ? `${tasks} ${tasks === 1 ? 'task' : 'tasks'} × your picks × runs, at up to ${fmtUsd(usd)} a task. Over $1 asks you once more.` : `${tasks} ${tasks === 1 ? 'task' : 'tasks'} × your picks × runs. This benchmark sets no dollar limit per task, so you confirm before it starts.`}</p>
 ${confirm != null ? html`<input type="hidden" name="confirm" value="1">` : ''}
 <div class="bm-actions"><button class="bm-btn" type="submit">${confirm != null ? 'Confirm and start' : 'Start on openvibe.codes'}</button><a class="bm-btn bm-btn-quiet" href="${base}">Back</a></div>
@@ -583,7 +586,26 @@ ${open ? html`<form class="br-form br-cancel" method="post" action="${path}/canc
 </div>`;
 }
 
-function runPage({ run, benchmark, definition, pct }) {
+/**
+ * What a run's start has spent against the cap its person set (registry.runSpending), for that person only. A run
+ * that did not report its cost makes the spend a floor ("at least"), never a guessed total.
+ */
+function spendingSection(sp) {
+    if (!sp) return '';
+    const floor = sp.runs_cost_unknown > 0;
+    const over = sp.max_usd != null && sp.spent_usd > sp.max_usd;
+    // Costs are kept to the nano-dollar, so a start can be over by less than the micro-dollar shown: never "$0 over".
+    const overBy = over ? Math.round((sp.spent_usd - sp.max_usd) * 1e6) / 1e6 : 0;
+    const rows = [
+        ['Your cap', `${fmtUsd(sp.max_usd)} for this start`],
+        ['Spent so far', `${floor ? 'at least ' : ''}${fmtUsd(sp.spent_usd)}`],
+        ['This run', sp.run_cost_usd == null ? 'not reported' : fmtUsd(sp.run_cost_usd)],
+        ['Runs in', `${sp.runs_reported} of ${sp.runs_expected}`],
+    ];
+    return html`<section class="bm-section" aria-labelledby="br-cap-h" id="br-cap"><h2 id="br-cap-h">Your spending cap</h2><p class="br-fine">Only you see this. It counts every run of this start that is in so far.</p><dl class="br-env">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>${floor ? html`<p class="br-fine">${plural(sp.runs_cost_unknown, 'run')} did not report a cost, so the real spend may be higher.</p>` : ''}${over ? html`<p class="br-fine" role="status"><b>${overBy > 0 ? fmtUsd(overBy) : 'Less than $0.000001'} over your cap.</b> Each task stops at its own limit, but its last answer can go a little past it.</p>` : ''}</section>`;
+}
+
+function runPage({ run, benchmark, definition, pct, spending = null }) {
     const tasksDef = new Map(((definition && definition.tasks) || []).map((t) => [t.id, t]));
     const env = [
         ['Model', html`<a href="${modelHref(run.model)}">${run.model}</a>`],
@@ -604,6 +626,7 @@ function runPage({ run, benchmark, definition, pct }) {
 <div class="br-head-score">${scoreBar(run.score, { big: true })}<dl class="br-totals"><div><dt>Cost</dt><dd>${fmtUsd(run.cost_usd)}</dd></div><div><dt>Time</dt><dd>${fmtMs(run.ms)}</dd></div><div><dt>Tokens</dt><dd>${fmtTokens(run.tokens)}</dd></div></dl></div></header>
 ${pctLine}
 ${sourceLine(run)}
+${spendingSection(spending)}
 <section class="bm-section" aria-labelledby="br-env-h"><h2 id="br-env-h">Environment</h2><dl class="br-env">${env.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl></section>
 <section class="bm-section" aria-labelledby="br-pt-h"><div class="bm-head-row"><h2 id="br-pt-h">Tasks</h2><span class="bm-count">${(run.tasks || []).length}</span></div>
 ${(run.tasks || []).length ? html`<ol class="br-ptasks">${run.tasks.map((t) => {

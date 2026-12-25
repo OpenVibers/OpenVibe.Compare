@@ -67,16 +67,19 @@ function fakeCodes() {
     assert.strictEqual(created.status, 201, created.text);
     const id = created.json().benchmark.id;
     assert.strictEqual((await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: publisher, json: {} })).status, 201);
-    const session = `${id}:1766500000000:k3x9qa`;
+    // Codes names the session after the ref Bench hands it, `<id>@<version>` since a start runs its checked version.
+    const session = `${id}@1:1766500000000:k3x9qa`;
     const pagePath = `/benchmarks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(session)}`;
     const form = { 'content-type': 'application/x-www-form-urlencoded' };
-    const startForm = () => t.get(`/benchmarks/${encodeURIComponent(id)}/run`, { as: alice, body: 'models=model-a&harnesses=codex&repeat=1&confirm=1', headers: form });
+    // The same start sent again within a minute gets its first answer back (#308), so the switched-off start is another
+    // choice (repeat=2) than the switched-on one.
+    const startForm = (repeat = 1) => t.get(`/benchmarks/${encodeURIComponent(id)}/run`, { as: alice, body: `models=model-a&harnesses=codex&repeat=${repeat}&confirm=1`, headers: form });
     const sessionCalls = () => codes.calls.filter((c) => c.url.startsWith('/api/v1/benchmarks/sessions/'));
     const text = (res) => res.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
     await check('off by default: the form lands on Codes\' task list and the page is 404, Codes never asked', async () => {
         assert.strictEqual(t.config.codesSessions, false);
-        const go = await startForm();
+        const go = await startForm(2);
         assert.strictEqual(go.status, 303, go.text);
         assert.strictEqual(go.headers.get('location'), `${codes.url}/tasks`);
         assert.strictEqual((await t.get(pagePath, { as: alice })).status, 404);
@@ -90,6 +93,7 @@ function fakeCodes() {
         const go = await startForm();
         assert.strictEqual(go.status, 303, go.text);
         assert.strictEqual(go.headers.get('location'), pagePath);
+        assert.ok(codes.calls.some((c) => c.method === 'POST' && c.url === `/api/v1/benchmarks/${encodeURIComponent(`${id}@1`)}/run`), 'Codes is handed the checked version');
         const api = await t.get(`/api/v1/benchmarks/${id}/run`, { as: alice, json: { models: ['model-a'], harnesses: ['codex'], repeat: 1, confirm: true } });
         assert.strictEqual(api.status, 202, api.text);
         assert.strictEqual(api.json().session_url, `https://bench.openvibe.services${pagePath}`);
@@ -137,7 +141,20 @@ function fakeCodes() {
         assert.match(text(out), /Sign in first/);
         assert.doesNotMatch(out.text, /Cancel all/);
         assert.strictEqual((await t.get(`/benchmarks/${encodeURIComponent(id)}/sessions/${encodeURIComponent('other:1:x')}`, { as: alice })).status, 404);
+        // Only `<id>:…` or `<id>@<version>:…` is this benchmark's: a longer id, a non-number version or no ':' is not.
+        for (const look of [`${id}x:1:x`, `${id}@x:1:x`, `${id}@0:1:x`, `${id}@1`, `${id}@:1:x`]) {
+            assert.strictEqual((await t.get(`/benchmarks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(look)}`, { as: alice })).status, 404, look);
+        }
         assert.strictEqual(sessionCalls().length, before);
+    });
+
+    await check('a session Codes named before a start ran its checked version (`<id>:…`) is still read', async () => {
+        const legacy = `${id}:1766400000000:old1aa`;
+        const before = sessionCalls().length;
+        const res = await t.get(`/benchmarks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(legacy)}`, { as: alice });
+        assert.strictEqual(res.status, 200, res.text);
+        assert.match(text(res), /2 waiting · 3 running/);
+        assert.deepStrictEqual(sessionCalls().slice(before).map((c) => c.url), [`/api/v1/benchmarks/sessions/${encodeURIComponent(legacy)}`]);
     });
 
     await check('a finished matrix says so and offers no Cancel all', async () => {

@@ -103,16 +103,29 @@ function gateThresholds(args) {
     return out;
 }
 
-/** One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. */
+/**
+ * One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. A row with failed
+ * attempts or too few measured times says `not enough data (…)`, and `gate sample: NOT ENOUGH DATA` comes before the
+ * overall line; the warning does not change the exit code.
+ */
 function gateLines(verdict) {
-    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}`);
+    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}${v.sample && !v.sample.enough ? ` · not enough data (${v.sample.warnings.join('; ')})` : ''}`);
+    if (verdict.verdicts.length && verdict.enough_data === false) lines.push('gate sample: NOT ENOUGH DATA');
     lines.push(`gate: ${verdict.ok ? 'PASS' : 'FAIL'}`);
     return lines;
 }
 
+/** Which model the runs say actually answered: nothing when none said, "on n of m runs" when only some did. */
+function ranText(e) {
+    const list = Array.isArray(e.ran_models) ? e.ran_models.filter((m) => m && m.model) : [];
+    if (!list.length) return '';
+    const part = Number.isFinite(e.ran_n) && Number.isFinite(e.runs) && e.ran_n < e.runs ? ` (on ${e.ran_n} of ${e.runs} runs)` : '';
+    return ` · ran ${list.map((m) => list.length > 1 ? `${m.model} ×${m.runs}` : m.model).join(', ')}${part}`;
+}
+
 /** A stable line the report quotes: pass@1, pass^k and cost per solved for each model and effort. */
 function tableLines(entries) {
-    return entries.map((e) => `${e.model} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + (e.cost_per_solved > 0 && e.cost_per_solved < 0.0001 ? String(e.cost_per_solved) : e.cost_per_solved.toFixed(4))}${e.failed_attempts ? ` · failed attempts ${e.failed_attempts}` : ''}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
+    return entries.map((e) => `${e.model}${ranText(e)} · effort ${e.effort || 'default'} · trials ${e.k} · pass@1 ${e.pass_at_1 == null ? '—' : e.pass_at_1.toFixed(3)} · pass^${e.k} ${e.pass_at_k == null ? '—' : e.pass_at_k.toFixed(3)} · cost per solved ${e.cost_per_solved == null ? '—' : '$' + (e.cost_per_solved > 0 && e.cost_per_solved < 0.0001 ? String(e.cost_per_solved) : e.cost_per_solved.toFixed(4))}${e.failed_attempts ? ` · failed attempts ${e.failed_attempts}` : ''}${e.insufficient_trials ? ' (fewer than 3 trials: not a gate result)' : ''}`);
 }
 
 function rankingsTable(body, benchmark, effort) {
@@ -256,6 +269,15 @@ async function main() {
     if (!args.run) {
         process.stdout.write('not run: pass --run to spend money on these trials\n');
         return;
+    }
+    // The default executor's trials only score with an OpenVibe receipt: refuse a setup that cannot send one before a
+    // benchmark is made or a trial is spent. A caller's own --executor answers for its own route.
+    if (args.executor == null) {
+        const { routeProblem } = require('./ticket-executor');
+        for (const model of plan.models) {
+            const refused = routeProblem(model);
+            if (refused) throw new Error(refused);
+        }
     }
     const reportFile = args.out ? path.resolve(args.out) : null;
     preflightReport(reportFile);

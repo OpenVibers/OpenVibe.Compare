@@ -8,7 +8,7 @@ const { comparisonCatalogue } = require('./ai-market');
 const { catalogIndex, makerOf } = require('./ai-join');
 const { createBenchClient, isKindId, isModelName, normaliseTab, normaliseFactorKind, normaliseFactorDays, FACTOR_KINDS } = require('./ai-bench');
 const { requestJson } = require('./ai-source');
-const { measuredRows, measuredOf } = require('./data');
+const { measuredRows, measuredOf, ENDPOINTS } = require('./data');
 
 const TTL_MS = 120_000;
 const PERF_URL = 'https://openvibe.report/api/v1/ai/performance?group=model&days=30';
@@ -125,6 +125,33 @@ function buildComparison({ kindsRead = null, boards = [], catalogue = null, perf
     return { rows, providers: catOffers, tasks, catalogue, availability, stale, measured_at: perfAt, updated_at: dates.sort().at(-1) || iso(now) };
 }
 
+// ── What each harness says it can do (OpenVibe.Codes' harness list, platform.harness-offer@1 rows) ──
+// Declared, not measured: kept as read. A flag that is not a boolean is "not stated" (null), never "no"; a limit that
+// is not a positive number is not stated, never zero. A body without a list, or with rows of which none can be read,
+// is a failed read, not an empty list.
+const HARNESS_ABILITIES = ['edit', 'review', 'tools', 'vision', 'browser', 'computer_use', 'mcp', 'resume', 'long_autonomy', 'host_access'];
+const plainObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
+const positive = (x) => typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : null;
+function harnessFacts(h) {
+    if (!plainObject(h) || typeof h.id !== 'string' || !h.id.trim()) return null;
+    const caps = plainObject(h.capabilities) ? h.capabilities : {};
+    const limits = plainObject(h.limits) ? h.limits : {};
+    return {
+        id: h.id, name: typeof h.name === 'string' && h.name.trim() ? h.name : h.id, provider: typeof h.provider === 'string' && h.provider.trim() ? h.provider : null,
+        abilities: Object.fromEntries(HARNESS_ABILITIES.map((k) => [k, typeof caps[k] === 'boolean' ? caps[k] : null])),
+        runtimes: Array.isArray(caps.runtimes) ? caps.runtimes.filter((x) => typeof x === 'string' && /^[a-z]{1,20}$/.test(x)) : null,
+        address: plainObject(h.address) && ['cli', 'api', 'mcp'].includes(h.address.kind) ? h.address.kind : null,
+        byo_key: typeof h.byo_key === 'boolean' ? h.byo_key : null,
+        context_tokens: positive(limits.max_context_tokens), max_seconds: positive(limits.max_duration_seconds),
+    };
+}
+function normaliseHarnessCatalog(body) {
+    if (!plainObject(body) || !Array.isArray(body.harnesses)) return null;
+    const rows = body.harnesses.map(harnessFacts).filter(Boolean);
+    if (body.harnesses.length && !rows.length) return null;
+    return { harnesses: rows, unreadable: body.harnesses.length - rows.length };
+}
+
 // ── Model and harness, apart ──
 // Bench's factor fit (bench.rating@1 1.1.0 `factors`) is the only source that can say which half of an agent's
 // score is the model and which is the harness. Its numbers are kept as read; a missing fit is null, never zero.
@@ -196,9 +223,27 @@ function normaliseDay(value) {
 const DAILY_STATUS = new Set(['created', 'skipped', 'failed', 'pending', 'not_run']);
 const finiteOrNull = (v) => (v == null || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Number(v));
 const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v : null);
+const countOrNull = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+/**
+ * A round's model proof as Bench reports it (plan 275, Bench's `panelOf`): over how many answers, how many different
+ * models OpenVibe.AI confirmed among them, how many answers it did not confirm, and how many came from another model
+ * than the one asked for. Null, so no model counts as confirmed, when Bench sent none, a count is not a whole number,
+ * the panel covers other answers than the ones shown, or its counts cannot all be true together (more models or
+ * swaps than confirmed answers): a panel that does not add up proves nothing. The plural claim is made here, never
+ * taken from a flag.
+ */
+function dailyPanel(p, answers) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    const [said, models, unverified, substituted] = [p.answers, p.models_verified, p.unverified, p.substituted].map(countOrNull);
+    if (said == null || models == null || unverified == null || substituted == null || said !== answers || unverified > answers) return null;
+    const confirmedAnswers = answers - unverified;
+    if (models > confirmedAnswers || substituted > confirmedAnswers || (models === 0) !== (confirmedAnswers === 0)) return null;
+    return { models_verified: models, unverified, substituted, verified_plural: models >= 2 };
+}
 function dailyKind(k) {
     if (!k || typeof k !== 'object' || Array.isArray(k) || !textOrNull(k.kind_id)) return null;
     const errored = finiteOrNull(k.errored);
+    const entries = (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e));
     return {
         kind_id: k.kind_id,
         prompt: textOrNull(k.prompt),
@@ -206,7 +251,8 @@ function dailyKind(k) {
         reason: k.reason === 'no_models' || k.reason === 'budget' ? k.reason : null,
         round_id: textOrNull(k.round_id),
         errored: errored != null && errored > 0 ? Math.floor(errored) : 0,
-        entries: (Array.isArray(k.entries) ? k.entries : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e)).map((e) => ({
+        panel: dailyPanel(k.panel, entries.length),
+        entries: entries.map((e) => ({
             id: textOrNull(e.id), provider: textOrNull(e.provider), model: textOrNull(e.model),
             ms: finiteOrNull(e.ms), cost_usd: finiteOrNull(e.cost_usd), tokens: finiteOrNull(e.tokens),
             render_url: typeof e.render_url === 'string' && /^https:\/\//.test(e.render_url) ? e.render_url : null,
@@ -324,7 +370,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             benchClient.kinds(),
             benchClient.board(kindId, tab),
             tab === 'pareto' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
-            benchClient.benchmarks(),
+            benchClient.benchmarks({ kind: kindId, revalidate: true }),
             benchClient.runs({ kind: kindId, limit: 8 }),
             benchClient.overview(),
         ]);
@@ -332,19 +378,48 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         if (kinds && !kind) return null;
         const kindBenchmarks = benchmarks && benchmarks.data && Array.isArray(benchmarks.data.benchmarks)
             ? benchmarks.data.benchmarks.filter((b) => b.kind === kindId) : [];
-        const rankings = await Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score')));
-        return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
+        // Only a list Bench answered this minute (revalidated above) names the public suites: a copy kept because its
+        // refresh failed is the suites as they were, and Bench's 404 for one made private since keeps that suite's last
+        // rows too (12-24). So both a suite's score rows (Verified runs on this task kind) and, on the codes.ticket board
+        // (plan 71 CMP-02), its whole-ticket table are read only on such a list; without one they are null, which the
+        // page says, never "no suites" and never the cached rows. Other kinds get tickets undefined and read none.
+        const ticketKind = kindId === 'codes.ticket';
+        const listed = !!(benchmarks && !benchmarks.stale && benchmarks.data && Array.isArray(benchmarks.data.benchmarks));
+        const [scoreReads, ticketReads] = await Promise.all([
+            listed ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'score'))) : [],
+            ticketKind && listed ? Promise.all(kindBenchmarks.map((b) => benchClient.rankings(b.id, 'tickets'))) : [],
+        ]);
+        const rankings = listed ? scoreReads : null;
+        const tickets = !ticketKind ? undefined : !listed ? null : kindBenchmarks.map((b, i) => ({ id: b.id, title: b.title, read: ticketReads[i] }));
+        return { kindId, kind, tab, board, cost, kinds, benchmarks, rankings, tickets, runs, overview, stale: [kinds, board, cost, benchmarks, runs, overview, ...ticketReads].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
 
     async function benchmarkPage(benchmarkId) {
         if (!benchClient.isBenchmarkId(benchmarkId)) return null;
-        const [benchmark, rankings, runs, overview] = await Promise.all([
+        const [first, rankings, runs, listing] = await Promise.all([
             benchClient.benchmark(benchmarkId), benchClient.rankings(benchmarkId, 'score'), benchClient.runs({ benchmark: benchmarkId, limit: 20 }), benchClient.overview(),
         ]);
+        // Public only. Bench's overview lists at most its 200 newest public benchmarks, so an older public suite is
+        // absent from it: a lookup that says public is enough (12-24). An unlisted or private one is a 404.
+        // Only a revalidated lookup says anything: a copy past its minute is the suite as it was, and Bench's 404 for one
+        // made private since is a failed refresh that keeps the old "public". Every copy is revalidated, a stale one too
+        // (after six idle minutes the copy read as stale was never revalidated: 404 first, 200 on retry). Within its
+        // minute this is the same copy; past it, the refresh the first read started (one lookup).
+        const benchmark = first && first.data ? await benchClient.benchmark(benchmarkId, { revalidate: true }) : first;
+        const visibility = (r) => { const m = r && !r.stale && r.data && r.data.benchmark; return m && typeof m.visibility === 'string' ? m.visibility : null; };
+        const said = visibility(benchmark);
+        if (said && said !== 'public') return null;
+        // A lookup that failed, or names no visibility, falls back to the overview's list. A kept copy (the lookup's
+        // refresh failed) is shown only on an overview Bench answered this minute that lists it: with that refresh
+        // failing too, the page is Bench's unavailable state, never the cached suite.
+        const kept = said !== 'public' && !!(benchmark && benchmark.data && benchmark.data.benchmark);
+        const overview = kept ? await benchClient.overview({ revalidate: true }) : listing;
         const list = overview && overview.data && Array.isArray(overview.data.list) ? overview.data.list : null;
-        if (list && !list.some((b) => b.id === benchmarkId)) return null;
-        // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
+        const listedHere = !list || list.some((b) => b.id === benchmarkId);
+        if (said !== 'public' && !listedHere) return null;
+        if (kept && (!list || overview.stale)) return { benchmarkId, benchmark: null, rankings: null, tickets: undefined, runs: null, overview, stale: overview && overview.at || benchmark.at || null };
         const meta = benchmark && benchmark.data && benchmark.data.benchmark;
+        // A whole-ticket suite also gets its ticket table: pass rate, cost per solved, failed tries, cold and warm time.
         const tickets = meta && meta.kind === 'codes.ticket' ? await benchClient.rankings(benchmarkId, 'tickets') : undefined;
         return { benchmarkId, benchmark, rankings, tickets, runs, overview, stale: [benchmark, rankings, tickets, runs, overview].filter((r) => r && r.stale).map((r) => r.at).filter(Boolean).sort()[0] || null };
     }
@@ -406,6 +481,41 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const days = normaliseFactorDays(query.days);
         const { fit, read } = await factorFit(taskKind, days);
         return { taskKind, days, fit, unavailable: !read, stale: read && read.stale ? read.at : null };
+    }
+
+    // Codes' harness list for /ai/harnesses: 3 s, like Report; held as long as the pages, one read in flight at a time. Once a good
+    // list is held, a visitor never waits on Codes (as Bench's reads, 11-13): past its time the last good copy answers at once and a
+    // fresh one is read behind it; a refresh that failed marks the copy stale (with its read time) and Codes is asked again a page
+    // lifetime later, not on every request. Never read: null, and the page says so.
+    let codesLast = null;
+    let codesAt = 0;
+    let codesRetryAt = 0;
+    let codesPending = null;
+    function readCodes(at) {
+        if (codesPending) return codesPending;
+        codesPending = (async () => {
+            const read = normaliseHarnessCatalog(await requestJson(ENDPOINTS.harnesses, { fetchImpl, log, label: 'Codes harnesses', timeoutMs: 3000 }));
+            if (read) {
+                codesLast = { ...read, read_at: new Date(at).toISOString(), source_url: ENDPOINTS.harnesses };
+                codesAt = at;
+                codesRetryAt = 0;
+                return { ...codesLast, stale: null };
+            }
+            if (codesLast) {
+                codesRetryAt = at + ttl;
+                return { ...codesLast, stale: codesLast.read_at };
+            }
+            return { harnesses: null, unreadable: 0, read_at: null, source_url: ENDPOINTS.harnesses, stale: null };
+        })().finally(() => { codesPending = null; });
+        return codesPending;
+    }
+    async function harnessCatalog() {
+        const at = Date.parse(clock()) || Date.now();
+        if (!codesLast) return readCodes(at);
+        if (at < codesAt + ttl) return { ...codesLast, stale: null };
+        if (at < codesRetryAt) return { ...codesLast, stale: codesLast.read_at };
+        readCodes(at).catch(() => null);
+        return { ...codesLast, stale: at - codesAt > 5 * ttl ? codesLast.read_at : null };
     }
 
     async function agentSplit(a, b) {
@@ -547,10 +657,10 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
     }
 
     return {
-        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, agentSplit, daily, changes,
+        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, harnessCatalog, agentSplit, daily, changes,
         bench: benchClient, catalogue: catClient, readRows, ttlMs: ttl,
         isKindId: benchClient.isKindId, isBenchmarkId: benchClient.isBenchmarkId, isModelName: benchClient.isModelName, normaliseTab: benchClient.normaliseTab,
     };
 }
 
-module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, splitOf, agentLabel, TTL_MS, PERF_URL };
+module.exports = { createAi, buildComparison, buildChanges, normaliseDay, normaliseMonth, dayShift, monthShift, overlapRanks, measuredRow, normaliseFactors, normaliseHarnessCatalog, splitOf, agentLabel, TTL_MS, PERF_URL };
