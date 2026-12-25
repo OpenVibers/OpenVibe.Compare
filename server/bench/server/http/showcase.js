@@ -11,6 +11,7 @@ const { http } = require('openvibe-contracts');
 const { asyncRouter } = require('./router');
 const { sameOrigin } = require('./same-origin');
 const renderLib = require('../bench/render');
+const { routeWithReceipt } = require('../bench/receipts');
 const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
 const { SHOWCASE_TASKS, SHOWCASE_TARGET } = require('../bench/seed-tasks');
 const { esc, raw } = require('../render/html');
@@ -34,7 +35,7 @@ function slotsOf(entries, revealed, kind) {
         };
         if (!revealed) return base;
         return Object.assign({}, base, {
-            model: e.model, provider: e.provider, route: e.route || null,
+            model: e.model, provider: e.provider, route: e.route || e.receipt ? routeWithReceipt(e.route, e.receipt) : null,
             cost_usd: num(e.cost_usd), ms: num(e.ms), tokens: num(e.tokens),
         });
     });
@@ -46,7 +47,7 @@ function slotsOf(entries, revealed, kind) {
  */
 async function entriesOf(db, roundId) {
     const rows = await db.many(
-        "SELECT id, provider, model, route, cost_usd, ms, tokens, error FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id",
+        "SELECT id, provider, model, route, receipt, cost_usd, ms, tokens, error FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id",
         [roundId]);
     return firstRatedPair(rows) || [];
 }
@@ -338,7 +339,9 @@ function createShowcaseRoutes(ctx) {
         try {
             const round = await loadRound(ctx, String(req.params.id || ''), await viewerSubjectOf(req));
             if (!round) return problem(res, 404, 'bench.round_not_found', 'No such round.');
-            res.set('Cache-Control', round.revealed ? 'public, max-age=30' : 'private, no-store');
+            // The names open per viewer (a voter, or the round's creator): never a shared cache's copy for someone else.
+            res.set('Cache-Control', 'private, no-store');
+            res.set('Vary', 'Authorization, Cookie');
             return res.json({ round });
         } catch (err) {
             ctx.log.warn('[OpenVibe.Bench] showcase round failed:', (err && err.message) || err);

@@ -259,6 +259,35 @@ function kitchen(over = {}) {
         }
     });
 
+    await check('an id made in the same millisecond as another cannot be worked out from it: an unlisted benchmark stays unreachable', async () => {
+        // An unlisted benchmark opens to anyone who has its id, so no id may be derived from another one: a person who
+        // sees their own id must not be able to compute the next person's, made in the same millisecond.
+        const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+        const next = (id) => {
+            const [prefix, body] = id.split('_');
+            const c = body.split('');
+            for (let i = c.length - 1; i >= 10; i--) {
+                const d = crockford.indexOf(c[i]);
+                if (d < 31) { c[i] = crockford[d + 1]; return prefix + '_' + c.join(''); }
+                c[i] = crockford[0];
+            }
+            return null;
+        };
+        const instant = Date.now();
+        const stuck = createRegistry(createStore(t.store.db, { now: () => instant }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const made = [];
+        for (let i = 0; i < 10; i++) {
+            const out = await stuck.createBenchmark({ owner: `usr_${i}`, subject: `usr_${i}`, title: `Benchmark ${i}`, kind: 'codes.ticket', visibility: 'unlisted' });
+            assert.ok(out.ok, JSON.stringify(out));
+            made.push(out.benchmark.id);
+        }
+        assert.ok(made.every((id, i) => i === 0 || id !== next(made[i - 1])), 'no unlisted benchmark id is one step after the one made before it: ' + made.join(' '));
+        const ids = createStore(null, { now: () => instant });
+        const many = Array.from({ length: 200 }, () => ids.newId('bmk'));
+        assert.ok(many.every((id, i) => i === 0 || id !== next(many[i - 1])), 'no id is the successor of the one before it');
+        assert.strictEqual(new Set(many).size, many.length, 'and every id is distinct');
+    });
+
     await check('a run reads back its tasks in the order it sent them, even when every task is written in the same millisecond', async () => {
         const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
         const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ tickets: names.map((n) => ticketDoc(n)) })) });
@@ -389,6 +418,186 @@ function kitchen(over = {}) {
             assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: cap }).ok, passes, model);
             if (model === 'tiny') assert.equal(tickets.evaluateGate([row], { max_cost_per_solved: 0 }).ok, false);
         }
+    });
+
+    await check('since-mid-session: a cutoff inside a session does not make its first kept repeat the cold trial', async () => {
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: tickets.benchmarkDefinition(kitchen({ suite: 'midnight-suite', tickets: [ticketDoc('alpha')] })) });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        const benchmark = `${id}@${frozen.json().version.version}`;
+        // Session "across" starts cold before midnight on the first of the month and repeats after it; session
+        // "inside" runs wholly after it. Each publish is stored at its own instant.
+        const trialsAt = [
+            ['across', '2026-12-31T23:59:50Z', 10000], ['across', '2027-01-01T00:00:10Z', 1000],
+            ['across', '2027-01-01T00:00:20Z', 1000], ['across', '2027-01-01T00:00:30Z', 1000],
+            ['inside', '2027-01-02T00:00:10Z', 20000], ['inside', '2027-01-02T00:00:20Z', 2000], ['inside', '2027-01-02T00:00:30Z', 2000],
+        ];
+        for (const [session, at, ms] of trialsAt) {
+            const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+            const out = await reg.publishRun({
+                benchmark, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high' },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+                session, tasks: [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms, tokens: 1, artifacts: [], failed: false }],
+                score: 100, cost_usd: 0.001, ms, tokens: 1,
+            }, { provenance: 'verified', subject: 'svc:codes' });
+            assert.ok(out.ok, JSON.stringify(out));
+        }
+        const read = async (since) => {
+            const q = { benchmark, metric: 'tickets', effort: 'high', ...(since ? { since } : {}) };
+            const r = await t.get('/api/v1/rankings?' + new URLSearchParams(q), { bearer: writer });
+            assert.strictEqual(r.status, 200, r.text);
+            return r.json().rankings.entries[0];
+        };
+        const all = await read(null);
+        assert.deepStrictEqual([all.latency.cold.n, all.latency.warm.n], [2, 5], 'all time: each session has its own cold start');
+        const fresh = await read('2027-01');
+        assert.strictEqual(fresh.k, 6, 'the cutoff still leaves the six repeats in the counts');
+        assert.deepStrictEqual(fresh.latency.cold, { n: 1, unmeasured: 0, median: null, q1: null, q3: null, iqr: null },
+            'only the session that started inside the window has a cold trial; the other one started before it');
+        assert.deepStrictEqual(fresh.latency.warm, { n: 5, unmeasured: 0, median: 1000, q1: 1000, q3: 2000, iqr: 1000 });
+    });
+
+    /** A frozen ticket benchmark from a suite; `dates` puts an added_on on tickets by id. Returns `id@version`. */
+    async function frozenSuite(suite, dates = {}) {
+        const def = tickets.benchmarkDefinition(suite);
+        def.tasks = def.tasks.map((task) => (dates[task.id] ? { ...task, added_on: dates[task.id] } : task));
+        const created = await t.get('/api/v1/benchmarks', { bearer: writer, json: def });
+        assert.strictEqual(created.status, 201, created.text);
+        const id = created.json().benchmark.id;
+        const frozen = await t.get(`/api/v1/benchmarks/${id}/versions`, { bearer: writer, json: {} });
+        assert.strictEqual(frozen.status, 201, frozen.text);
+        return `${id}@${frozen.json().version.version}`;
+    }
+    /** Publishes one verified ticket run stored at `at`. */
+    async function publishAt(benchmark, at, session, tasks) {
+        const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const sum = (f) => tasks.reduce((n, x) => (n == null || x[f] == null ? null : n + x[f]), 0);
+        const out = await reg.publishRun({
+            benchmark, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high' },
+            harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+            session, tasks: tasks.map((x) => ({ artifacts: [], tokens: 1, ...x })),
+            score: 100, cost_usd: sum('cost_usd'), ms: sum('ms'), tokens: tasks.length,
+        }, { provenance: 'verified', subject: 'svc:codes' });
+        assert.ok(out.ok, JSON.stringify(out));
+    }
+    async function ticketRow(benchmark, since) {
+        const q = { benchmark, metric: 'tickets', effort: 'high', ...(since ? { since } : {}) };
+        const r = await t.get('/api/v1/rankings?' + new URLSearchParams(q), { bearer: writer });
+        assert.strictEqual(r.status, 200, r.text);
+        return r.json().rankings;
+    }
+
+    await check('since-prior-not-a-trial: a pre-cutoff task the scorer does not count does not make a later trial warm', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'prior-null-suite', tickets: [ticketDoc('alpha')] }));
+        // Session "blank" stored a task before the cutoff with no score and no failure mark: no trial, all time or not.
+        // Session "crashed" stored a confirmed failed attempt before it: a trial, so its later trials stay warm.
+        await publishAt(benchmark, '2026-12-31T23:59:40Z', 'blank', [{ task_id: 'alpha', score: null, cost_usd: 0.001, ms: 500 }]);
+        await publishAt(benchmark, '2026-12-31T23:59:50Z', 'crashed', [{ task_id: 'alpha', score: null, failed: true, cost_usd: 0.001, ms: 500 }]);
+        for (const [session, at, ms] of [
+            ['blank', '2027-01-01T00:00:10Z', 10000], ['blank', '2027-01-01T00:00:20Z', 1000], ['blank', '2027-01-01T00:00:30Z', 1000],
+            ['crashed', '2027-01-01T00:00:40Z', 2000], ['crashed', '2027-01-01T00:00:50Z', 2000],
+        ]) await publishAt(benchmark, at, session, [{ task_id: 'alpha', score: 100, cost_usd: 0.001, ms, failed: false }]);
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.deepStrictEqual([all.latency.cold.n, all.latency.warm.n], [2, 4], 'all time: the blank row is no trial, the crash is the cold one');
+        const fresh = (await ticketRow(benchmark, '2027-01')).entries[0];
+        assert.strictEqual(fresh.k, 5);
+        assert.strictEqual(fresh.latency.cold.n, 1, 'the blank session still starts cold inside the window');
+        assert.deepStrictEqual(fresh.latency.warm, { n: 4, unmeasured: 0, median: 1500, q1: 1000, q3: 2000, iqr: 1000 },
+            'its 10 s first trial is not read as warm; the crashed session has no cold trial inside the window');
+    });
+
+    await check('since-dated-tickets: a monthly set over dated tickets scores only the tickets added in that month', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'dated-suite', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        // The old ticket fails at a high cost; the fresh one passes cheaply. One more run carries only the old ticket.
+        for (const at of ['2026-11-01T00:00:10Z', '2026-11-01T00:00:20Z', '2026-11-01T00:00:30Z']) {
+            await publishAt(benchmark, at, 'dated', [
+                { task_id: 'alpha', score: 0, cost_usd: 0.5, ms: 9000, failed: false },
+                { task_id: 'beta', score: 100, cost_usd: 0.001, ms: 1000, failed: false },
+            ]);
+        }
+        await publishAt(benchmark, '2026-11-01T00:00:40Z', 'dated', [{ task_id: 'alpha', score: 0, cost_usd: 0.5, ms: 9000, failed: false }]);
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.deepStrictEqual([all.tickets, all.runs], [2, 4], 'all time: both tickets, every run');
+        const fresh = await ticketRow(benchmark, '2027-01');
+        const row = fresh.entries[0];
+        assert.deepStrictEqual([row.tickets, row.runs, row.k, row.pass_at_1, row.pass_at_k], [1, 3, 3, 1, 1], 'only the fresh ticket, in the runs that ran it');
+        assert.strictEqual(row.cost_usd_exact, '0.003', 'the cost is the fresh ticket\'s, not the whole run\'s');
+        assert.strictEqual(row.ms, 3000);
+        assert.strictEqual(row.tokens, 3);
+        assert.deepStrictEqual(fresh.since, { month: '2027-01', label: 'January 2027', basis: 'tasks' }, 'the reply says it scored tasks');
+    });
+
+    await check('since-dated-attribution: a monthly set reads model evidence only from the tickets it scores', async () => {
+        const benchmark = await frozenSuite(kitchen({ suite: 'dated-attribution-suite', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        const ev = (task_id, status, model) => ({ task_id, requested: 'deepseek-flash', expected: 'deepseek-flash', actual_models: [model], status });
+        // Stored as the runner stores it: the run-level flags cover every ticket, task_models says which one fell back.
+        const publish = async (benchmarkRef, at, route, alpha, beta) => {
+            const reg = createRegistry(createStore(t.store.db, { now: () => Date.parse(at) }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+            const out = await reg.publishRun({
+                benchmark: benchmarkRef, model: 'deepseek-flash', provider: 'deepseek', route: { requested: 'deepseek-flash', effort: 'high', ...route },
+                harness: { name: 'openvibe-codes', version: '0.4.0' }, settings: { effort: 'high' }, executor: { kind: 'codes', id: 'test' },
+                session: 'attr', tasks: [
+                    { task_id: 'alpha', score: alpha, cost_usd: 0.001, ms: 1000, tokens: 1, artifacts: [], failed: false },
+                    { task_id: 'beta', score: beta, cost_usd: 0.001, ms: 1000, tokens: 1, artifacts: [], failed: false },
+                ], score: (alpha + beta) / 2, cost_usd: 0.002, ms: 2000, tokens: 2,
+            }, { provenance: 'verified', subject: 'svc:codes' });
+            assert.ok(out.ok, JSON.stringify(out));
+        };
+        // The old ticket fell back to another model in every run; the fresh one ran on the requested model each time.
+        for (const at of ['2027-01-06T00:00:10Z', '2027-01-06T00:00:20Z', '2027-01-06T00:00:30Z']) {
+            await publish(benchmark, at, { ran: null, models_verified: false,
+                task_models: [ev('alpha', 'fallback', 'deepseek-pro'), ev('beta', 'verified', 'deepseek-flash')] }, 0, 100);
+        }
+        const all = (await ticketRow(benchmark)).entries[0];
+        assert.strictEqual(all.model_attribution_failures, 3, 'all time: the fallback on the old ticket still counts');
+        const fresh = (await ticketRow(benchmark, '2027-01')).entries[0];
+        assert.deepStrictEqual([fresh.tickets, fresh.k, fresh.pass_at_1], [1, 3, 1]);
+        assert.strictEqual(fresh.model_attribution_failures, undefined, 'a fallback only on a left-out ticket is not the scored tickets\' failure');
+        assert.deepStrictEqual([fresh.ran_models, fresh.ran_n], [[{ model: 'deepseek-flash', runs: 3 }], 3]);
+        const gate = tickets.evaluateGate([fresh], { min_pass_at_1: 0.5 });
+        assert.strictEqual(gate.verdicts[0].verdict, 'pass', JSON.stringify(gate.verdicts[0].reasons));
+
+        // A fallback on the fresh ticket still fails it, and a run stored without per-ticket evidence keeps its own flag.
+        const other = await frozenSuite(kitchen({ suite: 'dated-attribution-mixed', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        await publish(other, '2027-01-06T00:01:10Z', { ran: null, models_verified: false,
+            task_models: [ev('alpha', 'verified', 'deepseek-flash'), ev('beta', 'fallback', 'deepseek-pro')] }, 100, 100);
+        await publish(other, '2027-01-06T00:01:20Z', { ran: null, models_verified: false }, 100, 100);
+        await publish(other, '2027-01-06T00:01:30Z', { ran: null, models_verified: false,
+            task_models: [ev('alpha', 'fallback', 'deepseek-pro')] }, 100, 100);
+        const mixed = (await ticketRow(other, '2027-01')).entries[0];
+        assert.strictEqual(mixed.model_attribution_failures, 3, 'a fresh-ticket fallback, a run with no task_models and one missing the fresh ticket all stay unverified');
+        assert.strictEqual(tickets.evaluateGate([mixed], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
+        assert.deepStrictEqual([mixed.ran_models, mixed.ran_n], [[{ model: 'deepseek-pro', runs: 1 }], 1],
+            'only the fresh ticket\'s fallback names a model: the run with evidence for the old ticket alone names none');
+
+        // Evidence only for the left-out ticket: its fallback model never answered a scored ticket, whether the run
+        // names it in `ran` or only in that ticket's entry, so no run is credited to it and the failure stands.
+        const leftOnly = await frozenSuite(kitchen({ suite: 'dated-attribution-left-only', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        for (const [at, ran] of [['2027-01-06T00:02:10Z', 'deepseek-pro'], ['2027-01-06T00:02:20Z', null], ['2027-01-06T00:02:30Z', 'deepseek-pro']]) {
+            await publish(leftOnly, at, { ran, models_verified: false, task_models: [ev('alpha', 'fallback', 'deepseek-pro')] }, 0, 100);
+        }
+        const left = (await ticketRow(leftOnly, '2027-01')).entries[0];
+        assert.deepStrictEqual([left.ran_models, left.ran_n], [[], 0], 'no scored ticket said which model ran');
+        assert.strictEqual(left.model_attribution_failures, 3);
+        assert.strictEqual(tickets.evaluateGate([left], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
+
+        // A `verified` mark that names no model is no evidence: it does not clear the run's failure.
+        const unnamed = await frozenSuite(kitchen({ suite: 'dated-attribution-unnamed', tickets: [ticketDoc('alpha'), ticketDoc('beta')] }),
+            { alpha: '2025-01-10', beta: '2027-01-05' });
+        for (const at of ['2027-01-06T00:03:10Z', '2027-01-06T00:03:20Z', '2027-01-06T00:03:30Z']) {
+            await publish(unnamed, at, { ran: null, models_verified: false,
+                task_models: [ev('alpha', 'fallback', 'deepseek-pro'), { ...ev('beta', 'verified', 'deepseek-flash'), actual_models: [] }] }, 0, 100);
+        }
+        const blank = (await ticketRow(unnamed, '2027-01')).entries[0];
+        assert.strictEqual(blank.model_attribution_failures, 3, 'an empty actual_models does not verify the fresh ticket');
+        assert.deepStrictEqual([blank.ran_models, blank.ran_n], [[], 0]);
+        assert.strictEqual(tickets.evaluateGate([blank], { min_pass_at_1: 0.5 }).verdicts[0].verdict, 'fail');
     });
 
     await check('the gate verdicts pass, fail and insufficient rows by caller-set thresholds', async () => {
