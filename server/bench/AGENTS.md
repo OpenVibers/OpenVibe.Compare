@@ -119,6 +119,10 @@ The repository does not record an `ovhost deploy` command; keep the unit and vho
   provider's prefix: the matchmaker's `sameModel`) is kept in `bench_judgements` but rates nothing:
   not `bench_ratings`, the boards, the style board's vote counts or `votes.jsonl`.
   The Exchange's arena refuses such a pair as a round (`422 bench.invalid_entries`), as it refuses one exact name.
+- So is a vote where one side is `unknown`, Bench's label when OpenVibe.AI did not say which model wrote it (the
+  matchmaker's `ratedPair`): no rating for either side, no board row for `unknown`. Battles, `/judgements/next` (and
+  MCP `bench.next_pair`) and the showcase serve only a pair `ratedPair` counts (`firstRatedPair`), the showcase takes a
+  vote only on the pair it showed, and the Exchange's arena refuses a round without two named models.
 - No prompts, answers, voters or site identifiers leave through the public read.
 
 ## Tests
