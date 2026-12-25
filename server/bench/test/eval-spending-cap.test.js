@@ -34,7 +34,7 @@ const DAY = 86_400_000;
         },
     });
     const st = t.ai.state;
-    const defaults = { costUsd: 0.000001, shape: null, refuse: null, pollStatus: null, replayKeys: false };
+    const defaults = { costUsd: 0.000001, shape: null, refuse: null, pollStatus: null, replayKeys: false, runPatch: null };
     // Each check starts from the fake AI's defaults with the allowance off, whatever a failed check before it left.
     const reset = () => { Object.assign(st, defaults); t.config.bench.evalFreeUsdPerDay = 0; };
     const db = t.ctx.s.db;
@@ -230,6 +230,30 @@ const DAY = 86_400_000;
         const after = await runOf(who, evalId, run.id);
         assert.strictEqual(after.spent_usd, null);
         assert.strictEqual(after.results[0].reconciled, 'final_unknown');
+    });
+
+    await check('typed-late-receipt: a capped run keeps what it cost and which model answered apart', async () => {
+        // The cost receipt a cap reads and the model receipt (what was asked for, what OpenVibe.AI says answered) are
+        // two things: an answer's model receipt never hides its cost, and its cost never stands in for its model.
+        reset();
+        let n = 0;
+        st.runPatch = (body, pick) => (n++ === 1 ? { provenance: { provider: 'other', model: pick.model } } : {});
+        const who = person();
+        const { evalId, run } = await started(who, P3.slice(0, 2), { offers: [OFFER], max_usd: 1 });
+        await t.tick();
+        const r = await runOf(who, evalId, run.id);
+        assert.deepStrictEqual(r.results.map((x) => [x.state, x.cost, x.cost_nano]), [['done', 'known', 1000], ['done', 'known', 1000]]);
+        assert.strictEqual(r.spent_usd, 0.000002);
+        assert.strictEqual(r.cost, 'known');
+        assert.deepStrictEqual(r.results.map((x) => x.receipt), ['matched', 'substituted']);
+        assert.deepStrictEqual(r.results.map((x) => x.requested), [OFFER, OFFER]);
+        assert.deepStrictEqual(r.results.map((x) => [x.ran.provider, x.provider]), [['acme', 'acme'], ['other', 'other']]);
+        reset();
+        st.costUsd = 0.0005;
+        st.shape = (one) => ({ ...one, status: 'failed', output: null, error: { code: 'provider.error', detail: 'upstream 500' } });
+        const failed = (await oneTask({ offers: [OFFER] })).run.results[0];
+        assert.deepStrictEqual([failed.state, failed.cost, failed.cost_usd], ['error', 'known', 0.0005]);
+        assert.deepStrictEqual([failed.receipt, failed.ran, failed.requested], ['no_answer', null, OFFER]);
     });
 
     // ── recovery-rollover ──────────────────────────────────

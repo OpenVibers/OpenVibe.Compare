@@ -9,7 +9,9 @@
 const { serviceAuth } = require('openvibe-contracts');
 const { sanitizeHtml } = require('./sanitize');
 const { promptFor } = require('./prompts');
-const { receiptOf } = require('./eval-money');
+const { receiptOf } = require('./receipts');
+// What a run cost (a spending cap's typed receipt), apart from receiptOf above (which model answered).
+const { receiptOf: costReceiptOf } = require('./eval-money');
 
 class BenchAiError extends Error {
     constructor(status, code, detail) {
@@ -201,7 +203,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             const e = r.error || {};
             // A failed run can still have cost money: its own receipt says what (a known cost, or none at all).
             throw Object.assign(new BenchAiError(502, 'ai.run_failed', `The AI run ${r.id || '?'} ${r.status || 'did not finish'}${e.code ? ` (${e.code}: ${e.detail || ''})` : ''}.`),
-                { receipt: receiptOf(r), run_id: r.id || null });
+                { cost_receipt: costReceiptOf(r), run_id: r.id || null });
         }
         return { run: r, ms: msOf(r, Date.now() - startedAt) };
     }
@@ -219,7 +221,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
 
     function withReceipt(err, rec, runId) {
         const e = err instanceof Error ? err : new BenchAiError(502, 'ai.failed', String(err));
-        if (!e.receipt) e.receipt = rec || { cost: 'unknown', nano: null, reason: 'no_answer' };
+        if (!e.cost_receipt) e.cost_receipt = rec || { cost: 'unknown', nano: null, reason: 'no_answer' };
         if (e.run_id == null) e.run_id = runId || null;
         return e;
     }
@@ -267,7 +269,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             throw withReceipt(err, null, first && first.id ? first.id : null);
         }
         const text = textOf(run.output);
-        if (!text.trim()) throw withReceipt(new BenchAiError(502, 'ai.empty', `The AI run ${run.id} returned no output.`), receiptOf(run), run.id || null);
+        if (!text.trim()) throw withReceipt(new BenchAiError(502, 'ai.empty', `The AI run ${run.id} returned no output.`), costReceiptOf(run), run.id || null);
         const usage = run.usage || {};
         const prov = run.provenance || {};
         const tokens = usage.tokens && typeof usage.tokens === 'object'
@@ -276,8 +278,11 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
                 : (Number(usage.tokens_in) || 0) + (Number(usage.tokens_out) || 0)
                     || (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0)
                     || (Number(run.tokens) || 0);
-        const model = String(prov.model || run.model || (run.output && run.output.model) || (slot && slot.model) || 'unknown').slice(0, 120);
-        const provider = String(prov.provider || run.provider || (slot && slot.provider) || 'ai').slice(0, 80);
+        // What OpenVibe.AI's provenance says ran, beside what the slot asked for. The label is that verified identity
+        // or 'unknown': never the slot's own name, the run's echo of the request or the answer's own text.
+        const receipt = receiptOf(slot, { provider: prov.provider, model: prov.model, synthetic: run.synthetic === true || prov.synthetic === true });
+        const model = receipt.ran ? receipt.ran.model : 'unknown';
+        const provider = receipt.ran ? receipt.ran.provider : 'ai';
         const ui_check = run.ui_check || (run.output && run.output.ui_check) || null;
         const html = /html_page/.test(kind || '') ? sanitizeHtml(text, { maxBytes: ai.maxHtmlBytes }) : text;
         // A showcase entry renders from its type's field (render.js payloadFor): { html } for a page that runs in the
@@ -286,8 +291,9 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         return {
             payload,
             html,
-            // The typed receipt a spending cap reads: cost_usd below falls back to 0 for the boards, a cap must not.
-            receipt: receiptOf(run),
+            // The typed cost receipt a spending cap reads: cost_usd below falls back to 0 for the boards, a cap must
+            // not. Its own key: `receipt` (spread below) is which model answered.
+            cost_receipt: costReceiptOf(run),
             cost_usd: Number(usage.cost_usd != null ? usage.cost_usd
                 : usage.cost != null ? usage.cost
                     : run.cost_usd != null ? run.cost_usd
@@ -298,6 +304,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             provider,
             ui_check,
             run_id: run.id || null,
+            ...receipt,
         };
     }
 
@@ -309,7 +316,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         const body = await call('GET', `/api/v1/runs/${encodeURIComponent(String(runId))}`);
         const r = body && body.run ? body.run : body;
         const final = Boolean(r && r.status && !['queued', 'running'].includes(r.status));
-        return { final, receipt: final ? receiptOf(r) : { cost: 'unknown', nano: null, reason: 'pending' } };
+        return { final, receipt: final ? costReceiptOf(r) : { cost: 'unknown', nano: null, reason: 'pending' } };
     }
 
     /** The market feed: every own-page model and provider offer, with its price and open-weights flag. */

@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const { PRIVATE_KIND_IDS } = require('../kinds');
 const money = require('./eval-money');
+const { failedReceipt } = require('./receipts');
 
 /**
  * Bench's generation workers. A round (or private eval run) is created as `queued`; this loop claims it, asks
@@ -50,6 +51,7 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                 const entry = await bench.addEntry({
                     roundId: round.id, provider: out.provider, model: out.model,
                     route: { provider: out.provider, model: out.model },
+                    receipt: { requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported' },
                     payload: out.payload, costUsd: out.cost_usd, ms: out.ms, tokens: out.tokens,
                     uiCheck: out.ui_check, runId: out.run_id,
                 });
@@ -62,6 +64,7 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                     provider: String((slot && slot.provider) || 'ai').slice(0,80),
                     model: String((slot && slot.model) || 'unknown').slice(0,120),
                     route: { provider: slot && slot.provider, model: slot && slot.model },
+                    receipt: failedReceipt(slot),
                     payload: {}, error: detail,
                 });
             }
@@ -208,7 +211,8 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
                     else if (st.spent + ceiling > cap) skip = 'spending_cap';
                 }
                 if (skip && inFlight) {
-                    st.results[i] = { task: text, offer, state: 'skipped', skipped: skip, key, cost: 'unknown', cost_usd: null, cost_reason: 'not_resent' };
+                    // Its first send may have answered, and which model did is not known: never claimed, never 'no_answer'.
+                    st.results[i] = { task: text, offer, state: 'skipped', skipped: skip, key, ...failedReceipt(offer), receipt: 'unreported', cost: 'unknown', cost_usd: null, cost_reason: 'not_resent' };
                     st.unknown += 1;
                     st.held = 0;
                     if (cap != null) { st.results[i].ends_run = 'cost_unknown'; stop = stop || 'cost_unknown'; }
@@ -232,15 +236,17 @@ function createBenchJobs({ s, bench, ai, config, log = console }) {
             } catch (err) {
                 failure = err;
             }
-            let receipt = (out ? out.receipt : failure && failure.receipt) || { cost: 'unknown', nano: null, reason: 'no_receipt' };
+            // The cost receipt (cost_receipt); `receipt` on the answer is which model answered (receipts.js).
+            let receipt = (out ? out.cost_receipt : failure && failure.cost_receipt) || { cost: 'unknown', nano: null, reason: 'no_receipt' };
             // A task resent after a restart was sent before: a refusal now (a key conflict after an upgrade, a 4xx,
             // AI switched off) says nothing of what the first send ran and cost, so it is not a known 0.
             if (prev && prev.state === 'started' && !out && !(failure && failure.run_id) && receipt.cost === 'known') {
                 receipt = { cost: 'unknown', nano: null, reason: 'resend_refused' };
             }
             const entry = out
-                ? { task: text, offer, state: 'done', provider: out.provider, model: out.model, payload: out.payload, ms: out.ms }
-                : { task: text, offer, state: 'error', error: String((failure && (failure.detail || failure.message)) || failure).slice(0, ERROR_MAX) };
+                // The model asked for (offer, requested) and the one OpenVibe.AI says answered (provider/model, ran) stay apart.
+                ? { task: text, offer, state: 'done', provider: out.provider, model: out.model, requested: out.requested || null, ran: out.ran || null, receipt: out.receipt || 'unreported', payload: out.payload, ms: out.ms }
+                : { task: text, offer, state: 'error', ...failedReceipt(offer), error: String((failure && (failure.detail || failure.message)) || failure).slice(0, ERROR_MAX) };
             entry.key = key;
             entry.ai_run_id = (out ? out.run_id : failure && failure.run_id) || null;
             if (ceiling != null) { entry.ceiling_nano = ceiling; entry.ceiling_usd = money.usdOf(ceiling); }
