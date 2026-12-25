@@ -677,6 +677,25 @@ function msText(x) {
 const benchSpeedCell = (x) => value(x) == null ? '—' : `<span title="${esc(`${value(x)} ms from Bench`)}">${esc(msText(x))}</span>`;
 const benchShare = (x) => { const n = value(x); return n == null ? '—' : `${Math.round(n * 100)}%`; };
 const lastRunText = (x) => x ? `Last run ${dayTime(x)}` : 'No runs yet';
+// The model a published run says answered, beside the one it was asked for (plan 275, Bench's `runModels`). A submitted
+// run is not checked and a run that did not say is a dash, never read as the model asked for; another model is flagged.
+const { runModels } = require('./bench/server/bench/tickets');
+const runRanCell = (r) => {
+    const m = runModels(r);
+    if (!m.checked) return `<span title="${esc('a submitted run: which model answered is not checked')}">—</span>`;
+    // A ticket fell back, but the run names no full list of what answered: the swap is flagged, never a "did not say".
+    if (!m.ran.length && m.other) return `<span class="ai-cell"><span class="ai-ran ai-flag" title="${esc(m.others.length ? `a task fell back to ${m.others.join(', ')}; the run did not name the model of every task` : 'a task fell back to another model the run did not name')}">not the model asked for</span></span>`;
+    if (!m.ran.length) return `<span title="${esc('the run did not say which model answered')}">—</span>`;
+    const names = m.ran.map((x) => `<span class="ai-ran">${esc(x).replace(/\//g, '/<wbr>')}</span>`).join('');
+    return `<span class="ai-cell">${names}${m.other ? '<span class="ai-ran ai-flag">not the model asked for</span>' : ''}</span>`;
+};
+const RAN_NOTE = '<p class="ai-fine">Model is the model each run was asked to run. Model that ran is the one the run says answered, checked on verified runs only; a dash means the run did not say, or was submitted.</p>';
+const LATEST_COLUMNS = [
+    { key: 'model', label: 'Model', primary: true, html: true }, { key: 'ran', label: 'Model that ran', html: true },
+    { key: 'score', label: 'Score', num: true, html: true }, { key: 'cost', label: 'Cost', num: true, html: true },
+    { key: 'speed', label: 'Time', num: true, html: true }, { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
+];
+const latestRow = (r) => ({ model: modelLink(r.model), ran: runRanCell(r), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) });
 const provenanceCell = (p) => p === 'verified' ? '<span class="ai-fine">verified</span>' : p === 'submitted' ? '<span class="ai-flag">submitted</span>' : '—';
 const byKindFromOverview = (overview) => {
     const map = new Map();
@@ -798,14 +817,7 @@ function boardPage(data = {}) {
                 { key: 'cost', label: 'Cost/run', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
             ], rows: rows.map((r) => ({ m: modelLink(r.subject), q: `<span title="95% interval ${esc(`${r.ci_lower}–${r.ci_upper}`)}">${esc(r.elo == null ? '—' : Math.round(r.elo))}</span>`, games: r.games, won: benchShare(r.win_rate), cost: moneyCell(r.median_cost_usd), speed: benchSpeedCell(r.median_ms) })) });
     }
-    const lastRunTable = latestRows.length ? kit.table({
-        caption: 'Latest runs of this kind', columns: [
-            { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
-            { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
-        ],
-        rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),
-    }) : '<p class="ai-fine">No run of this task kind has been published yet.</p>';
+    const lastRunTable = latestRows.length ? kit.table({ caption: 'Latest runs of this kind', columns: LATEST_COLUMNS, rows: latestRows.map(latestRow) }) + RAN_NOTE : '<p class="ai-fine">No run of this task kind has been published yet.</p>';
     const head = kit.head({ title: name, sub: kind ? `${roomName(kind.room)} · ${howRated(kind)}${kindLast ? ` · ${lastRunText(kindLast)}` : ''}` : 'Bench results', back: { href: '/ai', label: 'AI' },
         tabs: played(rows) ? kit.tabs({ base: `/ai/${encodeURIComponent(kindId)}`, items: TABS, active: tab, label: 'Board view' }) : '' });
     const body = head + benchState(data.stale)
@@ -929,14 +941,7 @@ function benchmarkPage(data = {}) {
             solved: moneyCell(e.cost_per_solved), last: e.last_run ? esc(dayTime(e.last_run)) : '—',
         })),
     }) : kit.empty({ icon: 'trophy', title: 'No verified results yet', text: 'This benchmark has no verified run yet. Submitted runs are labelled on the latest-runs list and never mixed into the ranking.' });
-    const latestTable = latestRows.length ? kit.table({
-        caption: 'Latest runs', columns: [
-            { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
-            { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
-        ],
-        rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),
-    }) : '<p class="ai-fine">No run has been published on this benchmark yet.</p>';
+    const latestTable = latestRows.length ? kit.table({ caption: 'Latest runs', columns: LATEST_COLUMNS, rows: latestRows.map(latestRow) }) + RAN_NOTE : '<p class="ai-fine">No run has been published on this benchmark yet.</p>';
     const body = kit.head({ title: meta.title, sub: `${meta.kind || 'Benchmark'}${version ? ` · version ${version}` : ''} · ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'} · ${lastRunText(last)}`, back: { href: '/ai', label: 'AI' }, sticky: false })
         + benchState(data.stale)
         + (meta.description ? `<p class="ai-lede">${esc(meta.description)}</p>` : '')
@@ -1126,7 +1131,12 @@ function rss({ runs, overview, base = 'https://openvibe.compare' } = {}) {
         const cost = r.cost_usd == null ? 'cost not given' : `$${Number(r.cost_usd).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`;
         const speed = r.ms == null ? 'time not given' : `${Math.round(Number(r.ms))} ms`;
         const at = Date.parse(r.created_at);
-        return `<item><title>${xml(title)}</title><link>${xml(link)}</link><guid isPermaLink="false">${xml(r.id)}</guid>${Number.isFinite(at) ? `<pubDate>${new Date(at).toUTCString()}</pubDate>` : ''}<description>${xml(`${r.model} scored ${score} on ${titles.get(r.benchmark_id) || r.benchmark_id}, for ${cost} in ${speed} (${r.provenance || 'run'}).`)}</description></item>`;
+        // A verified run that says another model answered is not that model's result: the item says so (plan 275).
+        const ran = runModels(r);
+        const swap = !ran.other ? '' : ran.others.length
+            ? ` The run says ${ran.others.join(', ')} answered in place of ${r.model}${ran.partly ? ' on some tasks' : ''}.`
+            : ` The run says another model answered in place of ${r.model} on at least one task.`;
+        return `<item><title>${xml(title)}</title><link>${xml(link)}</link><guid isPermaLink="false">${xml(r.id)}</guid>${Number.isFinite(at) ? `<pubDate>${new Date(at).toUTCString()}</pubDate>` : ''}<description>${xml(`${r.model} scored ${score} on ${titles.get(r.benchmark_id) || r.benchmark_id}, for ${cost} in ${speed} (${r.provenance || 'run'}).${swap}`)}</description></item>`;
     }).join('');
     const newest = list.length ? Date.parse(list[0].created_at) : NaN;
     return `<?xml version="1.0" encoding="UTF-8"?>
