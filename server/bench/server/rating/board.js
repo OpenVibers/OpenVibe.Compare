@@ -14,13 +14,14 @@
  *
  * A vote on two answers OpenVibe.AI reported as the same model (exact, or the same id under another provider's prefix,
  * the matchmaker's sameModel) is not a game: it stays in bench_judgements, but not in the board, its vote counts, the
- * voter weights or the open dump.
+ * voter weights or the open dump. Nor is a vote where one side is "unknown": OpenVibe.AI did not say which model
+ * wrote it (the matchmaker's ratedPair).
  */
 
 const style = require('./style');
 // Private kinds' votes (live.clip) are never in the open vote dump or the public ratings.
 const { PRIVATE_KIND_IDS } = require('../kinds');
-const { sameModel } = require('../bench/matchmaker');
+const { ratedPair } = require('../bench/matchmaker');
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 
@@ -37,7 +38,7 @@ async function loadVotes(db) {
           ORDER BY j.at, j.id`, [PRIVATE_KIND_IDS]);
     const out = [];
     for (const row of rows) {
-        if (!row.left_model || !row.right_model || sameModel(row.left_model, row.right_model)) continue;
+        if (!ratedPair(row.left_model, row.right_model)) continue;
         const left = styleOf(row.left_payload, row.left_length, row.left_markup);
         const right = styleOf(row.right_payload, row.right_length, row.right_markup);
         out.push({

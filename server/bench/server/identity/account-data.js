@@ -40,6 +40,8 @@ const TABLES = [
     { table: 'bench_imports', subject: 'owner', file: 'bench_imports.json', erase: 'delete' },
     // The human-time estimates they entered on a task (B13): theirs, one per task, exported and erased with them.
     { table: 'bench_task_estimates', subject: 'subject', file: 'bench_task_estimates.json', erase: 'delete' },
+    // The spending caps they set on the runs they started on openvibe.codes: theirs, exported and erased with them.
+    { table: 'bench_run_caps', subject: 'subject', file: 'bench_run_caps.json', erase: 'delete' },
 ];
 
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang

@@ -11,9 +11,10 @@
 const express = require('express');
 const { asyncRouter } = require('./router');
 const renderLib = require('../bench/render');
-const { kindById, SHOWCASE_KIND_IDS } = require('../kinds');
+const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
 const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
+const { firstRatedPair } = require('../bench/matchmaker');
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 /** How many frames may be live at once. */
@@ -38,7 +39,8 @@ function screenshotOf(uiCheck) {
 
 async function loadGallery(ctx, { kind = 'all', model = '', price = null, order = 'new', limit = 60 } = {}) {
     const db = ctx.s.db;
-    const kinds = kind && kind !== 'all' ? [String(kind)] : SHOWCASE_KIND_IDS;
+    // A private kind (live.clip) is never in the gallery, even when asked for by name: the showcase pairs' own rule.
+    const kinds = kind && kind !== 'all' ? (isPrivateKind(String(kind)) ? [] : [String(kind)]) : SHOWCASE_KIND_IDS;
     const rows = await db.many(
         `SELECT r.id, r.kind_id, r.created_at, t.prompt,
             (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.judge = 'human_pairwise') AS votes,
@@ -53,9 +55,11 @@ async function loadGallery(ctx, { kind = 'all', model = '', price = null, order 
     const out = [];
     for (const r of rows) {
         if (num(r.entries) < 2) continue;
-        const entries = await db.many(
-            'SELECT id, provider, model, cost_usd, ms, ui_check FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 2',
+        const good = await db.many(
+            'SELECT id, provider, model, cost_usd, ms, ui_check FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id',
             [r.id]);
+        // The card shows the pair its "Open side by side" page shows (the showcase's firstRatedPair), when it has one.
+        const entries = firstRatedPair(good) || good.slice(0, 2);
         if (entries.length < 2) continue;
         const k = kindById(r.kind_id);
         out.push({

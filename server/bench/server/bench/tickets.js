@@ -42,6 +42,8 @@
  * the dear models. A suite runs only when a caller says `--run`; nothing here is scheduled.
  */
 
+const { sameModel } = require('./matchmaker');
+
 const TRIAL_MIN = 3;
 const TRIAL_MAX = 5;
 const FORMAT = 'bench.codes-ticket-suite@1';
@@ -303,6 +305,8 @@ function scoreTicket(trials) {
 
 const RAN_STATUSES = new Set(['verified', 'fallback']);
 const ranName = (m) => (typeof m === 'string' ? m.trim().slice(0, 200) : '');
+/** A ticket's evidence that names the model that answered it (a status that ran, and at least one model name). */
+const namedModel = (m) => Boolean(m) && RAN_STATUSES.has(m.status) && Array.isArray(m.actual_models) && m.actual_models.some((x) => ranName(x));
 
 /**
  * The models a run says answered its tickets: `route.ran` when it names one. The runner leaves `ran` null when the
@@ -314,9 +318,79 @@ function ranModelsOf(route) {
     const one = ranName(route?.ran);
     if (one) return [one];
     const list = Array.isArray(route?.task_models) ? route.task_models : [];
-    const said = (m) => m && RAN_STATUSES.has(m.status) && Array.isArray(m.actual_models) && m.actual_models.some((x) => ranName(x));
-    if (!list.length || !list.every(said)) return [];
+    if (!list.length || !list.every(namedModel)) return [];
     return [...new Set(list.flatMap((m) => m.actual_models.map(ranName)).filter(Boolean))].slice(0, 20);
+}
+
+/**
+ * A run's model evidence for only some of its tickets (a monthly set that leaves the older ones out). The runner stores
+ * one `task_models` entry per ticket; when every kept ticket has one, `models_verified` and `ran` are worked out again
+ * over the kept entries, so a fallback on a left-out ticket does not fail the kept ones. Clearing a failure needs
+ * evidence: a kept ticket is verified only when its entry says `verified` and names the model that ran, and `ran` names
+ * a model only when every kept entry named one and they agree. When a kept ticket has no entry (a run stored before the
+ * field, or a partial list), the run's own `models_verified` is kept (an unverified run stays unverified), but it names
+ * no model: its `ran` and the left-out tickets' entries may name a model that never answered a scored ticket.
+ */
+function scopeRoute(route, taskIds) {
+    if (!route || typeof route !== 'object' || !Array.isArray(route.task_models)) return route;
+    const ids = new Set([...taskIds].map(String));
+    const kept = route.task_models.filter((m) => m && ids.has(String(m.task_id)));
+    const covered = new Set(kept.map((m) => String(m.task_id)));
+    if (!ids.size || [...ids].some((id) => !covered.has(id))) return { ...route, ran: null, task_models: [] };
+    const named = kept.every(namedModel);
+    const actual = named ? [...new Set(kept.flatMap((m) => m.actual_models.map(ranName)).filter(Boolean))] : [];
+    return {
+        ...route,
+        ran: actual.length === 1 ? actual[0] : null,
+        models_verified: named && kept.every((m) => m.status === 'verified'),
+        task_models: kept,
+    };
+}
+
+/**
+ * Whether a stored task result is a trial: it has a score, or it is a confirmed failed attempt (the runner scores it
+ * 0). A task with neither a score nor the mark says nothing. scoreRuns and the rankings' before-the-cutoff read both
+ * ask this, so a row the scorer would not count cannot make a later trial warm.
+ */
+function isTicketTrial(task) {
+    return Boolean(task) && (task.score != null || task.failed === true);
+}
+
+/**
+ * The key of one ticket's trials in one session for one model and effort. `startedBefore` in scoreRuns is a Set of
+ * these: pairs whose session already ran the ticket before the rows given (a `since` cutoff fell inside the session),
+ * so none of their trials here is that session's cold one.
+ */
+function sessionTicketKey(session, model, effort, taskId) {
+    const s = session == null || session === '' ? null : String(session);
+    return JSON.stringify([s, String(model), effort == null ? 'default' : String(effort), String(taskId)]);
+}
+
+/**
+ * What a published run says about its model (plan 275): the model it was asked to run, the models it says answered,
+ * and whether one of them is another model. Only a verified run is read: a submitted run's route is the uploader's own
+ * word. The tickets' evidence decides a swap when the run has it (the runner compared each answer with the model it
+ * expected, so `local` answered by its own server is no swap); without it, each answering model is compared with the
+ * asked one, a provider prefix aside. A run that did not say has no answering model and no swap: nothing is guessed.
+ * A ticket that fell back is the run saying another model answered, even when it could not name that model or another
+ * ticket said nothing: `other` with `ran` empty. `others` are the models named in place of the asked one, and `partly`
+ * says the asked model may have answered the rest.
+ */
+function runModels(run) {
+    const asked = ranName(run && run.model);
+    if (!run || run.provenance !== 'verified') return { asked, ran: [], others: [], checked: false, other: false, partly: false };
+    const route = run.route && typeof run.route === 'object' ? run.route : {};
+    // A name that is no model id (`unknown`, `auto`, empty) says nothing about which model answered.
+    const ran = ranModelsOf(route).filter((m) => modelId(m));
+    const evidence = Array.isArray(route.task_models) ? route.task_models : [];
+    const differs = (m) => !modelMatches(asked, m) && !sameModel(asked, m);
+    const fellBack = evidence.filter((m) => m && m.status === 'fallback');
+    const other = evidence.length ? fellBack.length > 0 : ran.some(differs);
+    const others = !other ? [] : evidence.length
+        ? [...new Set(fellBack.flatMap((m) => (Array.isArray(m.actual_models) ? m.actual_models.map(ranName) : [])).filter((m) => modelId(m) && differs(m)))].slice(0, 20)
+        : ran.filter(differs);
+    const partly = other && (evidence.length ? fellBack.length < evidence.length : others.length < ran.length);
+    return { asked, ran, others, checked: true, other, partly };
 }
 
 /**
@@ -332,7 +406,7 @@ function ranModelsOf(route) {
  * `k` is the smallest number of trials any ticket got; a ticket with fewer trials than k cannot pass^k. A group
  * with fewer than three trials says so (`insufficient_trials`) instead of pretending to be a gate result.
  */
-function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
+function scoreRuns(runs, tasksByRun, { effort = null, startedBefore = null } = {}) {
     const groups = new Map();
     for (const run of runs) {
         if (!run) continue;
@@ -357,13 +431,13 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             const failed = typeof task.failed === 'boolean' ? task.failed : null;
             // A confirmed failed attempt counts even without a score: it is a trial that did not solve the ticket
             // (the runner scores it 0) and a failed attempt. A task with neither a score nor the mark says nothing.
-            if (task.score == null && failed !== true) continue;
+            if (!isTicketTrial({ score: task.score, failed })) continue;
             const id = String(task.task_id);
             if (!group.trialsByTicket.has(id)) group.trialsByTicket.set(id, []);
             group.trialsByTicket.get(id).push({
                 score: task.score == null ? 0 : num(task.score), cost_usd: numOrNull(task.cost_usd), ms: numOrNull(task.ms),
                 [USD_ATOMS]: task[USD_ATOMS] ?? decimalUsdAtoms(task.cost_usd_exact),
-                tokens: numOrNull(task.tokens), run: run.id,
+                tokens: numOrNull(task.tokens), run: run.id, session: run.session == null || run.session === '' ? null : String(run.session),
                 at: Number.isFinite(at) ? at : 0, failed,
             });
         }
@@ -377,8 +451,22 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
         const passedPairs = perTicket.reduce((n, t) => n + t.passes, 0);
         const fullyPassed = perTicket.filter((t) => t.trials >= kk && t.pass_at_k).length;
         const solved = perTicket.filter((t) => t.passes > 0).length;
-        // Fresh/mixed API replies may present trials out of order. Order a copy per ticket, leaving the gate inputs intact.
-        const trials = [...group.trialsByTicket.values()].map((list) => [...list].sort((a, b) => a.at - b.at));
+        // A session starts cold once per ticket: the first trial of each (ticket, session) is cold, its later trials
+        // warm, so stored rows from several sessions are not read as one long warm streak. Fresh/mixed API replies may
+        // present trials out of order: order a copy, leaving the gate inputs intact. Runs without a session share one.
+        // A session that ran the ticket before these rows (`startedBefore`) has its cold trial outside them: all warm.
+        const trials = [...group.trialsByTicket.entries()].flatMap(([id, list]) => {
+            const bySession = new Map();
+            for (const t of list) {
+                if (!bySession.has(t.session)) bySession.set(t.session, []);
+                bySession.get(t.session).push(t);
+            }
+            return [...bySession.entries()].map(([session, s]) => {
+                s.sort((a, b) => a.at - b.at);
+                s.warmOnly = Boolean(startedBefore && startedBefore.has(sessionTicketKey(session, group.model, group.effort, id)));
+                return s;
+            });
+        });
         const marked = trials.flat().filter((t) => t.failed != null);
         const costAtoms = sumUsdAtoms(group.costs);
         const cost = usdOf(costAtoms);
@@ -407,9 +495,10 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
             ran_models: [...group.ran].map(([model, runs]) => ({ model, runs })).sort((a, b) => b.runs - a.runs || a.model.localeCompare(b.model)),
             ran_n: group.ranN,
             failed_attempts: marked.length ? marked.filter((t) => t.failed).length : null,
+            failed_n: marked.length,
             latency: {
-                cold: timeSpread(trials.map((list) => list[0].ms)),
-                warm: timeSpread(trials.flatMap((list) => list.slice(1).map((t) => t.ms))),
+                cold: timeSpread(trials.filter((list) => !list.warmOnly).map((list) => list[0].ms)),
+                warm: timeSpread(trials.flatMap((list) => list.slice(list.warmOnly ? 0 : 1).map((t) => t.ms))),
             },
             insufficient_trials: kk < TRIAL_MIN,
             per_ticket: perTicket.map((t) => ({
@@ -434,11 +523,40 @@ function scoreRuns(runs, tasksByRun, { effort = null } = {}) {
 }
 
 /**
+ * The minimum-sample check beside the gate (CMP-02). A row is not enough data when any attempt failed (crashed, timed
+ * out or gave no result: its cost and time are unknown, so the row's spend and speed cover only the rest), or when its
+ * cold or warm time has fewer than TRIAL_MIN measured trials (no median, so no time to compare). A row without the
+ * latency split says its times were not recorded. An unknown failure count is not zero: a row whose tries carry no
+ * failed mark (runs stored before the mark existed, or published without it) says so, and a row where only some tries
+ * are marked (`failed_n` below `task_trials`) says how many were. It warns; it never turns a verdict into a pass or a
+ * fail. Compare's ticket table reads the same check.
+ */
+function sampleCheck(e) {
+    const warnings = [];
+    const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    const failed = e ? count(e.failed_attempts) : null;
+    const marked = e ? count(e.failed_n) : null, tries = e ? count(e.task_trials) : null;
+    if (failed == null) warnings.push('failed attempts not recorded');
+    else if (failed > 0) warnings.push(`${failed} failed attempt${failed === 1 ? '' : 's'}`);
+    if (failed != null && marked != null && tries != null && marked < tries) warnings.push(`failed mark recorded on only ${marked} of ${tries} tries`);
+    const latency = e && e.latency && typeof e.latency === 'object' ? e.latency : null;
+    if (!latency) warnings.push('times not recorded');
+    else for (const side of ['cold', 'warm']) {
+        const t = latency[side] && typeof latency[side] === 'object' ? latency[side] : {};
+        const n = Number.isSafeInteger(t.n) && t.n >= 0 ? t.n : 0;
+        if (n < TRIAL_MIN || !Number.isFinite(t.median)) warnings.push(`${side} time measured ${n} time${n === 1 ? '' : 's'}, need at least ${TRIAL_MIN}`);
+    }
+    return { enough: warnings.length === 0, warnings };
+}
+
+/**
  * The quality gate over a scoreRuns table (AL8: required before a ladder, role default or harness part changes).
  * The bar is the caller's, never invented here: at least one of min_pass_at_1, min_pass_at_k (each 0-1) or
  * max_cost_per_solved (USD, >= 0) must be set, and every row must meet every set threshold. A row on fewer than
  * TRIAL_MIN trials, or with a metric a set threshold needs unmeasured, is `insufficient` — never a pass, however
- * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free.
+ * good its numbers look — and unmeasured cost under a cost limit fails rather than reading as free. Each verdict also
+ * carries `sample` (sampleCheck: enough, warnings) and the whole carries `enough_data`, so a pass on a row with failed
+ * attempts or too few measured times is marked as not enough data; `ok` is unchanged by it.
  */
 function evaluateGate(entries, thresholds = {}) {
     const read = (key, lo, hi) => {
@@ -489,10 +607,12 @@ function evaluateGate(entries, thresholds = {}) {
             cost_per_solved: e.cost_per_solved == null ? null : e.cost_per_solved,
             verdict: insufficient ? 'insufficient' : reasons.length ? 'fail' : 'pass',
             reasons,
+            sample: sampleCheck(e),
         };
     });
     return {
         ok: verdicts.length > 0 && verdicts.every((v) => v.verdict === 'pass'),
+        enough_data: verdicts.length > 0 && verdicts.every((v) => v.sample.enough),
         thresholds: { min_pass_at_1: minPass1, min_pass_at_k: minPassK, max_cost_per_solved: maxCost,
             ...(exactCap ? { max_cost_per_solved_exact: exactCap.text } : {}) },
         verdicts,
@@ -502,5 +622,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, scopeRoute, isTicketTrial, sessionTicketKey, ranModelsOf, runModels, evaluateGate, sampleCheck, sumMeasured, timeSpread,
 };

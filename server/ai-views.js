@@ -677,6 +677,25 @@ function msText(x) {
 const benchSpeedCell = (x) => value(x) == null ? '—' : `<span title="${esc(`${value(x)} ms from Bench`)}">${esc(msText(x))}</span>`;
 const benchShare = (x) => { const n = value(x); return n == null ? '—' : `${Math.round(n * 100)}%`; };
 const lastRunText = (x) => x ? `Last run ${dayTime(x)}` : 'No runs yet';
+// The model a published run says answered, beside the one it was asked for (plan 275, Bench's `runModels`). A submitted
+// run is not checked and a run that did not say is a dash, never read as the model asked for; another model is flagged.
+const { runModels } = require('./bench/server/bench/tickets');
+const runRanCell = (r) => {
+    const m = runModels(r);
+    if (!m.checked) return `<span title="${esc('a submitted run: which model answered is not checked')}">—</span>`;
+    // A ticket fell back, but the run names no full list of what answered: the swap is flagged, never a "did not say".
+    if (!m.ran.length && m.other) return `<span class="ai-cell"><span class="ai-ran ai-flag" title="${esc(m.others.length ? `a task fell back to ${m.others.join(', ')}; the run did not name the model of every task` : 'a task fell back to another model the run did not name')}">not the model asked for</span></span>`;
+    if (!m.ran.length) return `<span title="${esc('the run did not say which model answered')}">—</span>`;
+    const names = m.ran.map((x) => `<span class="ai-ran">${esc(x).replace(/\//g, '/<wbr>')}</span>`).join('');
+    return `<span class="ai-cell">${names}${m.other ? '<span class="ai-ran ai-flag">not the model asked for</span>' : ''}</span>`;
+};
+const RAN_NOTE = '<p class="ai-fine">Model is the model each run was asked to run. Model that ran is the one the run says answered, checked on verified runs only; a dash means the run did not say, or was submitted.</p>';
+const LATEST_COLUMNS = [
+    { key: 'model', label: 'Model', primary: true, html: true }, { key: 'ran', label: 'Model that ran', html: true },
+    { key: 'score', label: 'Score', num: true, html: true }, { key: 'cost', label: 'Cost', num: true, html: true },
+    { key: 'speed', label: 'Time', num: true, html: true }, { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
+];
+const latestRow = (r) => ({ model: modelLink(r.model), ran: runRanCell(r), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) });
 const provenanceCell = (p) => p === 'verified' ? '<span class="ai-fine">verified</span>' : p === 'submitted' ? '<span class="ai-flag">submitted</span>' : '—';
 const byKindFromOverview = (overview) => {
     const map = new Map();
@@ -734,6 +753,8 @@ function emptyFor(kind) {
 
 function boardPage(data = {}) {
     const { kindId, kind, tab, board: boardRead, cost, kinds, benchmarks, rankings = [], runs, overview } = data;
+    // rankings null: the suite list Bench answered this minute is missing, so no suite's score rows are shown (12-24).
+    const suitesUnread = rankings === null;
     const name = kind && kind.name || kindId;
     const rows = rowsOf(boardRead);
     const lastByKind = byKindFromOverview(readData(overview) || {});
@@ -741,7 +762,7 @@ function boardPage(data = {}) {
     const latest = readData(runs);
     const latestRows = latest && Array.isArray(latest.runs) ? latest.runs : [];
     const list = readData(benchmarks);
-    const kindBenchmarks = list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
+    const kindBenchmarks = !suitesUnread && list && Array.isArray(list.benchmarks) ? list.benchmarks.filter((x) => x.kind === kindId) : [];
     const byModel = new Map();
     kindBenchmarks.forEach((b, i) => {
         const r = readData(rankings[i]);
@@ -765,6 +786,7 @@ function boardPage(data = {}) {
     ], rows: registryRows.map((r) => ({ model: modelLink(r.model), score: scoreText(r.score), runs: r.runs, cost: moneyCell(r.cost), speed: benchSpeedCell(r.speed), last: r.last_run ? esc(dayTime(r.last_run)) : '—' })) }) : '';
     let content;
     if (!boardRead) content = kit.empty({ icon: 'trophy', title: 'Bench is unavailable', text: 'This board comes back as soon as Bench answers.' });
+    else if (!played(rows) && suitesUnread) content = kit.notice({ kind: 'info', text: 'No blind vote on this task kind yet. Its verified runs come back as soon as Bench answers.' });
     else if (!played(rows) && registryRows.length) content = kit.notice({ kind: 'info', text: `No blind vote on this task kind yet. ${registryRows.length} ${registryRows.length === 1 ? 'model has' : 'models have'} verified runs below.` });
     else if (!played(rows)) content = emptyFor(kind);
     else if (tab === 'pareto') {
@@ -795,19 +817,14 @@ function boardPage(data = {}) {
                 { key: 'cost', label: 'Cost/run', num: true, html: true }, { key: 'speed', label: 'Speed/run', num: true, html: true },
             ], rows: rows.map((r) => ({ m: modelLink(r.subject), q: `<span title="95% interval ${esc(`${r.ci_lower}–${r.ci_upper}`)}">${esc(r.elo == null ? '—' : Math.round(r.elo))}</span>`, games: r.games, won: benchShare(r.win_rate), cost: moneyCell(r.median_cost_usd), speed: benchSpeedCell(r.median_ms) })) });
     }
-    const lastRunTable = latestRows.length ? kit.table({
-        caption: 'Latest runs of this kind', columns: [
-            { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
-            { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
-        ],
-        rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),
-    }) : '<p class="ai-fine">No run of this task kind has been published yet.</p>';
+    const lastRunTable = latestRows.length ? kit.table({ caption: 'Latest runs of this kind', columns: LATEST_COLUMNS, rows: latestRows.map(latestRow) }) + RAN_NOTE : '<p class="ai-fine">No run of this task kind has been published yet.</p>';
     const head = kit.head({ title: name, sub: kind ? `${roomName(kind.room)} · ${howRated(kind)}${kindLast ? ` · ${lastRunText(kindLast)}` : ''}` : 'Bench results', back: { href: '/ai', label: 'AI' },
         tabs: played(rows) ? kit.tabs({ base: `/ai/${encodeURIComponent(kindId)}`, items: TABS, active: tab, label: 'Board view' }) : '' });
     const body = head + benchState(data.stale)
         + `<section aria-label="${esc(TABS.find((t) => t.key === tab)?.label || 'Board')}">${content}</section>`
+        + (suitesUnread ? kit.section({ title: 'Verified runs on this task kind', body: kit.notice({ kind: 'info', text: 'The verified runs come back as soon as Bench answers.' }) }) : '')
         + (registryRows.length ? kit.section({ title: 'Verified runs on this task kind', count: registryRows.length, body: (registryRows.length > 1 ? scoreCostChart(registryRows.map((r) => ({ model: r.model, score: r.score, cost_usd: r.cost, ms: r.speed, runs: r.runs, last_run: r.last_run }))) : '') + registryTable }) : '')
+        + ticketSuites(data.tickets)
         + kit.section({ title: 'Latest runs', count: latestRows.length, body: lastRunTable })
         + `<p class="ai-fine">Download the <a href="${BENCH_API}/api/v1/datasets/${encodeURIComponent(kindId)}.jsonl">dataset JSONL</a> from Bench.</p>`
         + mineNote('Ran this task kind yourself?');
@@ -846,6 +863,13 @@ const failedCell = (e) => {
     const why = esc(marked != null && of != null ? `${marked} of ${of} tries marked failed or not` : 'not every try is known to be marked failed or not');
     return f > 0 ? `<span title="${why}">at least ${esc(String(Math.round(f)))}</span>` : `<span title="${why}">—</span>`;
 };
+// The gate's minimum-sample check (Bench's tickets.sampleCheck, one implementation): a row with a failed try, an unknown or
+// partial failed count, or fewer than three timed cold or warm tries is marked not enough data, as the gate's CLI says.
+const { sampleCheck } = require('./bench/server/bench/tickets');
+const sampleFlag = (e) => {
+    const s = sampleCheck(e);
+    return s.enough ? '' : ` <span class="ai-flag" title="${esc(s.warnings.join('; '))}">not enough data</span>`;
+};
 // The model that actually answered (Bench's `ran_models`, from each run's route) beside the one asked for. A run
 // that did not say is never guessed as the asked model: a dash when none said, "on n of m runs" when only some did.
 const ranCell = (e) => {
@@ -859,11 +883,11 @@ const ranCell = (e) => {
     const part = of ? `<span class="ai-fine ai-ran">${esc(of)}</span>` : '';
     return `<span class="ai-cell">${names}${part}</span>`;
 };
-function ticketBoard(read) {
+function ticketBoard(read, { title = 'Whole tickets', lead = '' } = {}) {
     if (read === undefined) return '';
     const r = readData(read);
     const entries = r && r.rankings && Array.isArray(r.rankings.entries) ? r.rankings.entries : null;
-    const note = '<p class="ai-fine">Model that ran is the model each run says answered, which can differ from the one asked for; a dash means no run said. Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured.</p>';
+    const note = '<p class="ai-fine">Model that ran is the model each run says answered, which can differ from the one asked for; a dash means no run said. Tries per ticket is the fewest to the most any ticket got. Pass rate is the share of all tries that passed; all passed is the share of tickets that passed every try. Cost per solved is every try\'s cost over the tickets solved at least once, shown only when every run\'s cost was measured. Failed tries is exact only when every try was marked; otherwise it is at least the failures seen, or a dash. Cold is each ticket\'s first try, warm the repeats: the median, with the middle half (IQR) under it. A dash means not measured. Not enough data marks a row with a failed try, failed tries not recorded on every try, or fewer than three timed cold or warm tries, as the quality gate does.</p>';
     const body = entries === null
         ? kit.notice({ kind: 'info', text: 'The ticket table comes back as soon as Bench answers.' })
         : !entries.length ? '<p class="ai-fine">No ticket suite has been run yet.</p>'
@@ -873,11 +897,18 @@ function ticketBoard(read) {
                 { key: 'per', label: 'Cost per solved', num: true, html: true }, { key: 'failed', label: 'Failed tries', num: true, html: true },
                 { key: 'cold', label: 'Cold time', num: true, html: true }, { key: 'warm', label: 'Warm time', num: true, html: true },
             ], rows: entries.map((e) => ({
-                model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}`,
+                model: `${modelLink(e.model)}${e.effort ? ` <span class="ai-fine">effort ${esc(e.effort)}</span>` : ''}${e.insufficient_trials ? ' <span class="ai-flag">under 3 tries</span>' : ''}${sampleFlag(e)}`,
                 ran: ranCell(e), k: triesCell(e), pass: benchShare(e.pass_at_1), all: benchShare(e.pass_at_k), per: costPerSolvedCell(e),
                 failed: failedCell(e), cold: timeSpreadCell(e.latency && e.latency.cold), warm: timeSpreadCell(e.latency && e.latency.warm),
             })) }) + note;
-    return kit.section({ title: 'Whole tickets', count: entries ? entries.length : null, body });
+    return kit.section({ title, count: entries ? entries.length : null, body: lead + body });
+}
+// The codes.ticket kind board: the same table once per ticket suite, each linked to its own page. A suite list that
+// could not be read says so; it is never shown as "no suites".
+function ticketSuites(suites) {
+    if (suites === undefined) return '';
+    if (suites === null) return kit.section({ title: 'Whole tickets', body: kit.notice({ kind: 'info', text: 'The ticket tables come back as soon as Bench answers.' }) });
+    return suites.map((s) => ticketBoard(s.read || null, { title: `Whole tickets: ${s.title || s.id}`, lead: `<p class="ai-fine ai-suite-link"><a href="/ai/${encodeURIComponent(s.id)}">Open this suite</a></p>` })).join('');
 }
 
 function benchmarkPage(data = {}) {
@@ -910,14 +941,7 @@ function benchmarkPage(data = {}) {
             solved: moneyCell(e.cost_per_solved), last: e.last_run ? esc(dayTime(e.last_run)) : '—',
         })),
     }) : kit.empty({ icon: 'trophy', title: 'No verified results yet', text: 'This benchmark has no verified run yet. Submitted runs are labelled on the latest-runs list and never mixed into the ranking.' });
-    const latestTable = latestRows.length ? kit.table({
-        caption: 'Latest runs', columns: [
-            { key: 'model', label: 'Model', primary: true, html: true }, { key: 'score', label: 'Score', num: true, html: true },
-            { key: 'cost', label: 'Cost', num: true, html: true }, { key: 'speed', label: 'Time', num: true, html: true },
-            { key: 'when', label: 'Published', html: true }, { key: 'how', label: 'How', html: true },
-        ],
-        rows: latestRows.map((r) => ({ model: modelLink(r.model), score: scoreCell(r.score), cost: usd(r.cost_usd), speed: benchSpeedCell(r.ms), when: esc(dayTime(r.created_at)), how: provenanceCell(r.provenance) })),
-    }) : '<p class="ai-fine">No run has been published on this benchmark yet.</p>';
+    const latestTable = latestRows.length ? kit.table({ caption: 'Latest runs', columns: LATEST_COLUMNS, rows: latestRows.map(latestRow) }) + RAN_NOTE : '<p class="ai-fine">No run has been published on this benchmark yet.</p>';
     const body = kit.head({ title: meta.title, sub: `${meta.kind || 'Benchmark'}${version ? ` · version ${version}` : ''} · ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'} · ${lastRunText(last)}`, back: { href: '/ai', label: 'AI' }, sticky: false })
         + benchState(data.stale)
         + (meta.description ? `<p class="ai-lede">${esc(meta.description)}</p>` : '')
@@ -1107,7 +1131,12 @@ function rss({ runs, overview, base = 'https://openvibe.compare' } = {}) {
         const cost = r.cost_usd == null ? 'cost not given' : `$${Number(r.cost_usd).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`;
         const speed = r.ms == null ? 'time not given' : `${Math.round(Number(r.ms))} ms`;
         const at = Date.parse(r.created_at);
-        return `<item><title>${xml(title)}</title><link>${xml(link)}</link><guid isPermaLink="false">${xml(r.id)}</guid>${Number.isFinite(at) ? `<pubDate>${new Date(at).toUTCString()}</pubDate>` : ''}<description>${xml(`${r.model} scored ${score} on ${titles.get(r.benchmark_id) || r.benchmark_id}, for ${cost} in ${speed} (${r.provenance || 'run'}).`)}</description></item>`;
+        // A verified run that says another model answered is not that model's result: the item says so (plan 275).
+        const ran = runModels(r);
+        const swap = !ran.other ? '' : ran.others.length
+            ? ` The run says ${ran.others.join(', ')} answered in place of ${r.model}${ran.partly ? ' on some tasks' : ''}.`
+            : ` The run says another model answered in place of ${r.model} on at least one task.`;
+        return `<item><title>${xml(title)}</title><link>${xml(link)}</link><guid isPermaLink="false">${xml(r.id)}</guid>${Number.isFinite(at) ? `<pubDate>${new Date(at).toUTCString()}</pubDate>` : ''}<description>${xml(`${r.model} scored ${score} on ${titles.get(r.benchmark_id) || r.benchmark_id}, for ${cost} in ${speed} (${r.provenance || 'run'}).${swap}`)}</description></item>`;
     }).join('');
     const newest = list.length ? Date.parse(list[0].created_at) : NaN;
     return `<?xml version="1.0" encoding="UTF-8"?>

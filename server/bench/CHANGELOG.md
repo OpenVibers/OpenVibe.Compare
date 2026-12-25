@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A ticket suite refuses deepseek-flash without the Exchange (CMP-02).** `DEEPSEEK_API_KEY` alone sent the Codes
+  harness straight to api.deepseek.com, which sends no OpenVibe receipt, so every deepseek-flash trial scored 0. The
+  executor now asks the harness where its deepseek agent goes and refuses anything but the Exchange before it clones;
+  `ticket-suite.js --run` refuses the same before a benchmark is made or a trial runs, and names
+  `OPENVIBE_EXCHANGE_KEY`. A direct `DEEPSEEK_BASE_URL` at OpenVibe.AI sends receipts and still runs; a harness that
+  fails while saying where the agent goes (even without a message) is refused. An executor that fails now exits 1
+  with its reason on stderr, so the suite counts a failed attempt instead of an ordinary 0.
+
+- **The gate warns when a row is not enough data (CMP-02).** Each gate verdict now carries `sample`
+  (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three
+  measured cold or warm times, is marked as not enough data; the CLI adds `not enough data (…)` to the row's line
+  and prints `gate sample: NOT ENOUGH DATA` before `gate: PASS`/`gate: FAIL`. It is a warning: verdicts, `ok` and
+  the exit code are unchanged. A row whose failed count is unknown (no try marked) or partial (`failed_n`, new on
+  the tickets row, below `task_trials`) is not enough data either, and Compare's whole-ticket table marks the same rows.
+
 - **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
   runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
   a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
@@ -31,7 +46,10 @@
   or token count the executor did not report: it stays null, so a crashed trial cannot make a model look free or
   fast, and the run's total and cost per solved are null over it. An attempt that threw, printed no result or says
   `failed: true` counts as not solved and as a failed attempt (`failed_attempts`); `route.ran` is the model the
-  executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial) and
+  executor says actually ran, else null. The ticket table adds `latency.cold` (each ticket's first trial in each session; with `since`, none for a session
+  that ran the ticket before the cutoff, counting only stored tasks the table counts as trials; on dated tickets `since` scores
+  only the tickets added in that month, with each run's cost, time and tokens summed over them and its model evidence read from them alone: an entry that names no model clears no failure, and a run without
+  an entry for each of them names no model) and
   `latency.warm` (the repeats), each with n, median, quartiles and IQR, which need three measured times.
 
 - **The matchmaker for battles.** A battle no longer takes a random finished round and always puts its first entry on
