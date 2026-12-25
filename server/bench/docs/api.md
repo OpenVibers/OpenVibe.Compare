@@ -9,10 +9,11 @@ capabilities. A session write must come from bench.openvibe.services itself.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/benchmarks` | a person, or `bench.benchmark.write` | Create a benchmark (a draft). |
-| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused once a run names it. |
+| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused (`409 bench.version_frozen`) once a run names it or a run of it was handed to openvibe.codes. |
 | `POST /api/v1/benchmarks/:id/versions` | the same | Freeze the working copy into the next immutable version. |
 | `POST /api/v1/benchmarks/:id/fork` | the same | Fork a benchmark; the fork records its parent. |
 | `POST /api/v1/benchmarks/:id/share` | its owner | `{ visibility: "private" | "unlisted" | "public" }`. `unlisted` returns a new share token once; the old link stops. |
+| `POST /api/v1/benchmarks/:id/run` | a signed-in person who may read it | Start it on openvibe.codes: `{ models, harnesses, repeat, confirm?, max_usd? }`. A top cost above $1, or an unknown one, answers `409 bench.confirm_cost` with `cost_estimate_usd` until `confirm: true`. `max_usd` (above 0, at most 1000) is a spending cap checked before anything starts: a top cost (tasks × models × harnesses × repeat × the per-task `limits.usd`) above it is `422 bench.run_over_cap`, a benchmark with no per-task dollar limit is `422 bench.run_cap_unbounded`, a bad value is `400 bench.run_cap_invalid`. Codes stops each task at its own limit; a task's last answer can go a little past it. Codes is handed the version that was checked (`<id>@<version>`), which is not edited in place from then on; a version changed between the check and the start is `409 bench.version_changed`. The same start sent again within a minute (same person, version, choices and cap) answers the first start instead of starting a second run. |
 | `GET /api/v1/benchmarks?kind=&tag=&q=&mine=1` | anyone | The registry; `mine=1` adds the caller's own unlisted and private benchmarks. |
 | `GET /api/v1/benchmarks/:id[@version]` | anyone who may read it | One benchmark and its definition. A private benchmark is a 404 except to its owner and the executor; a shared unlisted one needs its link. Holdout tasks are withheld unless the caller holds `bench.run.publish` or owns the benchmark. |
 
@@ -36,7 +37,7 @@ run under it, with no person id. Nothing private or unlisted is ever read there.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/runs` | a person, or `bench.run.publish` | Publish a run. A service token with `bench.run.publish` makes a **verified** run; a person's token makes a **submitted** one, badged and out of the default rankings. |
-| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. |
+| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. For the person who started it on openvibe.codes with `max_usd`, the answer also has `spending`: `{ max_usd, run_cost_usd, spent_usd, runs_reported, runs_expected, runs_cost_unknown }` over the verified runs Codes published under that start's session (`spent_usd` leaves out runs that reported no cost, counted in `runs_cost_unknown`), and is `private, no-store`. `/runs/:id` shows them the same; anyone else gets its 301 to Compare's `/ai`. |
 | `GET /api/v1/compare?runs=a,b,c` | anyone | Up to four runs side by side, per task. |
 | `GET /api/v1/rankings?benchmark=&metric=score\|value\|speed\|consistency\|tickets&harness=&since=&effort=` | anyone | The rankings for a benchmark. Verified runs only, unless `include_submitted=true`. `metric=tickets` (also `pass_k`, `pass@k`) is the AL8 gate: pass@1, pass^k and cost per solved by model and effort (`effort` filters one). |
 | `GET /api/v1/percentile?benchmark=&model=&score=` | anyone | Where a score sits among that model's runs. |
@@ -83,7 +84,10 @@ else the tickets' models when every ticket named one. Runs stored before the fie
 out, not read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
-scheduled.
+scheduled. Every model but `local` needs `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key): with `DEEPSEEK_API_KEY`
+alone the Codes harness goes straight to api.deepseek.com, which sends no receipt, so the suite and the executor refuse
+it before a benchmark is made or a trial runs. A direct `DEEPSEEK_BASE_URL` at OpenVibe's own address (OpenVibe.AI) sends
+receipts and runs; a harness that cannot say where the agent goes, or fails while saying, is refused.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
 
@@ -122,9 +126,9 @@ apart from the per-voter cap.
 
 | Route | Who | What |
 |---|---|---|
-| `GET /api/v1/judgements/next?kind=` | a person, an anonymous voter (cookie), or a relaying service (`X-OV-Voter`) | The next ready round of that kind the caller has not judged and did not start, blind. A signed-in person keeps the old answer (`200` with `pair: null` when there is nothing); an anonymous voter gets `204` when there is nothing to judge. |
+| `GET /api/v1/judgements/next?kind=` | a person, an anonymous voter (cookie), or a relaying service (`X-OV-Voter`) | The next ready round of that kind the caller has not judged and did not start, blind, with two entries a rating counts (two named models, not one model twice); a round without such a pair is skipped. A signed-in person keeps the old answer (`200` with `pair: null` when there is nothing); an anonymous voter gets `204` when there is nothing to judge. |
 | `POST /api/v1/rounds/:id/judgements` | a person, a service with `bench.judgement.cast`, or a relaying service with `X-OV-Voter` | The vote. A relayed vote is a `human_pairwise` vote of the anonymous voter the header names. |
-| `POST /api/v1/showcase/rounds/:id/vote` | a person, or an anonymous voter (the cookie) | The vote from Bench's own page. |
+| `POST /api/v1/showcase/rounds/:id/vote` | a person, or an anonymous voter (the cookie) | The vote from Bench's own page, on the pair `GET /api/v1/showcase/rounds/:id` shows (the first two entries a rating counts). `a` and `b` name the entry ids the voter saw; a vote on any other pair is `409 bench.pair_changed`. |
 | `GET /api/v1/boards/:kindId?voters=people\|anon` | anyone | The board of the signed-in votes alone, or of the anonymous votes alone. Every board says how many votes of each kind of voter it holds (`voters`). |
 
 What is stored is never the opaque id: the judgement carries `voter_kind` `anon` and the hash of the id, in the same
