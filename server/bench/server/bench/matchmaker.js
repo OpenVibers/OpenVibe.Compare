@@ -96,6 +96,21 @@ function ratedPair(a, b) {
     return namedModel(a) && namedModel(b) && !sameModel(a, b);
 }
 
+/**
+ * The first two entries of a list, in its order, whose vote a rating may count (ratedPair), or null when no two can.
+ * Every path that hands a person a pair to vote on (battles, /judgements/next, the showcase) asks this, so none
+ * asks for a vote that cannot count while the round holds one that can.
+ */
+function firstRatedPair(entries) {
+    const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+    for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+            if (ratedPair(list[i].model, list[j].model)) return [list[i], list[j]];
+        }
+    }
+    return null;
+}
+
 /** The median of a list of numbers. */
 function median(values) {
     const xs = (values || []).map(Number).filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
@@ -254,6 +269,6 @@ function choosePair({ candidates, board, random = Math.random } = {}) {
 }
 
 module.exports = {
-    choosePair, familyOf, sameModel, namedModel, ratedPair, stemOf, winChance, pairScore, referenceOf, statsOf,
+    choosePair, familyOf, sameModel, namedModel, ratedPair, firstRatedPair, stemOf, winChance, pairScore, referenceOf, statsOf,
     MIN_GAMES, EMPTY_WIDTH, ANCHOR, FAMILIES,
 };

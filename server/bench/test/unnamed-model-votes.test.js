@@ -99,6 +99,81 @@ const MODELS = [
         assert.deepStrictEqual(ui.rows.map((row) => row.model), ['alpha-1']);
     });
 
+    // Two rounds built through the store in a kind of their own, so the order of their entries is the order below:
+    // the older one has no pair a rating counts (alpha-1 against an answer nobody named), the newer one has one, but
+    // not in its first two entries (alpha-1, unknown, beta-2).
+    const dave = t.network.addUser('dave');
+    const bench = t.ctx.bench;
+    const KIND = 'design.dataviz';
+    async function storeRound(prompt, models) {
+        const task = await bench.createTask({ kindId: KIND, prompt, public: true, subject: alice.subject });
+        const made = await bench.createRound({ taskId: task.task.id, offers: models.map((m) => ({ provider: 'acme', model: m })), subject: alice.subject, bypassQuota: true });
+        assert.ok(made.ok, JSON.stringify(made));
+        const ids = [];
+        for (const model of models) {
+            ids.push((await bench.addEntry({ roundId: made.round.id, provider: 'acme', model, payload: { html: '<p>' + model + '</p>' } })).id);
+        }
+        const round = await bench.getRound(made.round.id);
+        assert.strictEqual(round.status, 'finished');
+        return { id: made.round.id, ids };
+    }
+    let lone;
+    let mixed;
+    const modelOf = (id) => ({ [lone.ids[0]]: 'alpha-1', [lone.ids[1]]: 'unknown', [mixed.ids[0]]: 'alpha-1', [mixed.ids[1]]: 'unknown', [mixed.ids[2]]: 'beta-2' })[id];
+
+    await check('the next pair to judge skips a round with no counted pair and never serves an unnamed answer', async () => {
+        lone = await storeRound('A chart of rainfall.', ['alpha-1', 'unknown']);
+        mixed = await storeRound('A chart of tides.', ['alpha-1', 'unknown', 'beta-2']);
+        for (const x of [0, 0.3, 0.6, 0.99]) {
+            const next = await bench.nextJudgement({ kind: KIND, subject: dave.subject, random: () => x });
+            assert.ok(next, 'a round with a counted pair is still served');
+            assert.strictEqual(next.round.id, mixed.id, 'the older round with no counted pair does not block it');
+            assert.deepStrictEqual([modelOf(next.left.id), modelOf(next.right.id)].sort(), ['alpha-1', 'beta-2']);
+        }
+        const r = await t.get('/api/v1/judgements/next?kind=' + KIND, { as: dave });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual([modelOf(r.json().left.id), modelOf(r.json().right.id)].sort(), ['alpha-1', 'beta-2']);
+    });
+
+    await check('the showcase and the gallery show the counted pair, and no pair for a round without one', async () => {
+        const shown = (await t.get('/api/v1/showcase/rounds/' + mixed.id, { as: dave })).json().round;
+        assert.strictEqual(shown.ready, true);
+        assert.deepStrictEqual(shown.slots.map((slot) => modelOf(slot.entry_id)), ['alpha-1', 'beta-2']);
+        const none = (await t.get('/api/v1/showcase/rounds/' + lone.id, { as: dave })).json().round;
+        assert.strictEqual(none.ready, false, 'alpha-1 against an answer nobody named is no pair');
+        const pairs = (await t.get('/api/v1/showcase/pairs?kind=' + KIND)).json().pairs;
+        assert.deepStrictEqual(pairs.map((p) => p.id), [mixed.id]);
+        const cards = (await t.get('/api/v1/gallery?kind=' + KIND)).json().rounds;
+        assert.deepStrictEqual(cards.find((c) => c.id === mixed.id).entries.map((e) => e.model), ['alpha-1', 'beta-2']);
+    });
+
+    await check('a showcase vote is taken on the pair the voter saw, never on another', async () => {
+        const count = async () => Number(await db.value('SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1', [mixed.id]));
+        // A page from the release before saw alpha-1 against the unnamed answer and names no pair.
+        const legacy = await t.get('/api/v1/showcase/rounds/' + mixed.id + '/vote', { as: dave, json: { outcome: 'A' } });
+        assert.strictEqual(legacy.status, 409, legacy.text);
+        assert.strictEqual(legacy.json().code, 'bench.pair_changed');
+        const wrong = await t.get('/api/v1/showcase/rounds/' + mixed.id + '/vote', { as: dave, json: { outcome: 'A', a: mixed.ids[0], b: mixed.ids[1] } });
+        assert.strictEqual(wrong.status, 409, wrong.text);
+        const form = await t.get('/showcase/round/' + mixed.id, { as: dave, body: 'outcome=A', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+        assert.strictEqual(form.status, 302);
+        assert.strictEqual(await count(), 0, 'no vote was recorded on a pair nobody was shown');
+        const ok = await t.get('/api/v1/showcase/rounds/' + mixed.id + '/vote', { as: dave, json: { outcome: 'B', a: mixed.ids[0], b: mixed.ids[2] } });
+        assert.strictEqual(ok.status, 201, ok.text);
+        const rows = await db.many("SELECT subject, games, wins FROM bench_ratings WHERE kind_id = $1 AND category = 'all' ORDER BY subject", [KIND]);
+        assert.deepStrictEqual(rows.map((row) => [row.subject, Number(row.games), Number(row.wins)]), [['alpha-1', 1, 0], ['beta-2', 1, 1]]);
+    });
+
+    await check('the Exchange arena refuses a round where only one answer names its model', async () => {
+        const exchange = t.network.serviceToken({ sub: 'svc:exchange', audience: 'openvibe.bench', cap: ['bench.round.create', 'bench.judgement.cast'] });
+        const entries = (models) => models.map((model, i) => ({ provider: 'p' + i, model, answer: 'Answer ' + i }));
+        const refused = await t.get('/api/v1/arena/rounds', { bearer: exchange, json: { prompt: 'Name a prime.', entries: entries(['gpt-4o', 'unknown']) } });
+        assert.strictEqual(refused.status, 422, refused.text);
+        assert.strictEqual(refused.json().code, 'bench.invalid_entries');
+        const kept = await t.get('/api/v1/arena/rounds', { bearer: exchange, json: { prompt: 'Name a prime.', entries: entries(['gpt-4o', 'claude-3-5-sonnet', 'unknown']) } });
+        assert.strictEqual(kept.status, 201, kept.text);
+    });
+
     await t.close();
     done();
 })();
