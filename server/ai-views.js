@@ -683,6 +683,8 @@ const { runModels } = require('./bench/server/bench/tickets');
 const runRanCell = (r) => {
     const m = runModels(r);
     if (!m.checked) return `<span title="${esc('a submitted run: which model answered is not checked')}">—</span>`;
+    // A ticket fell back, but the run names no full list of what answered: the swap is flagged, never a "did not say".
+    if (!m.ran.length && m.other) return `<span class="ai-cell"><span class="ai-ran ai-flag" title="${esc(m.others.length ? `a task fell back to ${m.others.join(', ')}; the run did not name the model of every task` : 'a task fell back to another model the run did not name')}">not the model asked for</span></span>`;
     if (!m.ran.length) return `<span title="${esc('the run did not say which model answered')}">—</span>`;
     const names = m.ran.map((x) => `<span class="ai-ran">${esc(x).replace(/\//g, '/<wbr>')}</span>`).join('');
     return `<span class="ai-cell">${names}${m.other ? '<span class="ai-ran ai-flag">not the model asked for</span>' : ''}</span>`;
@@ -1131,7 +1133,9 @@ function rss({ runs, overview, base = 'https://openvibe.compare' } = {}) {
         const at = Date.parse(r.created_at);
         // A verified run that says another model answered is not that model's result: the item says so (plan 275).
         const ran = runModels(r);
-        const swap = ran.other ? ` The run says ${ran.ran.join(', ')} answered, not ${r.model}.` : '';
+        const swap = !ran.other ? '' : ran.others.length
+            ? ` The run says ${ran.others.join(', ')} answered in place of ${r.model}${ran.partly ? ' on some tasks' : ''}.`
+            : ` The run says another model answered in place of ${r.model} on at least one task.`;
         return `<item><title>${xml(title)}</title><link>${xml(link)}</link><guid isPermaLink="false">${xml(r.id)}</guid>${Number.isFinite(at) ? `<pubDate>${new Date(at).toUTCString()}</pubDate>` : ''}<description>${xml(`${r.model} scored ${score} on ${titles.get(r.benchmark_id) || r.benchmark_id}, for ${cost} in ${speed} (${r.provenance || 'run'}).${swap}`)}</description></item>`;
     }).join('');
     const newest = list.length ? Date.parse(list[0].created_at) : NaN;

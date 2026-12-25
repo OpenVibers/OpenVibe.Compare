@@ -327,18 +327,25 @@ function ranModelsOf(route) {
  * word. The tickets' evidence decides a swap when the run has it (the runner compared each answer with the model it
  * expected, so `local` answered by its own server is no swap); without it, each answering model is compared with the
  * asked one, a provider prefix aside. A run that did not say has no answering model and no swap: nothing is guessed.
+ * A ticket that fell back is the run saying another model answered, even when it could not name that model or another
+ * ticket said nothing: `other` with `ran` empty. `others` are the models named in place of the asked one, and `partly`
+ * says the asked model may have answered the rest.
  */
 function runModels(run) {
     const asked = ranName(run && run.model);
-    if (!run || run.provenance !== 'verified') return { asked, ran: [], checked: false, other: false };
+    if (!run || run.provenance !== 'verified') return { asked, ran: [], others: [], checked: false, other: false, partly: false };
     const route = run.route && typeof run.route === 'object' ? run.route : {};
     // A name that is no model id (`unknown`, `auto`, empty) says nothing about which model answered.
     const ran = ranModelsOf(route).filter((m) => modelId(m));
     const evidence = Array.isArray(route.task_models) ? route.task_models : [];
-    const other = ran.length > 0 && (evidence.length
-        ? evidence.some((m) => m && m.status === 'fallback')
-        : ran.some((m) => !modelMatches(asked, m) && !sameModel(asked, m)));
-    return { asked, ran, checked: true, other };
+    const differs = (m) => !modelMatches(asked, m) && !sameModel(asked, m);
+    const fellBack = evidence.filter((m) => m && m.status === 'fallback');
+    const other = evidence.length ? fellBack.length > 0 : ran.some(differs);
+    const others = !other ? [] : evidence.length
+        ? [...new Set(fellBack.flatMap((m) => (Array.isArray(m.actual_models) ? m.actual_models.map(ranName) : [])).filter((m) => modelId(m) && differs(m)))].slice(0, 20)
+        : ran.filter(differs);
+    const partly = other && (evidence.length ? fellBack.length < evidence.length : others.length < ran.length);
+    return { asked, ran, others, checked: true, other, partly };
 }
 
 /**

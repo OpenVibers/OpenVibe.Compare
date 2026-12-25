@@ -31,6 +31,11 @@ const runs = [
     run('r7', 'openai/gpt-5-nano', { ran: 'gpt-5-nano' }),
     // A name that is no model id says nothing.
     run('r8', 'maker/zeta', { ran: 'unknown' }),
+    // A ticket fell back to a model the runner could not name: the run still says another model answered.
+    run('r9', 'maker/eta', { requested: 'maker/eta', ran: null, models_verified: false, task_models: [{ task_id: 't1', status: 'fallback', actual_models: [] }] }),
+    // One ticket fell back to a named model, another did not say: a swap, though not every answering model is named.
+    run('r10', 'maker/theta', { requested: 'maker/theta', ran: null, models_verified: false, task_models: [
+        { task_id: 't1', status: 'fallback', actual_models: ['maker/backup'] }, { task_id: 't2', status: 'unknown', actual_models: [] }] }),
 ];
 
 function stub() {
@@ -71,6 +76,10 @@ function checkTable(html) {
     assert.match(ran(t, 'maker/epsilon').raw, /not checked/);
     assert.equal(ran(t, 'openai/gpt-5-nano').text, 'gpt-5-nano', 'a provider prefix is the same model');
     assert.equal(ran(t, 'maker/zeta').text, '—', '"unknown" is no model');
+    assert.equal(ran(t, 'maker/eta').text, 'not the model asked for', 'a fallback the run could not name is still a swap');
+    assert.match(ran(t, 'maker/eta').raw, /fell back to another model the run did not name/);
+    assert.equal(ran(t, 'maker/theta').text, 'not the model asked for', 'a fallback beside a ticket that did not say is a swap');
+    assert.match(ran(t, 'maker/theta').raw, /fell back to maker\/backup/);
     assert.match(t, /Model is the model each run was asked to run/);
 }
 
@@ -85,7 +94,10 @@ test('a kind board shows them too', async () => {
 test('the feed says when a run says another model answered', async () => {
     const xml = views.rss({ runs: { data: { runs } }, overview: { data: { list: [{ id: BMK, title: 'Set' }] } } });
     const item = (id) => (xml.match(new RegExp(`<item>(?:(?!</item>).)*<guid isPermaLink="false">${id}</guid>(?:(?!</item>).)*</item>`)) || [''])[0];
-    assert.match(item('r2'), /The run says maker\/cheap answered, not maker\/alpha\./);
-    assert.match(item('r3'), /The run says maker\/gamma, maker\/backup answered, not maker\/gamma\./);
+    assert.match(item('r2'), /The run says maker\/cheap answered in place of maker\/alpha\./);
+    // maker/gamma answered t1 itself: the item names only the model that answered in its place, and on some tasks.
+    assert.match(item('r3'), /The run says maker\/backup answered in place of maker\/gamma on some tasks\./);
+    assert.match(item('r9'), /The run says another model answered in place of maker\/eta on at least one task\./);
+    assert.match(item('r10'), /The run says maker\/backup answered in place of maker\/theta on some tasks\./);
     for (const id of ['r1', 'r4', 'r5', 'r6', 'r7', 'r8']) assert.doesNotMatch(item(id), /The run says/, id);
 });
