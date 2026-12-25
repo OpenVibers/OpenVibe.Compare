@@ -12,8 +12,10 @@
  *
  *   { passed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model, effort, workspace }
  *
- * Environment: `DEEPSEEK_API_KEY` for deepseek-flash; `OPENVIBE_CODES_DIR` for the harness (default
- * ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`, which must be the name
+ * Environment: `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key) for deepseek-flash and every other model but
+ * `local`. `DEEPSEEK_API_KEY` alone is not enough: the harness then goes straight to api.deepseek.com, which sends no
+ * OpenVibe receipt, so every trial would score 0; routeProblem refuses that setup before anything is cloned or spent.
+ * `OPENVIBE_CODES_DIR` for the harness (default ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`, which must be the name
  * that server answers with: its reply's model field is what verifies a local trial) for the local model;
  * `OPENVIBE_REPO_CACHE` to clone from a local mirror instead of GitHub. Nothing here prints a secret: the agent's
  * events are consumed, its cost and tokens only are reported, and its log goes to log_path when one is named.
@@ -220,12 +222,40 @@ function completionCosts(fetch, { ownServer = false } = {}) {
     };
 }
 
+function codesHarness() {
+    const codesDir = process.env.OPENVIBE_CODES_DIR || path.join(os.homedir(), 'openvibe', 'work', 'OpenVibe.Codes');
+    try { return require(path.join(codesDir, 'harness')); }
+    catch (err) { throw new Error(`the OpenVibe.Codes harness is not readable at ${codesDir}: ${err.message}`); }
+}
+
+const hostOf = (value) => { try { return new URL(String(value)).hostname || null; } catch { return null; } };
+
+/**
+ * Why this model's trials cannot score, or null when they can. Every model but `local` runs on the Codes deepseek
+ * agent, and only an OpenVibe receipt measures and verifies a trial. The harness decides where that agent goes, so ask
+ * it (its deepseekAdapter) rather than guess from the environment: only its Exchange path sends receipts. A harness
+ * that cannot say is refused too, never taken as fine.
+ */
+function routeProblem(model, { env = process.env } = {}) {
+    if (String(model) === 'local') return null;
+    let adapter;
+    try {
+        const codes = codesHarness();
+        if (typeof codes.deepseekAdapter !== 'function') return `the OpenVibe.Codes harness cannot say where ${model} goes: update OpenVibe.Codes`;
+        adapter = codes.deepseekAdapter(env);
+    } catch (err) { return err.message; }
+    const state = typeof adapter?.available === 'function' ? adapter.available(env) : null;
+    if (adapter && !adapter.keyEnv && state?.available === true) return null;
+    if (adapter?.keyEnv) {
+        return `${model} would go straight to ${hostOf(adapter.baseUrl) || 'its provider'}, which sends no OpenVibe receipt, so every trial would score 0: `
+            + 'set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key) and unset OPENVIBE_CODES_DEEPSEEK_DIRECT and OPENVIBE_CODES_HEADERS';
+    }
+    return `${model} cannot run here: ${state?.reason || 'set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key)'}`;
+}
+
 /** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */
 async function runAgent(input, workspace, { fetch = globalThis.fetch } = {}) {
-    const codesDir = process.env.OPENVIBE_CODES_DIR || path.join(os.homedir(), 'openvibe', 'work', 'OpenVibe.Codes');
-    let createHarness;
-    try { ({ createHarness } = require(path.join(codesDir, 'harness'))); }
-    catch (err) { throw new Error(`the OpenVibe.Codes harness is not readable at ${codesDir}: ${err.message}`); }
+    const { createHarness } = codesHarness();
     const model = String(input.model);
     const agent = model === 'local' ? 'openai-compatible' : 'deepseek';
     const modelName = model === 'local' ? (process.env.OPENVIBE_CODES_MODEL || 'local') : model;
@@ -294,6 +324,8 @@ async function grade(input, workspace) {
 
 async function main(raw) {
     const input = JSON.parse(raw);
+    const refused = routeProblem(input.model);
+    if (refused) throw new Error(refused);
     const started = Date.now();
     const { workspace } = await prepare(input);
     let agent;
@@ -328,10 +360,15 @@ if (require.main === module) {
             // A timed-out agent may leave a child holding a pipe: the result is out, so the process may stop.
             setTimeout(() => process.exit(0), 250).unref();
         }, (err) => {
-            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: String(err && err.message || err).slice(0, 2000) }) + '\n');
+            const message = String(err && err.message || err).slice(0, 2000);
+            process.stdout.write(JSON.stringify({ passed: false, cost_usd: null, ms: 0, tokens: 0, check_output: message }) + '\n');
+            // The suite keeps stderr as the trial's log, and the exit code is what marks a failed attempt: the timer
+            // below is unref'd, so a process that ends on its own must still end non-zero.
+            process.stderr.write(`[ticket-executor] ${message}\n`);
+            process.exitCode = 1;
             setTimeout(() => process.exit(1), 250).unref();
         });
     });
 }
 
-module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts };
+module.exports = { main, prepare, promptFor, runAgent, grade, cachedRepo, completionCosts, routeProblem };

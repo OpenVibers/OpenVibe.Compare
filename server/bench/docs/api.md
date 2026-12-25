@@ -83,7 +83,9 @@ else the tickets' models when every ticket named one. Runs stored before the fie
 out, not read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
-scheduled.
+scheduled. Every model but `local` needs `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key): with `DEEPSEEK_API_KEY`
+alone the Codes harness goes straight to api.deepseek.com, which sends no receipt, so the suite and the executor refuse
+it before a benchmark is made or a trial runs.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
 
