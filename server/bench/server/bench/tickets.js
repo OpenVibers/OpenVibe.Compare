@@ -42,6 +42,8 @@
  * the dear models. A suite runs only when a caller says `--run`; nothing here is scheduled.
  */
 
+const { sameModel } = require('./matchmaker');
+
 const TRIAL_MIN = 3;
 const TRIAL_MAX = 5;
 const FORMAT = 'bench.codes-ticket-suite@1';
@@ -320,6 +322,26 @@ function ranModelsOf(route) {
 }
 
 /**
+ * What a published run says about its model (plan 275): the model it was asked to run, the models it says answered,
+ * and whether one of them is another model. Only a verified run is read: a submitted run's route is the uploader's own
+ * word. The tickets' evidence decides a swap when the run has it (the runner compared each answer with the model it
+ * expected, so `local` answered by its own server is no swap); without it, each answering model is compared with the
+ * asked one, a provider prefix aside. A run that did not say has no answering model and no swap: nothing is guessed.
+ */
+function runModels(run) {
+    const asked = ranName(run && run.model);
+    if (!run || run.provenance !== 'verified') return { asked, ran: [], checked: false, other: false };
+    const route = run.route && typeof run.route === 'object' ? run.route : {};
+    // A name that is no model id (`unknown`, `auto`, empty) says nothing about which model answered.
+    const ran = ranModelsOf(route).filter((m) => modelId(m));
+    const evidence = Array.isArray(route.task_models) ? route.task_models : [];
+    const other = ran.length > 0 && (evidence.length
+        ? evidence.some((m) => m && m.status === 'fallback')
+        : ran.some((m) => !modelMatches(asked, m) && !sameModel(asked, m)));
+    return { asked, ran, checked: true, other };
+}
+
+/**
  * The gate's table: one row per model and effort, from runs whose tasks are ticket results (100 = the check
  * passed, 0 = it did not).
  *
@@ -534,5 +556,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, evaluateGate, sampleCheck, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, ranModelsOf, runModels, evaluateGate, sampleCheck, sumMeasured, timeSpread,
 };
