@@ -15,6 +15,7 @@
  * Environment: `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key) for deepseek-flash and every other model but
  * `local`. `DEEPSEEK_API_KEY` alone is not enough: the harness then goes straight to api.deepseek.com, which sends no
  * OpenVibe receipt, so every trial would score 0; routeProblem refuses that setup before anything is cloned or spent.
+ * (A direct `DEEPSEEK_BASE_URL` at OpenVibe's own address, OpenVibe.AI, sends receipts and runs.)
  * `OPENVIBE_CODES_DIR` for the harness (default ~/openvibe/work/OpenVibe.Codes); `OPENVIBE_CODES_BASE_URL` (and `OPENVIBE_CODES_MODEL`, which must be the name
  * that server answers with: its reply's model field is what verifies a local trial) for the local model;
  * `OPENVIBE_REPO_CACHE` to clone from a local mirror instead of GitHub. Nothing here prints a secret: the agent's
@@ -233,24 +234,32 @@ const hostOf = (value) => { try { return new URL(String(value)).hostname || null
 /**
  * Why this model's trials cannot score, or null when they can. Every model but `local` runs on the Codes deepseek
  * agent, and only an OpenVibe receipt measures and verifies a trial. The harness decides where that agent goes, so ask
- * it (its deepseekAdapter) rather than guess from the environment: only its Exchange path sends receipts. A harness
- * that cannot say is refused too, never taken as fine.
+ * it (its deepseekAdapter, and its platformHost for a direct address) rather than guess from the environment: its
+ * Exchange path and a direct path to OpenVibe's own address (OpenVibe.AI) send receipts, a provider's own API does
+ * not. A harness that cannot say, or fails while saying, is refused too, never taken as fine.
  */
 function routeProblem(model, { env = process.env } = {}) {
     if (String(model) === 'local') return null;
-    let adapter;
+    let adapter, state, platform = false;
     try {
         const codes = codesHarness();
         if (typeof codes.deepseekAdapter !== 'function') return `the OpenVibe.Codes harness cannot say where ${model} goes: update OpenVibe.Codes`;
         adapter = codes.deepseekAdapter(env);
-    } catch (err) { return err.message; }
-    const state = typeof adapter?.available === 'function' ? adapter.available(env) : null;
+        state = typeof adapter?.available === 'function' ? adapter.available(env) : null;
+        if (adapter?.keyEnv && typeof codes.platformHost === 'function') platform = codes.platformHost(adapter.baseUrl) === true;
+    } catch (err) {
+        const why = String((err && err.message) || err || '').trim();
+        return `the OpenVibe.Codes harness cannot say where ${model} goes: ${why || 'it failed without a reason'}`;
+    }
     if (adapter && !adapter.keyEnv && state?.available === true) return null;
+    if (adapter?.keyEnv && platform && env[adapter.keyEnv]) return null;
     if (adapter?.keyEnv) {
         return `${model} would go straight to ${hostOf(adapter.baseUrl) || 'its provider'}, which sends no OpenVibe receipt, so every trial would score 0: `
             + 'set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key) and unset OPENVIBE_CODES_DEEPSEEK_DIRECT and OPENVIBE_CODES_HEADERS';
     }
-    return `${model} cannot run here: ${state?.reason || 'set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key)'}`;
+    // The harness's own reason also offers DEEPSEEK_API_KEY with OPENVIBE_CODES_DEEPSEEK_DIRECT=1, which is refused
+    // above: name only the setup that scores.
+    return `${model} cannot run here: set OPENVIBE_EXCHANGE_KEY (an OpenVibe Exchange key); DEEPSEEK_API_KEY alone goes straight to DeepSeek, which sends no OpenVibe receipt`;
 }
 
 /** Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns and the final text. */

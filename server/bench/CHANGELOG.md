@@ -6,8 +6,9 @@
   harness straight to api.deepseek.com, which sends no OpenVibe receipt, so every deepseek-flash trial scored 0. The
   executor now asks the harness where its deepseek agent goes and refuses anything but the Exchange before it clones;
   `ticket-suite.js --run` refuses the same before a benchmark is made or a trial runs, and names
-  `OPENVIBE_EXCHANGE_KEY`. An executor that fails now exits 1 with its reason on stderr, so the suite counts a failed
-  attempt instead of an ordinary 0.
+  `OPENVIBE_EXCHANGE_KEY`. A direct `DEEPSEEK_BASE_URL` at OpenVibe.AI sends receipts and still runs; a harness that
+  fails while saying where the agent goes (even without a message) is refused. An executor that fails now exits 1
+  with its reason on stderr, so the suite counts a failed attempt instead of an ordinary 0.
 
 - **The gate warns when a row is not enough data (CMP-02).** Each gate verdict now carries `sample`
   (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three

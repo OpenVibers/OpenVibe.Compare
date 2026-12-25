@@ -85,7 +85,8 @@ out, not read as the requested model. The runner counts attempts that crashed or
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
 scheduled. Every model but `local` needs `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key): with `DEEPSEEK_API_KEY`
 alone the Codes harness goes straight to api.deepseek.com, which sends no receipt, so the suite and the executor refuse
-it before a benchmark is made or a trial runs.
+it before a benchmark is made or a trial runs. A direct `DEEPSEEK_BASE_URL` at OpenVibe's own address (OpenVibe.AI) sends
+receipts and runs; a harness that cannot say where the agent goes, or fails while saying, is refused.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
 
