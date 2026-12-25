@@ -270,6 +270,15 @@ async function main() {
         process.stdout.write('not run: pass --run to spend money on these trials\n');
         return;
     }
+    // The default executor's trials only score with an OpenVibe receipt: refuse a setup that cannot send one before a
+    // benchmark is made or a trial is spent. A caller's own --executor answers for its own route.
+    if (args.executor == null) {
+        const { routeProblem } = require('./ticket-executor');
+        for (const model of plan.models) {
+            const refused = routeProblem(model);
+            if (refused) throw new Error(refused);
+        }
+    }
     const reportFile = args.out ? path.resolve(args.out) : null;
     preflightReport(reportFile);
     if (args.publish && !args.token) throw new Error('--publish needs --token (or BENCH_SERVICE_TOKEN)');

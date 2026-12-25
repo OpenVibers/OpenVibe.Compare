@@ -42,6 +42,8 @@
  * the dear models. A suite runs only when a caller says `--run`; nothing here is scheduled.
  */
 
+const { sameModel } = require('./matchmaker');
+
 const TRIAL_MIN = 3;
 const TRIAL_MAX = 5;
 const FORMAT = 'bench.codes-ticket-suite@1';
@@ -365,6 +367,33 @@ function sessionTicketKey(session, model, effort, taskId) {
 }
 
 /**
+ * What a published run says about its model (plan 275): the model it was asked to run, the models it says answered,
+ * and whether one of them is another model. Only a verified run is read: a submitted run's route is the uploader's own
+ * word. The tickets' evidence decides a swap when the run has it (the runner compared each answer with the model it
+ * expected, so `local` answered by its own server is no swap); without it, each answering model is compared with the
+ * asked one, a provider prefix aside. A run that did not say has no answering model and no swap: nothing is guessed.
+ * A ticket that fell back is the run saying another model answered, even when it could not name that model or another
+ * ticket said nothing: `other` with `ran` empty. `others` are the models named in place of the asked one, and `partly`
+ * says the asked model may have answered the rest.
+ */
+function runModels(run) {
+    const asked = ranName(run && run.model);
+    if (!run || run.provenance !== 'verified') return { asked, ran: [], others: [], checked: false, other: false, partly: false };
+    const route = run.route && typeof run.route === 'object' ? run.route : {};
+    // A name that is no model id (`unknown`, `auto`, empty) says nothing about which model answered.
+    const ran = ranModelsOf(route).filter((m) => modelId(m));
+    const evidence = Array.isArray(route.task_models) ? route.task_models : [];
+    const differs = (m) => !modelMatches(asked, m) && !sameModel(asked, m);
+    const fellBack = evidence.filter((m) => m && m.status === 'fallback');
+    const other = evidence.length ? fellBack.length > 0 : ran.some(differs);
+    const others = !other ? [] : evidence.length
+        ? [...new Set(fellBack.flatMap((m) => (Array.isArray(m.actual_models) ? m.actual_models.map(ranName) : [])).filter((m) => modelId(m) && differs(m)))].slice(0, 20)
+        : ran.filter(differs);
+    const partly = other && (evidence.length ? fellBack.length < evidence.length : others.length < ran.length);
+    return { asked, ran, others, checked: true, other, partly };
+}
+
+/**
  * The gate's table: one row per model and effort, from runs whose tasks are ticket results (100 = the check
  * passed, 0 = it did not).
  *
@@ -593,5 +622,5 @@ function evaluateGate(entries, thresholds = {}) {
 module.exports = {
     USD_ATOMS, usdAtoms, decimalUsdAtoms, parseCostCap, measuredUsdAtoms, exactUsd, sumUsdAtoms, usdOf, sumUsd, modelId, modelMatches,
     FORMAT, KIND, TRIAL_MIN, TRIAL_MAX, DEFAULT_MODELS, CHECK_KINDS,
-    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, scopeRoute, isTicketTrial, sessionTicketKey, evaluateGate, sampleCheck, sumMeasured, timeSpread,
+    validateGoal, validateTicket, validateSuite, benchmarkDefinition, scoreTicket, scoreRuns, scopeRoute, isTicketTrial, sessionTicketKey, ranModelsOf, runModels, evaluateGate, sampleCheck, sumMeasured, timeSpread,
 };
