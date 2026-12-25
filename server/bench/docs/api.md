@@ -9,10 +9,11 @@ capabilities. A session write must come from bench.openvibe.services itself.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/benchmarks` | a person, or `bench.benchmark.write` | Create a benchmark (a draft). |
-| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused once a run names it. |
+| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused (`409 bench.version_frozen`) once a run names it or a run of it was handed to openvibe.codes. |
 | `POST /api/v1/benchmarks/:id/versions` | the same | Freeze the working copy into the next immutable version. |
 | `POST /api/v1/benchmarks/:id/fork` | the same | Fork a benchmark; the fork records its parent. |
 | `POST /api/v1/benchmarks/:id/share` | its owner | `{ visibility: "private" | "unlisted" | "public" }`. `unlisted` returns a new share token once; the old link stops. |
+| `POST /api/v1/benchmarks/:id/run` | a signed-in person who may read it | Start it on openvibe.codes: `{ models, harnesses, repeat, confirm?, max_usd? }`. A top cost above $1, or an unknown one, answers `409 bench.confirm_cost` with `cost_estimate_usd` until `confirm: true`. `max_usd` (above 0, at most 1000) is a spending cap checked before anything starts: a top cost (tasks × models × harnesses × repeat × the per-task `limits.usd`) above it is `422 bench.run_over_cap`, a benchmark with no per-task dollar limit is `422 bench.run_cap_unbounded`, a bad value is `400 bench.run_cap_invalid`. Codes stops each task at its own limit; a task's last answer can go a little past it. Codes is handed the version that was checked (`<id>@<version>`), which is not edited in place from then on; a version changed between the check and the start is `409 bench.version_changed`. The same start sent again within a minute (same person, version, choices and cap) answers the first start instead of starting a second run. |
 | `GET /api/v1/benchmarks?kind=&tag=&q=&mine=1` | anyone | The registry; `mine=1` adds the caller's own unlisted and private benchmarks. |
 | `GET /api/v1/benchmarks/:id[@version]` | anyone who may read it | One benchmark and its definition. A private benchmark is a 404 except to its owner and the executor; a shared unlisted one needs its link. Holdout tasks are withheld unless the caller holds `bench.run.publish` or owns the benchmark. |
 
@@ -36,7 +37,7 @@ run under it, with no person id. Nothing private or unlisted is ever read there.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/runs` | a person, or `bench.run.publish` | Publish a run. A service token with `bench.run.publish` makes a **verified** run; a person's token makes a **submitted** one, badged and out of the default rankings. |
-| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. |
+| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. For the person who started it on openvibe.codes with `max_usd`, the answer also has `spending`: `{ max_usd, run_cost_usd, spent_usd, runs_reported, runs_expected, runs_cost_unknown }` over the verified runs Codes published under that start's session (`spent_usd` leaves out runs that reported no cost, counted in `runs_cost_unknown`), and is `private, no-store`. `/runs/:id` shows them the same; anyone else gets its 301 to Compare's `/ai`. |
 | `GET /api/v1/compare?runs=a,b,c` | anyone | Up to four runs side by side, per task. |
 | `GET /api/v1/rankings?benchmark=&metric=score\|value\|speed\|consistency\|tickets&harness=&since=&effort=` | anyone | The rankings for a benchmark. Verified runs only, unless `include_submitted=true`. `metric=tickets` (also `pass_k`, `pass@k`) is the AL8 gate: pass@1, pass^k and cost per solved by model and effort (`effort` filters one). |
 | `GET /api/v1/percentile?benchmark=&model=&score=` | anyone | Where a score sits among that model's runs. |
