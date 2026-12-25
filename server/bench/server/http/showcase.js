@@ -15,6 +15,7 @@ const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
 const { SHOWCASE_TASKS, SHOWCASE_TARGET } = require('../bench/seed-tasks');
 const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
+const { namedModel } = require('../bench/matchmaker');
 
 
 const num = (v, d) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
@@ -156,6 +157,8 @@ async function loadStats(ctx) {
     const kinds = new Map();
     for (const r of ratings) {
         if (!SHOWCASE_KIND_IDS.includes(r.kind_id)) continue;
+        // A counter a release before plan 275 kept for "unknown" (no model named) is no model's rating.
+        if (!namedModel(r.subject)) continue;
         const c = byKey.get(r.kind_id + '|' + r.subject) || {};
         const entries = num(c.entries);
         const totalCost = num(c.total_cost);

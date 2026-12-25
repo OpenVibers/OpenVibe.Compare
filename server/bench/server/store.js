@@ -17,7 +17,7 @@ const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
 const { createWillingReader } = require('./bench/willing');
 // One rule for "the same model" in the matchmaker and every rating: "openai/gpt-4o" and "gpt-4o" are one model.
-const { sameModel, stemOf } = require('./bench/matchmaker');
+const { namedModel, ratedPair, stemOf } = require('./bench/matchmaker');
 
 const BASE_ELO = ratingLib.BASE_ELO;
 const K = 32;
@@ -508,8 +508,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 const counts = typeof j.vote_counts === 'string' ? JSON.parse(j.vote_counts) : j.vote_counts;
                 if (!counts || !num(counts.voters)) continue;
             }
-            // Two answers OpenVibe.AI reported as the same model are not a game: the vote stays recorded, never rated.
-            if (!j.left_model || !j.right_model || sameModel(j.left_model, j.right_model)) continue;
+            // Two answers OpenVibe.AI reported as the same model, or one it did not name ("unknown"), are not a game:
+            // the vote stays recorded, never rated.
+            if (!ratedPair(j.left_model, j.right_model)) continue;
             const outcome = j.outcome === 'left' ? 'a' : j.outcome === 'right' ? 'b' : (j.outcome === 'tie' || j.outcome === 'draw') ? 'tie' : null;
             if (!outcome) continue;
             out.push({ id: j.id, a: j.left_model, b: j.right_model, outcome });
@@ -624,8 +625,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     async function applyPairwiseRating(roundId, kindId, left, right, outcome, voterKind = 'person', taskCategory = null) {
         if (outcome === 'both_bad') return;
         // A vote on two answers OpenVibe.AI reported as one model (exact, or the same id under another provider's
-        // prefix) moves no rating: it would be a model playing itself.
-        if (!left || !right || sameModel(left.model, right.model)) return;
+        // prefix) moves no rating: it would be a model playing itself. Nor does a vote where OpenVibe.AI did not say
+        // which model wrote one side ("unknown"): it would rate a model nobody named, and move the other against it.
+        if (!left || !right || !ratedPair(left.model, right.model)) return;
         const models = [left.model, right.model];
         const now = s.iso();
         // The vote is counted for everyone ('all'), for the kind of voter it came from ('people' or 'anon')
@@ -681,7 +683,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              WHERE r.kind_id = $1 AND e.error IS NULL ORDER BY e.model`,
             [kindId],
         );
-        return rows.map((r) => r.model);
+        // "unknown" is no model, so it is no row on a board either.
+        return rows.map((r) => r.model).filter(namedModel);
     }
 
     /**

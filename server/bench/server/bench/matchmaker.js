@@ -81,6 +81,21 @@ function sameModel(a, b) {
     return stemOf(a) === stemOf(b);
 }
 
+/**
+ * Whether an entry's model label names a model a vote can rate (plan 275). "unknown" is Bench's own label for an
+ * answer when OpenVibe.AI did not say which model wrote it, and for an entry sent without a model: no model was
+ * named, so rating it would credit or blame one nobody confirmed.
+ */
+function namedModel(model) {
+    const stem = stemOf(model);
+    return stem !== '' && stem !== 'unknown';
+}
+
+/** Whether a vote between two answers is a game a rating may count: two named models, and not one model twice. */
+function ratedPair(a, b) {
+    return namedModel(a) && namedModel(b) && !sameModel(a, b);
+}
+
 /** The median of a list of numbers. */
 function median(values) {
     const xs = (values || []).map(Number).filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
@@ -176,10 +191,13 @@ function pairScore(a, b) {
     return p * (1 - p) * (a.width + b.width);
 }
 
-/** The entries of a round that can be put in a battle: they have an id and a model to be rated under. */
+/**
+ * The entries of a round that can be put in a battle: they have an id and a named model to be rated under, so a
+ * person is never asked for a vote that cannot count.
+ */
 function usableEntries(candidate) {
     const entries = candidate && Array.isArray(candidate.entries) ? candidate.entries : [];
-    return entries.filter((e) => e && e.id != null && e.id !== '' && String(e.model == null ? '' : e.model).trim() !== '');
+    return entries.filter((e) => e && e.id != null && e.id !== '' && namedModel(e.model));
 }
 
 /**
@@ -210,7 +228,7 @@ function choosePair({ candidates, board, random = Math.random } = {}) {
             for (let j = i + 1; j < entries.length; j++) {
                 const x = entries[i];
                 const y = entries[j];
-                if (sameModel(x.model, y.model)) continue;
+                if (!ratedPair(x.model, y.model)) continue;
                 if (crossFamily && familyOf(x.model) === familyOf(y.model)) continue;
                 const score = pairScore(statsOf(rows, x.model, reference), statsOf(rows, y.model, reference));
                 scored.push({ candidate, a: x, b: y, score });
@@ -236,6 +254,6 @@ function choosePair({ candidates, board, random = Math.random } = {}) {
 }
 
 module.exports = {
-    choosePair, familyOf, sameModel, stemOf, winChance, pairScore, referenceOf, statsOf,
+    choosePair, familyOf, sameModel, namedModel, ratedPair, stemOf, winChance, pairScore, referenceOf, statsOf,
     MIN_GAMES, EMPTY_WIDTH, ANCHOR, FAMILIES,
 };
