@@ -17,7 +17,7 @@ const statsLib = require('./rating/stats');
 const { checkSvg } = require('./bench/svg-check');
 const { createWillingReader } = require('./bench/willing');
 // One rule for "the same model" in the matchmaker and every rating: "openai/gpt-4o" and "gpt-4o" are one model.
-const { sameModel, stemOf } = require('./bench/matchmaker');
+const { namedModel, ratedPair, firstRatedPair, stemOf } = require('./bench/matchmaker');
 
 const BASE_ELO = ratingLib.BASE_ELO;
 const K = 32;
@@ -380,8 +380,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             throw new BenchError(422, 'bench.invalid_entries', 'Every answer needs a provider, a model and text.');
         }
         // One model against itself is not a comparison: it could never move a rating. "openai/gpt-4o" and "gpt-4o" are
-        // one model here as in every rating (the matchmaker's sameModel), so they do not make a round either.
-        if (new Set(clean.map((e) => stemOf(e.model))).size < 2) {
+        // one model here as in every rating (the matchmaker's sameModel), so they do not make a round either. Nor does
+        // an answer labelled "unknown": no model was named, so a vote on it rates nothing (the matchmaker's ratedPair).
+        if (new Set(clean.filter((e) => namedModel(e.model)).map((e) => stemOf(e.model))).size < 2) {
             throw new BenchError(422, 'bench.invalid_entries', 'An arena round needs answers from two different models.');
         }
 
@@ -533,8 +534,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 const counts = typeof j.vote_counts === 'string' ? JSON.parse(j.vote_counts) : j.vote_counts;
                 if (!counts || !num(counts.voters)) continue;
             }
-            // Two answers OpenVibe.AI reported as the same model are not a game: the vote stays recorded, never rated.
-            if (!j.left_model || !j.right_model || sameModel(j.left_model, j.right_model)) continue;
+            // Two answers OpenVibe.AI reported as the same model, or one it did not name ("unknown"), are not a game:
+            // the vote stays recorded, never rated.
+            if (!ratedPair(j.left_model, j.right_model)) continue;
             const outcome = j.outcome === 'left' ? 'a' : j.outcome === 'right' ? 'b' : (j.outcome === 'tie' || j.outcome === 'draw') ? 'tie' : null;
             if (!outcome) continue;
             out.push({ id: j.id, a: j.left_model, b: j.right_model, outcome });
@@ -543,30 +545,49 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     }
 
     /** A ready round this person has not judged and did not start, with two entries shuffled and identities hidden.
-     *  A daily round never: its answers are named on the public daily page, so it cannot be judged blind (FIX Compare#252). */
+     *  A daily round never: its answers are named on the public daily page, so it cannot be judged blind (FIX Compare#252).
+     *  The two entries are a pair a rating counts (the matchmaker's ratedPair: two named models, not one model twice),
+     *  as in battles: a round with no such pair is skipped, never served. A private kind (live.clip) is judged by its
+     *  clip policies, so any two of its entries still make its pair. */
     async function nextJudgement({ kind, subject, random: rng = random, extraCreators = [] } = {}) {
         const creators = (extraCreators || []).filter(Boolean);
-        const row = await db.maybe(
-            `SELECT r.* FROM bench_rounds r
-             WHERE r.kind_id = $1 AND r.status = 'finished' AND r.created_by <> $2
-               AND NOT (r.created_by = ANY($3::text[]))
-               AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)
-               AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2
-               AND NOT EXISTS (SELECT 1 FROM bench_judgements j WHERE j.round_id = r.id AND j.subject = $2)
-             ORDER BY r.created_at, r.id LIMIT 1`,
-            [String(kind || ''), subject, creators],
-        );
-        if (!row) return null;
-        const entries = (await db.many('SELECT * FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id', [row.id])).map(wireEntry)
-            // A voter of a private kind sees the playback, while it lasts (clip.forViewer).
-            .map((e) => (isPrivateKind(row.kind_id) ? { ...e, payload: clipLib.forViewer(e.payload, { now: s.now(), playback: true }) } : e));
-        if (entries.length < 2) return null;
-        const [left, right] = shuffle(entries, rng).slice(0, 2);
-        return {
-            round: { id: row.id, kind_id: row.kind_id, prompt: (await getTask(row.task_id)).prompt },
-            left: { id: left.id, payload: left.payload },
-            right: { id: right.id, payload: right.payload },
-        };
+        const rated = !isPrivateKind(String(kind || ''));
+        const PAGE = 20;
+        for (let offset = 0; ; offset += PAGE) {
+            // The SQL keeps the rounds with two different named models (ratedPair's own stem: trimmed, lower case,
+            // the part after the last slash, not empty and not "unknown"); the pick below decides.
+            const rows = await db.many(
+                `SELECT r.* FROM bench_rounds r
+                 WHERE r.kind_id = $1 AND r.status = 'finished' AND r.created_by <> $2
+                   AND NOT (r.created_by = ANY($3::text[]))
+                   AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)
+                   AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2
+                   AND (NOT $4::boolean OR (
+                        SELECT COUNT(DISTINCT st.stem) FROM (
+                            SELECT regexp_replace(lower(btrim(e.model, E' \\t\\n\\r')), '^.*/', '') AS stem
+                            FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) st
+                        WHERE st.stem NOT IN ('', 'unknown')) >= 2)
+                   AND NOT EXISTS (SELECT 1 FROM bench_judgements j WHERE j.round_id = r.id AND j.subject = $2)
+                 ORDER BY r.created_at, r.id LIMIT $5 OFFSET $6`,
+                [String(kind || ''), subject, creators, rated, PAGE, offset],
+            );
+            for (const row of rows) {
+                const entries = (await db.many('SELECT * FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id', [row.id])).map(wireEntry)
+                    // A voter of a private kind sees the playback, while it lasts (clip.forViewer).
+                    .map((e) => (isPrivateKind(row.kind_id) ? { ...e, payload: clipLib.forViewer(e.payload, { now: s.now(), playback: true }) } : e));
+                if (entries.length < 2) continue;
+                const shuffled = shuffle(entries, rng);
+                const pair = rated ? firstRatedPair(shuffled) : shuffled.slice(0, 2);
+                if (!pair) continue;
+                const [left, right] = pair;
+                return {
+                    round: { id: row.id, kind_id: row.kind_id, prompt: (await getTask(row.task_id)).prompt },
+                    left: { id: left.id, payload: left.payload },
+                    right: { id: right.id, payload: right.payload },
+                };
+            }
+            if (rows.length < PAGE) return null;
+        }
     }
 
     async function castJudgement({ roundId, kindId, judge, judgeName = null, judgeVersion = null, pair = null, outcome = null, score = null, voteCounts = null, question = null, answer = null, netHash = null, subject, voterKind = null, extraCreators = [], quota = null }) {
@@ -649,8 +670,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     async function applyPairwiseRating(roundId, kindId, left, right, outcome, voterKind = 'person', taskCategory = null) {
         if (outcome === 'both_bad') return;
         // A vote on two answers OpenVibe.AI reported as one model (exact, or the same id under another provider's
-        // prefix) moves no rating: it would be a model playing itself.
-        if (!left || !right || sameModel(left.model, right.model)) return;
+        // prefix) moves no rating: it would be a model playing itself. Nor does a vote where OpenVibe.AI did not say
+        // which model wrote one side ("unknown"): it would rate a model nobody named, and move the other against it.
+        if (!left || !right || !ratedPair(left.model, right.model)) return;
         const models = [left.model, right.model];
         const now = s.iso();
         // The vote is counted for everyone ('all'), for the kind of voter it came from ('people' or 'anon')
@@ -708,7 +730,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              ORDER BY e.model`,
             [kindId],
         );
-        return rows.map((r) => r.model);
+        // "unknown" is no model, so it is no row on a board either.
+        return rows.map((r) => r.model).filter(namedModel);
     }
 
     /**
