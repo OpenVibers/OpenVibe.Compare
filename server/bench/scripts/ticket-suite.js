@@ -103,9 +103,14 @@ function gateThresholds(args) {
     return out;
 }
 
-/** One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. */
+/**
+ * One verdict line per row, plus the overall line a pipeline can grep: `gate: PASS` or `gate: FAIL`. A row with failed
+ * attempts or too few measured times says `not enough data (…)`, and `gate sample: NOT ENOUGH DATA` comes before the
+ * overall line; the warning does not change the exit code.
+ */
 function gateLines(verdict) {
-    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}`);
+    const lines = verdict.verdicts.map((v) => `gate ${v.model} · effort ${v.effort || 'default'} · k=${v.k == null ? '—' : v.k} · ${v.verdict}${v.reasons.length ? ` (${v.reasons.join('; ')})` : ''}${v.sample && !v.sample.enough ? ` · not enough data (${v.sample.warnings.join('; ')})` : ''}`);
+    if (verdict.verdicts.length && verdict.enough_data === false) lines.push('gate sample: NOT ENOUGH DATA');
     lines.push(`gate: ${verdict.ok ? 'PASS' : 'FAIL'}`);
     return lines;
 }
@@ -264,6 +269,15 @@ async function main() {
     if (!args.run) {
         process.stdout.write('not run: pass --run to spend money on these trials\n');
         return;
+    }
+    // The default executor's trials only score with an OpenVibe receipt: refuse a setup that cannot send one before a
+    // benchmark is made or a trial is spent. A caller's own --executor answers for its own route.
+    if (args.executor == null) {
+        const { routeProblem } = require('./ticket-executor');
+        for (const model of plan.models) {
+            const refused = routeProblem(model);
+            if (refused) throw new Error(refused);
+        }
     }
     const reportFile = args.out ? path.resolve(args.out) : null;
     preflightReport(reportFile);

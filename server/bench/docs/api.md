@@ -9,10 +9,11 @@ capabilities. A session write must come from bench.openvibe.services itself.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/benchmarks` | a person, or `bench.benchmark.write` | Create a benchmark (a draft). |
-| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused once a run names it. |
+| `PUT /api/v1/benchmarks/:id` | the same | Save a new draft. A body with `version` edits that version, and is refused (`409 bench.version_frozen`) once a run names it or a run of it was handed to openvibe.codes. |
 | `POST /api/v1/benchmarks/:id/versions` | the same | Freeze the working copy into the next immutable version. |
 | `POST /api/v1/benchmarks/:id/fork` | the same | Fork a benchmark; the fork records its parent. |
 | `POST /api/v1/benchmarks/:id/share` | its owner | `{ visibility: "private" | "unlisted" | "public" }`. `unlisted` returns a new share token once; the old link stops. |
+| `POST /api/v1/benchmarks/:id/run` | a signed-in person who may read it | Start it on openvibe.codes: `{ models, harnesses, repeat, confirm?, max_usd? }`. A top cost above $1, or an unknown one, answers `409 bench.confirm_cost` with `cost_estimate_usd` until `confirm: true`. `max_usd` (above 0, at most 1000) is a spending cap checked before anything starts: a top cost (tasks × models × harnesses × repeat × the per-task `limits.usd`) above it is `422 bench.run_over_cap`, a benchmark with no per-task dollar limit is `422 bench.run_cap_unbounded`, a bad value is `400 bench.run_cap_invalid`. Codes stops each task at its own limit; a task's last answer can go a little past it. Codes is handed the version that was checked (`<id>@<version>`), which is not edited in place from then on; a version changed between the check and the start is `409 bench.version_changed`. The same start sent again within a minute (same person, version, choices and cap) answers the first start instead of starting a second run. |
 | `GET /api/v1/benchmarks?kind=&tag=&q=&mine=1` | anyone | The registry; `mine=1` adds the caller's own unlisted and private benchmarks. |
 | `GET /api/v1/benchmarks/:id[@version]` | anyone who may read it | One benchmark and its definition. A private benchmark is a 404 except to its owner and the executor; a shared unlisted one needs its link. Holdout tasks are withheld unless the caller holds `bench.run.publish` or owns the benchmark. |
 
@@ -36,7 +37,7 @@ run under it, with no person id. Nothing private or unlisted is ever read there.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/v1/runs` | a person, or `bench.run.publish` | Publish a run. A service token with `bench.run.publish` makes a **verified** run; a person's token makes a **submitted** one, badged and out of the default rankings. |
-| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. |
+| `GET /api/v1/runs/:id` | anyone | One run with its per-task results. `run.document` is the published `bench.run@1` document. For the person who started it on openvibe.codes with `max_usd`, the answer also has `spending`: `{ max_usd, run_cost_usd, spent_usd, runs_reported, runs_expected, runs_cost_unknown }` over the verified runs Codes published under that start's session (`spent_usd` leaves out runs that reported no cost, counted in `runs_cost_unknown`), and is `private, no-store`. `/runs/:id` shows them the same; anyone else gets its 301 to Compare's `/ai`. |
 | `GET /api/v1/compare?runs=a,b,c` | anyone | Up to four runs side by side, per task. |
 | `GET /api/v1/rankings?benchmark=&metric=score\|value\|speed\|consistency\|tickets&harness=&since=&effort=` | anyone | The rankings for a benchmark. Verified runs only, unless `include_submitted=true`. `metric=tickets` (also `pass_k`, `pass@k`) is the AL8 gate: pass@1, pass^k and cost per solved by model and effort (`effort` filters one). |
 | `GET /api/v1/percentile?benchmark=&model=&score=` | anyone | Where a score sits among that model's runs. |
@@ -62,6 +63,7 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "ran_models": [{ "model": "deepseek-ai/deepseek-flash", "runs": 3 }], // what the runs say actually answered
       "ran_n": 3,                   // how many runs said; a run that did not is never counted as the requested model
       "failed_attempts": 1,         // attempts that crashed or gave no result; null when no task records the mark
+      "failed_n": 9,                // tries that carry the mark (true or false); below task_trials, the count is partial
       "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
         "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
         "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
@@ -82,9 +84,21 @@ else the tickets' models when every ticket named one. Runs stored before the fie
 out, not read as the requested model. The runner counts attempts that crashed or gave no result as failed, not solved. The suite file
 (`bench.codes-ticket-suite@1`) and the runner are in `fixtures/codes.ticket/` and `scripts/ticket-suite.js`. A suite
 runs only when a person passes `--run`; the default models are `deepseek-flash` and `local`, and nothing is
-scheduled.
+scheduled. Every model but `local` needs `OPENVIBE_EXCHANGE_KEY` (an OpenVibe Exchange key): with `DEEPSEEK_API_KEY`
+alone the Codes harness goes straight to api.deepseek.com, which sends no receipt, so the suite and the executor refuse
+it before a benchmark is made or a trial runs. A direct `DEEPSEEK_BASE_URL` at OpenVibe's own address (OpenVibe.AI) sends
+receipts and runs; a harness that cannot say where the agent goes, or fails while saying, is refused.
 
 The CLI report keeps its current-run measurements in `session_table`, even if `table` is replaced by the published aggregate.
+
+The gate (`--gate-min-pass1`, `--gate-min-passk`, `--gate-max-cost`) adds a minimum-sample warning to each verdict:
+`sample: { enough, warnings }`, and `enough_data` for the whole gate in the `--out` report. A row is not enough data
+when it has a failed attempt (its cost and time are unknown) or fewer than three measured cold or warm times (no
+median to compare); a row without the time split says its times were not recorded. An unknown failure count is not
+zero: a row whose `failed_attempts` is null says `failed attempts not recorded`, and one whose `failed_n` is below
+`task_trials` says on how many tries the mark was recorded. The CLI prints the warnings on the row's line and
+`gate sample: NOT ENOUGH DATA` before the overall line. The warning never turns a verdict into a pass or a fail.
+Compare's whole-ticket table runs the same check on these rows and marks such a row `not enough data`.
 
 Each task in `POST /api/v1/runs` may carry `failed`: `true` when the attempt crashed, timed out or gave no result,
 `false` when it finished. Bench stores the mark with the task and returns it on the task when the run is read back;
@@ -148,6 +162,20 @@ down in `bench_daily_rounds`.
 | The UTC hour of the day | `BENCH_DAILY_ROUNDS_HOUR_UTC` | 8 |
 | What the day's rounds may cost | `BENCH_DAILY_BUDGET_USD` | 1.00 |
 | What one round is assumed to cost | `BENCH_DAILY_ROUND_ESTIMATE_USD` | 0.05 |
+
+## The forty showcase tasks
+
+Bench seeds forty public showcase tasks at boot, four or five in each of the nine showcase kinds
+(`server/bench/seed-tasks.js`). Seeding adds a missing prompt and leaves the rest alone, one seeder at a time; it
+makes no round and spends nothing. Only the seeder's own rows count: another account's task with the same prompt, or
+its benchmark with the same title, does not stop the public one. A showcase benchmark that is already frozen keeps its
+version. A private kind's round (live.clip) is never a showcase pair: `/api/v1/showcase/rounds/:id` and its vote
+answer `404` for it.
+
+`GET /api/v1/showcase/tasks` (anyone) lists the forty with how near each is to a side-by-side vote: `pairs` (finished
+rounds with two good outputs, not daily rounds: the pairs list's own rule), their `votes` and the `newest_round_id`.
+`in_bench: false` means Bench has no public task with that prompt. That is not the same as a task with no pairs.
+The totals per kind come in `kinds`; a failed read answers `500`, never an empty list.
 
 ## live.clip: OpenVibe.Live's AI clip picks
 
