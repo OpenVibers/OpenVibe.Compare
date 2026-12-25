@@ -28,42 +28,13 @@ async function openDb(config, { log = console, registry } = {}) {
     return createDb({ url: config.db.url, service: 'bench', registry, log });
 }
 
-const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-
-/** The ULID one step after `id` (same length, Crockford base32), or null when it is the last one. */
-function nextUlid(id) {
-    const chars = id.split('');
-    for (let i = chars.length - 1; i >= 10; i--) {
-        const d = CROCKFORD.indexOf(chars[i]);
-        if (d < 31) { chars[i] = CROCKFORD[d + 1]; return chars.join(''); }
-        chars[i] = CROCKFORD[0];
-    }
-    return null;
-}
-
-/**
- * A ULID source that is monotonic within one store: rows written in the same millisecond (a run's tasks, a round's
- * entries) share created_at, and `ORDER BY created_at, id` must then read them back in the order they were written,
- * not in the order of a random tail.
- */
-function monotonicUlid() {
-    let last = '';
-    return (ms) => {
-        let id = ids.ulid(ms);
-        if (last && id.slice(0, 10) === last.slice(0, 10) && id <= last) id = nextUlid(last) || id;
-        last = id;
-        return id;
-    };
-}
-
 /** The store every module takes: the db handle, a clock (epoch ms; tests inject one), ids and transactions. */
 function createStore(db, { now = () => Date.now() } = {}) {
-    const ulid = monotonicUlid();
     return {
         db,
         now,
         iso: () => new Date(now()).toISOString(),
-        newId: (prefix) => `${prefix}_${ulid(now())}`,
+        newId: (prefix) => `${prefix}_${ids.ulid(now())}`,
         tx: async (fn) => await db.tx((t) => fn(t)),
         close: () => db.close(),
     };

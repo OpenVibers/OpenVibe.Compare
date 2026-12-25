@@ -259,11 +259,33 @@ function kitchen(over = {}) {
         }
     });
 
-    await check('ids made in one millisecond keep their order, so ORDER BY created_at, id is the order of writing', async () => {
-        const s = createStore(null, { now: () => 1766448000000 });
-        const made = Array.from({ length: 200 }, () => s.newId('brt'));
-        assert.deepStrictEqual([...made].sort(), made, 'ids from one millisecond sort in the order they were made');
-        assert.strictEqual(new Set(made).size, made.length, 'and stay distinct');
+    await check('an id made in the same millisecond as another cannot be worked out from it: an unlisted benchmark stays unreachable', async () => {
+        // An unlisted benchmark opens to anyone who has its id, so no id may be derived from another one: a person who
+        // sees their own id must not be able to compute the next person's, made in the same millisecond.
+        const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+        const next = (id) => {
+            const [prefix, body] = id.split('_');
+            const c = body.split('');
+            for (let i = c.length - 1; i >= 10; i--) {
+                const d = crockford.indexOf(c[i]);
+                if (d < 31) { c[i] = crockford[d + 1]; return prefix + '_' + c.join(''); }
+                c[i] = crockford[0];
+            }
+            return null;
+        };
+        const instant = Date.now();
+        const stuck = createRegistry(createStore(t.store.db, { now: () => instant }), { log: { log() {}, info() {}, warn() {}, error() {} } });
+        const made = [];
+        for (let i = 0; i < 10; i++) {
+            const out = await stuck.createBenchmark({ owner: `usr_${i}`, subject: `usr_${i}`, title: `Benchmark ${i}`, kind: 'codes.ticket', visibility: 'unlisted' });
+            assert.ok(out.ok, JSON.stringify(out));
+            made.push(out.benchmark.id);
+        }
+        assert.ok(made.every((id, i) => i === 0 || id !== next(made[i - 1])), 'no unlisted benchmark id is one step after the one made before it: ' + made.join(' '));
+        const ids = createStore(null, { now: () => instant });
+        const many = Array.from({ length: 200 }, () => ids.newId('bmk'));
+        assert.ok(many.every((id, i) => i === 0 || id !== next(many[i - 1])), 'no id is the successor of the one before it');
+        assert.strictEqual(new Set(many).size, many.length, 'and every id is distinct');
     });
 
     await check('a run reads back its tasks in the order it sent them, even when every task is written in the same millisecond', async () => {
