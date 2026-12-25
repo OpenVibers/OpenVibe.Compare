@@ -13,11 +13,15 @@ const { sameOrigin } = require('./same-origin');
 const renderLib = require('../bench/render');
 const { routeWithReceipt } = require('../bench/receipts');
 const { kindById, SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
+const { SHOWCASE_TASKS, SHOWCASE_TARGET } = require('../bench/seed-tasks');
 const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
+const { namedModel, firstRatedPair } = require('../bench/matchmaker');
 
 
 const num = (v, d) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
+/** A round that is one of the showcase's pairs: finished, and not a daily round (those are named on the daily page). */
+const PAIR_ROUND_SQL = "r.status = 'finished' AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id)";
 
 function slotsOf(entries, revealed, kind) {
     return entries.slice(0, 2).map((e, i) => {
@@ -37,10 +41,28 @@ function slotsOf(entries, revealed, kind) {
     });
 }
 
+/**
+ * The pair a round shows and takes a vote on: the first two good entries, in id order, whose vote a rating counts (the
+ * matchmaker's firstRatedPair: two named models, not one model twice). A round without one is no pair: [] (plan 275).
+ */
 async function entriesOf(db, roundId) {
-    return await db.many(
-        "SELECT id, provider, model, route, receipt, cost_usd, ms, tokens, error FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 2",
+    const rows = await db.many(
+        "SELECT id, provider, model, route, receipt, cost_usd, ms, tokens, error FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id",
         [roundId]);
+    return firstRatedPair(rows) || [];
+}
+
+/**
+ * Whether a vote is on the pair the voter was shown. A page from this release names it (a and b, the entry ids); a
+ * page or client that names none was shown the first two good entries, which is the pair a release before plan 275
+ * served: a vote is taken only while that is still the pair, so it is never recorded against an answer nobody saw.
+ */
+async function shownPair(db, round, body) {
+    const b = body && typeof body === 'object' ? body : {};
+    const ids = round.slots.map((slot) => slot.entry_id);
+    if (b.a != null || b.b != null) return String(b.a || '') === ids[0] && String(b.b || '') === ids[1];
+    const legacy = await db.many("SELECT id FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 2", [round.id]);
+    return legacy.length === 2 && legacy[0].id === ids[0] && legacy[1].id === ids[1];
 }
 
 async function voteCount(db, roundId) {
@@ -56,7 +78,7 @@ async function loadPairs(ctx, opts) {
     const kinds = kind && kind !== 'all' ? (isPrivateKind(kind) ? [] : [kind]) : SHOWCASE_KIND_IDS;
     const limit = Math.min(100, Math.max(1, num(opts && opts.limit, 24)));
     const rows = await db.many(
-        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.status = 'finished' AND r.kind_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM bench_daily_rounds d WHERE d.round_id = r.id) ORDER BY r.created_at DESC, r.id LIMIT $2",
+        "SELECT r.id, r.kind_id, r.created_at, r.created_by, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE " + PAIR_ROUND_SQL + " AND r.kind_id = ANY($1::text[]) ORDER BY r.created_at DESC, r.id LIMIT $2",
         [kinds, limit]);
     const out = [];
     for (const r of rows) {
@@ -72,13 +94,47 @@ async function loadPairs(ctx, opts) {
     return out;
 }
 
+/**
+ * The forty showcase tasks and how near each is to a side-by-side vote: its pairs (the pairs list's own rule: a
+ * finished, non-daily round with two good outputs), their votes and the newest pair. A task with no public row in
+ * Bench says so (in_bench: false) instead of passing for a task that has no pairs yet.
+ */
+async function loadTasks(ctx) {
+    const db = ctx.s.db;
+    const rows = await db.many(
+        'SELECT id, kind_id, prompt FROM bench_tasks WHERE public = true AND kind_id = ANY($1::text[]) AND prompt = ANY($2::text[])',
+        [SHOWCASE_KIND_IDS, SHOWCASE_TASKS.map((t) => t.prompt)]);
+    const pairs = rows.length ? await db.many(
+        "SELECT r.id, r.task_id, (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.method = 'human_pairwise') AS votes FROM bench_rounds r"
+        + ' WHERE r.task_id = ANY($1::text[]) AND ' + PAIR_ROUND_SQL
+        + ' AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2 ORDER BY r.created_at DESC, r.id',
+        [rows.map((r) => r.id)]) : [];
+    const tasks = SHOWCASE_TASKS.map((t) => {
+        const ids = new Set(rows.filter((r) => r.kind_id === t.kind && r.prompt === t.prompt).map((r) => r.id));
+        const mine = pairs.filter((p) => ids.has(p.task_id));
+        const k = kindById(t.kind);
+        return {
+            kind_id: t.kind, kind_name: k ? k.name : t.kind, task_class: t.task_class, prompt: t.prompt,
+            in_bench: ids.size > 0, pairs: mine.length, votes: mine.reduce((n, p) => n + num(p.votes, 0), 0),
+            newest_round_id: mine.length ? mine[0].id : null,
+        };
+    });
+    const kinds = SHOWCASE_KIND_IDS.map((id) => {
+        const of = tasks.filter((t) => t.kind_id === id);
+        return { kind_id: id, kind_name: (kindById(id) || {}).name || id, tasks: of.length, with_pairs: of.filter((t) => t.pairs > 0).length, votes: of.reduce((n, t) => n + t.votes, 0) };
+    });
+    return { target: SHOWCASE_TARGET, count: tasks.length, in_bench: tasks.filter((t) => t.in_bench).length, with_pairs: tasks.filter((t) => t.pairs > 0).length, kinds, tasks };
+}
+
 async function loadRound(ctx, id, subject) {
     const db = ctx.s.db;
     const r = await db.maybe(
         "SELECT r.*, t.prompt, t.task_class FROM bench_rounds r JOIN bench_tasks t ON t.id = r.task_id WHERE r.id = $1",
         [String(id || '')]);
     // A daily round is named on the public daily page: the showcase is a blind vote, so it is not one of its pairs.
-    if (!r || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
+    // A private kind (live.clip) is never one either, the pairs list's own rule: its round, prompt and vote stay with
+    // its submitter and /battle, so the round, its page and its vote answer 404 here as /api/v1/rounds/:id does.
+    if (!r || isPrivateKind(r.kind_id) || await db.maybe('SELECT 1 AS one FROM bench_daily_rounds WHERE round_id = $1', [r.id])) return null;
     const entries = await entriesOf(db, r.id);
     if (entries.length < 2) {
         return { id: r.id, kind_id: r.kind_id, kind_name: r.kind_id, prompt: r.prompt, task_class: r.task_class, created_at: r.created_at, votes: 0, voted: false, revealed: false, ready: false, mode: 'script', limit_ms: renderLib.DEFAULT_LIMIT_MS, is_game: r.kind_id === 'games.play', slots: [] };
@@ -120,6 +176,8 @@ async function loadStats(ctx) {
     const kinds = new Map();
     for (const r of ratings) {
         if (!SHOWCASE_KIND_IDS.includes(r.kind_id)) continue;
+        // A counter a release before plan 275 kept for "unknown" (no model named) is no model's rating.
+        if (!namedModel(r.subject)) continue;
         const c = byKey.get(r.kind_id + '|' + r.subject) || {};
         const entries = num(c.entries);
         const totalCost = num(c.total_cost);
@@ -187,6 +245,8 @@ function voteForm(round, { signedIn = false, canVote = true } = {}) {
         : '';
     return '<form class="sc-vote" method="post" action="/showcase/round/' + esc(round.id) + '" data-vote-form="1" data-vote-state="' + (signedIn ? 'signed-in' : 'anonymous') + '">'
         + note
+        // The pair the voter sees, so the vote is taken on it and no other (shownPair).
+        + round.slots.map((slot, i) => '<input type="hidden" name="' + (i === 0 ? 'a' : 'b') + '" value="' + esc(slot.entry_id) + '">').join('')
         + '<fieldset><legend>Which one wins?</legend>'
         + '<label><input type="radio" name="outcome" value="A" required> Pane A</label>'
         + '<label><input type="radio" name="outcome" value="B"> Pane B</label>'
@@ -253,6 +313,17 @@ function createShowcaseRoutes(ctx) {
         }
     });
 
+    r.get('/tasks', async (req, res) => {
+        try {
+            const out = await loadTasks(ctx);
+            res.set('Cache-Control', 'public, max-age=60');
+            return res.json(out);
+        } catch (err) {
+            ctx.log.warn('[OpenVibe.Bench] showcase tasks failed:', (err && err.message) || err);
+            return problem(res, 500, 'internal.error', 'Bench could not answer. Try again in a moment.');
+        }
+    });
+
     r.get('/rounds/:id', async (req, res) => {
         try {
             const round = await loadRound(ctx, String(req.params.id || ''), await viewerSubjectOf(req));
@@ -275,6 +346,9 @@ function createShowcaseRoutes(ctx) {
         if (!outcome) return problem(res, 422, 'bench.invalid_outcome', 'The outcome must be A, B, tie or both_bad.');
         const round = await loadRound(ctx, String(req.params.id || ''), null);
         if (!round || !round.ready) return problem(res, 404, 'bench.round_not_found', 'No such round.');
+        if (!await shownPair(ctx.s.db, round, b)) {
+            return problem(res, 409, 'bench.pair_changed', 'This round shows another pair now. Load it again and vote on what you see.');
+        }
         // The voter: the person who is signed in, or the anonymous voter the browser cookie names.
         let voter = null;
         if (subject) {
@@ -394,7 +468,9 @@ function createShowcasePages(ctx) {
         if (!round) return res.redirect('/showcase');
         const map = { A: 'left', B: 'right', tie: 'tie', both_bad: 'both_bad' };
         const outcome = map[String((req.body && req.body.outcome) || '')];
-        if (!outcome) return res.redirect('/showcase/round/' + round.id);
+        if (!outcome || !round.ready) return res.redirect('/showcase/round/' + round.id);
+        // A vote is taken on the pair the page showed, never on one it did not (shownPair).
+        if (!await shownPair(ctx.s.db, round, req.body)) return res.redirect('/showcase/round/' + round.id);
         // The voter: the person who is signed in, or the anonymous voter the cookie names.
         let voter = null;
         if (subject) {
@@ -430,4 +506,4 @@ function createShowcasePages(ctx) {
     return r;
 }
 
-module.exports = { createShowcaseRoutes, createShowcasePages, loadPairs, loadRound, loadStats, SHOWCASE_KIND_IDS };
+module.exports = { createShowcaseRoutes, createShowcasePages, loadPairs, loadTasks, loadRound, loadStats, SHOWCASE_KIND_IDS };

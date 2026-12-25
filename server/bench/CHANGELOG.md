@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **A ticket suite refuses deepseek-flash without the Exchange (CMP-02).** `DEEPSEEK_API_KEY` alone sent the Codes
+  harness straight to api.deepseek.com, which sends no OpenVibe receipt, so every deepseek-flash trial scored 0. The
+  executor now asks the harness where its deepseek agent goes and refuses anything but the Exchange before it clones;
+  `ticket-suite.js --run` refuses the same before a benchmark is made or a trial runs, and names
+  `OPENVIBE_EXCHANGE_KEY`. A direct `DEEPSEEK_BASE_URL` at OpenVibe.AI sends receipts and still runs; a harness that
+  fails while saying where the agent goes (even without a message) is refused. An executor that fails now exits 1
+  with its reason on stderr, so the suite counts a failed attempt instead of an ordinary 0.
+
+- **The gate warns when a row is not enough data (CMP-02).** Each gate verdict now carries `sample`
+  (`enough`, `warnings`) and the gate carries `enough_data`. A row with a failed attempt, or with fewer than three
+  measured cold or warm times, is marked as not enough data; the CLI adds `not enough data (…)` to the row's line
+  and prints `gate sample: NOT ENOUGH DATA` before `gate: PASS`/`gate: FAIL`. It is a warning: verdicts, `ok` and
+  the exit code are unchanged. A row whose failed count is unknown (no try marked) or partial (`failed_n`, new on
+  the tickets row, below `task_trials`) is not enough data either, and Compare's whole-ticket table marks the same rows.
+
+- **The tickets table says which model actually ran (CMP-02).** Each row of `/api/v1/rankings?metric=tickets` (and the
+  runner's own table and CLI line) adds `ran_models`, the runs counted by the model their `route.ran` names (or, when
+  a ticket fell back to another model and `ran` is null, each model the tickets named), and `ran_n`, how many runs
+  said. A run that did not say, or was stored before the runner recorded it, is not counted as
+  the requested model. Compare's Whole tickets table shows it as "Model that ran".
+
 - **A local ticket trial can pass again.** Since the AL8 gate (#256) a trial passes only when the model that
   answered is verified, and that check read only OpenVibe receipts, which the operator's own local server (llama.cpp,
   vLLM, Ollama) never sends: every `local` trial scored 0 even when its check passed. On the local lane only, a reply
