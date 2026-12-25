@@ -64,7 +64,7 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
       "ran_n": 3,                   // how many runs said; a run that did not is never counted as the requested model
       "failed_attempts": 1,         // attempts that crashed or gave no result; null when no task records the mark
       "failed_n": 9,                // tries that carry the mark (true or false); below task_trials, the count is partial
-      "latency": {                  // ms per task trial: a ticket's first trial is cold, the rest warm
+      "latency": {                  // ms per task trial: a ticket's first trial in each session is cold, the rest warm
         "cold": { "n": 3, "unmeasured": 0, "median": 9000, "q1": 8500, "q3": 10500, "iqr": 2000 },
         "warm": { "n": 6, "unmeasured": 0, "median": 1250, "q1": 1125, "q3": 1375, "iqr": 250 }
       },
@@ -76,7 +76,14 @@ GET /api/v1/rankings?benchmark=bmk_…@1&metric=tickets&effort=high
 
 A group with fewer than three trials sets `insufficient_trials: true`; it is not a gate result. A cost, time or
 token count the executor did not report is null, never 0, so a total or cost per solved over it is null too; a
-median and IQR need three measured times. The runner records the model the executor says actually ran as
+median and IQR need three measured times. With `since`, a session that ran a ticket before the cutoff has no cold
+trial of it in the window: its kept trials of that ticket are warm; only a stored task the table counts as a trial (a
+score, or `failed: true`) started it. On a suite whose tickets carry `added_on`, `since` is a monthly set as for the
+other metrics (`since.basis: "tasks"`): only the tickets added in or after that month are scored, and each run's cost,
+time and tokens are its sums over them, and its
+`models_verified` and `ran` are read from those tickets' `route.task_models` alone: a ticket counts as verified only
+when its entry says `verified` and names the model, and a run with no entry for one of them keeps its own
+`models_verified` but names no model in `ran_models`. The runner records the model the executor says actually ran as
 `route.ran` (null when it does not say, or when the tickets answered with different models) and each ticket's model in
 `route.task_models`. The table counts each row's runs under each model that answered them in `ran_models` (most runs
 first; a run whose tickets answered with two models counts under both) and how many runs said in `ran_n`: `route.ran`,
