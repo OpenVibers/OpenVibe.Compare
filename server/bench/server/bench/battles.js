@@ -20,6 +20,7 @@ const { SHOWCASE_KIND_IDS, isPrivateKind } = require('../kinds');
 const { boardForKind, loadVotes } = require('../rating/board');
 const { choosePair } = require('./matchmaker');
 const clipLib = require('./clip');
+const { routeWithReceipt } = require('./receipts');
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 
@@ -236,7 +237,7 @@ function createBattles(ctx) {
             [seen.round_id]);
         if (!round) return null;
         const entries = await db.many(
-            'SELECT id, provider, model, route, cost_usd, ms, tokens, payload, style_length, style_markup FROM bench_entries WHERE id = ANY($1::text[])',
+            'SELECT id, provider, model, route, receipt, cost_usd, ms, tokens, payload, style_length, style_markup FROM bench_entries WHERE id = ANY($1::text[])',
             [[seen.a_entry, seen.b_entry]]);
         const a = entries.find((e) => e.id === seen.a_entry);
         const b = entries.find((e) => e.id === seen.b_entry);
@@ -248,8 +249,8 @@ function createBattles(ctx) {
             id: seen.id, round_id: seen.round_id, kind_id: seen.kind_id, prompt: round.prompt,
             question: questionFor(seen.kind_id),
             voted_at: seen.voted_at ? new Date(seen.voted_at).toISOString() : null,
-            a: { id: a.id, provider: a.provider, model: a.model, route: a.route, cost_usd: num(a.cost_usd), ms: num(a.ms), tokens: num(a.tokens), payload: a.payload },
-            b: { id: b.id, provider: b.provider, model: b.model, route: b.route, cost_usd: num(b.cost_usd), ms: num(b.ms), tokens: num(b.tokens), payload: b.payload },
+            a: { id: a.id, provider: a.provider, model: a.model, route: routeWithReceipt(a.route, a.receipt), cost_usd: num(a.cost_usd), ms: num(a.ms), tokens: num(a.tokens), payload: a.payload },
+            b: { id: b.id, provider: b.provider, model: b.model, route: routeWithReceipt(b.route, b.receipt), cost_usd: num(b.cost_usd), ms: num(b.ms), tokens: num(b.tokens), payload: b.payload },
             vote: vote ? { outcome: vote.outcome, question: vote.question, answer: vote.answer } : null,
         };
     }

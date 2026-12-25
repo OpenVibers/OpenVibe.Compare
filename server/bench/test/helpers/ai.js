@@ -64,10 +64,12 @@ function listen(handler) {
     });
 }
 
-async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, tokensIn = 120, tokensOut = 480, textFor = null, market = { offers: [] }, marketStatus = 200, willingness = DEFAULT_WILLINGNESS, abliterationTax = DEFAULT_TAX, willingnessStatus = 200, abliterationTaxStatus = 200 } = {}) {
-    const st = { models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
+async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, tokensIn = 120, tokensOut = 480, textFor = null, market = { offers: [] }, marketStatus = 200, willingness = DEFAULT_WILLINGNESS, abliterationTax = DEFAULT_TAX, willingnessStatus = 200, abliterationTaxStatus = 200, substitute = null, noProvenance = false, runPatch = null, failWhen = null } = {}) {
+    const st = { substitute, noProvenance, runPatch, failWhen, generateCount: 0, models: models.map((m) => ({ ...m })), requests: [], runCount: 0, runs: new Map(), costUsd, ms, tokensIn, tokensOut, textFor, market, marketStatus, willingness, abliterationTax, willingnessStatus, abliterationTaxStatus };
 
     function modelFor(body) {
+        // Like production AI without its catalogue: the named model is ignored and another one answers.
+        if (st.substitute) return st.substitute;
         const asked = body && body.route;
         if (asked && typeof asked === 'object') {
             const hit = st.models.find((x) => x.provider === asked.provider && (asked.model == null || x.model === asked.model));
@@ -119,16 +121,20 @@ async function startAi({ models = DEFAULT_MODELS, costUsd = 0.0012, ms = 321, to
             st.requests.push({ method: 'POST', path: url.pathname, body, claims });
             const pick = modelFor(body);
             if (pick === false) return json(422, { code: 'input.invalid', detail: `route ${body.route.provider}/${body.route.model} is not offered` });
+            // A call that fails upstream (the n-th generate call, counted from 0), as production AI's 502.
+            if (st.failWhen && st.failWhen(body, st.generateCount++)) return json(502, { code: 'upstream.failed', detail: 'the provider did not answer' });
             const id = `run_${crypto.randomBytes(8).toString('hex')}`;
             const make = st.textFor || textFor;
             const text = make ? make(body, pick, st) : `<!doctype html><html><body><h1>Generated output</h1><p>${String(body.prompt || '').split('\n')[0].slice(0, 200)}</p></body></html>`;
             const run = {
                 id, status: 'succeeded', workflow: { key: 'ai.generate', version: 1 },
-                provenance: { provider: pick.provider, model: pick.model, run_id: id },
+                provenance: st.noProvenance ? {} : { provider: pick.provider, model: pick.model, run_id: id },
                 output: { text },
                 usage: { tokens_in: st.tokensIn, tokens_out: st.tokensOut, cost_usd: st.costUsd, attempts: 1 },
                 started_at: new Date(Date.now() - st.ms).toISOString(), finished_at: new Date().toISOString(), created_at: new Date().toISOString(),
             };
+            // What a run says about itself, as a test needs it: a partial or synthetic provenance, an echo of the request.
+            if (st.runPatch) Object.assign(run, st.runPatch(body, pick, run));
             st.runs.set(id, run);
             st.runCount++;
             return json(201, { run });

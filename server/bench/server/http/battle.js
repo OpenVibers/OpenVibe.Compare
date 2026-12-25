@@ -17,6 +17,7 @@ const { esc, raw } = require('../render/html');
 const { send } = require('../render/layout');
 const { battleUseThis } = require('../views/usethis');
 const { createBattles } = require('../bench/battles');
+const { routeOf, verifiedOf, panelOf, panelWarning } = require('../bench/receipts');
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? d : Number(v));
 
@@ -103,8 +104,21 @@ function revealView(battle, { baseUrl = '' } = {}) {
             + '<p class="bm-actions"><a class="bm-btn" href="/battle?kind=live.clip">Next pair</a></p>'
             + '</section>';
     }
+    // The model and provider OpenVibe.AI verifiably reported, and beside them what was asked for when that differs or
+    // was never confirmed: the request is never shown as the model that answered.
+    const asked = (slot) => {
+        const route = routeOf(slot);
+        const want = route.requested && (route.requested.model || route.requested.provider)
+            ? [route.requested.provider, route.requested.model].filter(Boolean).join(' / ') : '';
+        const wanted = (mark) => (want ? '<div data-' + mark + '><dt>Asked for</dt><dd>' + esc(want) + '</dd></div>' : '');
+        if (verifiedOf(slot)) return route.receipt === 'substituted' ? wanted('receipt="substituted"') : '';
+        const why = route.receipt === 'synthetic' ? 'No: OpenVibe.AI answered with a synthetic stand-in' : 'No, not by OpenVibe.AI';
+        return wanted('requested="1"') + '<div data-receipt="unreported"><dt>Confirmed</dt><dd>' + esc(why) + '</dd></div>';
+    };
+    const warning = panelWarning(panelOf([battle.a, battle.b]));
     const fact = (slot, letter) => '<dl class="bt-facts" data-slot="' + esc(letter) + '">'
         + '<div><dt>Model</dt><dd>' + esc(slot.model) + '</dd></div>'
+        + asked(slot)
         + '<div><dt>Provider</dt><dd>' + esc(slot.provider) + '</dd></div>'
         + '<div><dt>Cost</dt><dd>$' + esc(slot.cost_usd) + '</dd></div>'
         + '<div><dt>Time</dt><dd>' + esc(slot.ms) + ' ms</dd></div>'
@@ -117,6 +131,7 @@ function revealView(battle, { baseUrl = '' } = {}) {
         + '</p>'
         + '<div class="bt-panes">' + paneOf(battle.a, 'A') + paneOf(battle.b, 'B') + '</div>'
         + '<div class="bt-reveal-facts">' + fact(battle.a, 'A') + fact(battle.b, 'B') + '</div>'
+        + (warning ? '<p class="bm-note" data-panel-warning="1">' + esc(warning) + '</p>' : '')
         + '<p class="bm-actions"><a class="bm-btn bm-btn-quiet" href="/battle">Next battle</a>'
         + '<a class="bm-btn bm-btn-quiet" href="/gallery">See the gallery</a></p>'
         + String(battleUseThis({ baseUrl, battle, title: kind ? kind.name : battle.kind_id }))
@@ -268,4 +283,4 @@ function createBattlePages(ctx) {
     return r;
 }
 
-module.exports = { createBattlePages, cardSvg };
+module.exports = { createBattlePages, cardSvg, revealView };
