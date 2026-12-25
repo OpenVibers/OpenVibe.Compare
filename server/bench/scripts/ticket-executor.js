@@ -13,9 +13,10 @@
  *   { passed, failed, cost_usd, cost_usd_atoms, model_evidence, ms, tokens, turns, check_output, model,
  *     resolved_model, effort, workspace }
  *
- * `resolved_model` is the exact model the Codes harness says answered (its result event's `resolved_model`, else
- * its init event's), and null when the harness did not say: a requested alias is never reported as what ran.
- * A label that is not a non-blank string is unknown: it never overrides a valid one and is never printed. When the
+ * `resolved_model` is the exact model OpenVibe says answered: the `x_openvibe.resolved_model` of the agent's model
+ * replies, read here as they pass (the Codes harness's own events carry only the requested name). It is printed only
+ * when every answered call carried a verified receipt and the same valid disclosure; a call without one, two calls that
+ * disagree, or no call at all leave it null (unknown): a requested alias is never reported as what ran. When the
  * agent timed out, could not start, ended without a result or ended in an error, `failed` is true and time, tokens
  * and turns are null (unknown), never 0, so a failed attempt cannot read as a free, instant one; its cost is null
  * too unless every model call's cost was measured.
@@ -193,7 +194,7 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                 const method = options?.method || request?.method;
                 const pathname = new URL(request?.url || request).pathname;
                 if (String(method).toUpperCase() === 'POST' && /\/chat\/completions\/?$/.test(pathname)) {
-                    slot = { cost: null, usable: false, models: null, run: null };
+                    slot = { cost: null, usable: false, models: null, run: null, resolved: null };
                     calls.push(slot);
                 }
             } catch { /* not a completion request of the supported transport */ }
@@ -206,6 +207,9 @@ function completionCosts(fetch, { ownServer = false } = {}) {
                     slot.run = typeof body?.x_openvibe?.run_id === 'string' ? body.x_openvibe.run_id : null;
                     slot.usable = !!body?.choices?.[0];
                     if (slot.usable) slot.models = modelLabels(body, receipt) ?? (ownServer ? ownServerModels(body) : null);
+                    // What answered, as OpenVibe disclosed it: only a receipted reply whose disclosure agrees with its
+                    // offer (modelLabels checked that), and never an alias.
+                    if (slot.usable && receipt && slot.models) slot.resolved = modelId(body.x_openvibe.resolved_model);
                 } catch { /* the caller still receives the original reply */ }
             }
             return response;
@@ -216,6 +220,12 @@ function completionCosts(fetch, { ownServer = false } = {}) {
             return new Set(ids).size === ids.length ? sumUsdAtoms(calls.map((call) => call.cost)) : null;
         },
         total(turns) { return usdOf(this.atoms(turns)); },
+        /** The one model every answered call disclosed, or null when any call did not say or two calls differ. */
+        resolved() {
+            const usable = calls.filter((call) => call.usable);
+            const labels = new Set(usable.map((call) => call.resolved));
+            return usable.length && labels.size === 1 && !labels.has(null) ? [...labels][0] : null;
+        },
         attribution(turns, expected, answered) {
             const usable = calls.filter((call) => call.usable);
             const actual = usable.map((call) => call.models?.find((model) => modelMatches(expected, model)) ?? call.models?.[0] ?? null);
@@ -276,7 +286,6 @@ function modelLabel(value) {
     const label = value.trim();
     return label && !/[\u0000-\u001f\u007f]/.test(label) ? label.slice(0, 300) : null;
 }
-const resolvedOf = (event) => (event ? modelLabel(event.resolved_model) : null);
 
 /**
  * An agent that timed out, could not start, left no result or ended in an error: how long it took, its tokens and
@@ -291,8 +300,8 @@ function failedAgent(text, { atoms = null, resolved_model = null, model_evidence
 }
 
 /**
- * Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns, the final text and the model the
- * harness resolved. `deadlineMs` replaces the wall clock (tests only).
+ * Run one OpenVibe.Codes agent on the ticket. Returns cost, tokens, turns, the final text and the model OpenVibe
+ * disclosed on its replies. `deadlineMs` replaces the wall clock (tests only).
  */
 async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs: deadlineOverride = null } = {}) {
     const { createHarness } = codesHarness();
@@ -318,20 +327,18 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs
     // pipe open forever, so one trial is never allowed to outlive its budget. Its spend by then is not known here,
     // so the trial reports failed with null cost and time.
     const deadlineMs = deadlineOverride || Math.max(60_000, Math.min(8 * 60_000, Number(budget.active_minutes || 8) * 60_000));
-    // The last valid model the harness disclosed (an init or a result event). A later event without a valid label
-    // never erases it, and it is reported however the attempt ends: a result, no result, an error or the deadline.
-    let disclosed = null;
+    // costs.resolved() reads the replies so far, so what ran is reported however the attempt ends: a result, no
+    // result, an error or the deadline.
     const consumer = (async () => {
         let result = null;
         try {
             for await (const event of run) {
                 if (event.type === 'result') result = event;
-                if (event.type === 'result' || (event.type === 'system' && event.subtype === 'init')) disclosed = resolvedOf(event) || disclosed;
                 if (input.log_path) fs.appendFileSync(input.log_path, JSON.stringify({ type: event.type, subtype: event.subtype || null, text: event.result || (event.message && event.message.content && event.message.content[0] && event.message.content[0].text) || null }) + '\n');
             }
-        } catch (err) { return failedAgent(`the agent stopped: ${err.message}`, { resolved_model: disclosed }); }
-        if (!result) return failedAgent('the agent ended without a result', { resolved_model: disclosed });
-        const resolved = disclosed;
+        } catch (err) { return failedAgent(`the agent stopped: ${err.message}`, { resolved_model: costs.resolved() }); }
+        if (!result) return failedAgent('the agent ended without a result', { resolved_model: costs.resolved() });
+        const resolved = costs.resolved();
         // A terminal error (the harness's `is_error`, or any subtype but success) is a failed attempt, not a
         // comparable one: its time, tokens and turns are unknown; a fully measured spend stays.
         if (result.is_error || (result.subtype != null && result.subtype !== 'success')) {
@@ -361,7 +368,7 @@ async function runAgent(input, workspace, { fetch = globalThis.fetch, deadlineMs
     clearTimeout(timer);
     if (agentResult.timed_out) {
         try { run.cancel(); } catch { /* the run is already gone */ }
-        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`, { resolved_model: disclosed });
+        return failedAgent(`the agent did not finish within ${Math.max(1, Math.round(deadlineMs / 60000))} minutes`, { resolved_model: costs.resolved() });
     }
     return agentResult;
 }

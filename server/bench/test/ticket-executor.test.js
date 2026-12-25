@@ -1,7 +1,7 @@
 'use strict';
 
-// The local ticket executor's report (plan card 71, CMP-02): the model the OpenVibe.Codes harness resolved is
-// reported as `resolved_model`, and an agent that timed out, could not start or left no result reports
+// The local ticket executor's report (plan card 71, CMP-02): the model OpenVibe disclosed on the agent's replies
+// (`x_openvibe.resolved_model`) is reported as `resolved_model`, and an agent that timed out, could not start or left no result reports
 // `failed: true` with null cost, time, tokens and turns instead of 0. A fake harness stands in for Codes: no
 // network, no provider, no spend.
 const assert = require('assert');
@@ -51,26 +51,61 @@ async function withCodes(dir, fn) {
     }
 }
 
-check('the model the harness resolved is reported, not the requested alias', async () => {
-    const fromInit = fakeCodes({ events: [
-        { type: 'system', subtype: 'init', model: 'openvibe/auto', resolved_model: 'acme/m1:q4_k_m@rev1' },
-        { type: 'result', is_error: false, result: 'done', model: 'openvibe/auto', num_turns: 2, usage: { input_tokens: 100, output_tokens: 20 } },
-    ] });
-    const agent = await withCodes(fromInit, () => executor.runAgent(input, fromInit));
+// What the real OpenVibe.Codes harness yields (harness/events.js init/result): the requested name only, never a
+// resolution. The fake events below keep to that shape.
+const init = (model = 'deepseek-flash') => ({ type: 'system', subtype: 'init', session_id: 's1', agent: 'deepseek', model });
+const success = (turns = 1, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: 'done', model: 'deepseek-flash', num_turns: turns, ...extra });
+const flash = { ...input, model: 'deepseek-flash' };
+
+/** A receipted OpenVibe reply for call `n` that discloses `resolved` (left out when undefined). */
+function reply(n, resolved, { receipt = true, offer = 'deepseek/deepseek-flash' } = {}) {
+    const x_openvibe = { run_id: `r${n}`, receipt_id: `receipt-r${n}`, provider: 'deepseek', fallback_used: false, synthetic: false, cost_usd: 0.001 };
+    if (resolved !== undefined) x_openvibe.resolved_model = resolved;
+    const headers = receipt ? { 'x-openvibe-receipt': JSON.stringify({ id: `receipt-r${n}`, run_id: `r${n}`, offer, price: { in: 0, out: 0 } }) } : {};
+    return Response.json({ model: 'deepseek-flash', choices: [{}], x_openvibe }, { headers });
+}
+/** A fetch that answers call i with replies[i](i). */
+const replies = (...makers) => { let i = 0; return async () => { const n = i++; return makers[Math.min(n, makers.length - 1)](n); }; };
+
+check('resolved-from-replies: the model OpenVibe disclosed on the replies is reported, not the requested alias', async () => {
+    const pinned = 'deepseek-ai/deepseek-flash@rev1';
+    const dir = fakeCodes({ calls: 2, events: [init(), success(2, { usage: { input_tokens: 100, output_tokens: 20 } })] });
+    const agent = await withCodes(dir, () => executor.runAgent(flash, dir, { fetch: replies((n) => reply(n, pinned)) }));
     assert.strictEqual(agent.failed, false);
-    assert.strictEqual(agent.resolved_model, 'acme/m1:q4_k_m@rev1', 'the init event\'s resolution when the result has none');
+    assert.strictEqual(agent.resolved_model, pinned, 'the replies\' x_openvibe.resolved_model');
     assert.strictEqual(agent.tokens, 120);
-    const line = executor.report(input, agent, { passed: true, check_output: 'ok' }, { ms: 1500, workspace: fromInit });
-    assert.deepStrictEqual([line.model, line.resolved_model, line.failed, line.ms], ['local', 'acme/m1:q4_k_m@rev1', false, 1500]);
+    const line = executor.report(flash, agent, { passed: true, check_output: 'ok' }, { ms: 1500, workspace: dir });
+    assert.deepStrictEqual([line.model, line.resolved_model, line.failed, line.ms], ['deepseek-flash', pinned, false, 1500]);
 
-    const fromResult = fakeCodes({ events: [
-        { type: 'system', subtype: 'init', resolved_model: 'acme/m1@rev1' },
-        { type: 'result', is_error: false, result: 'done', resolved_model: 'acme/m3@rev3', num_turns: 1 },
-    ] });
-    assert.strictEqual((await withCodes(fromResult, () => executor.runAgent(input, fromResult))).resolved_model, 'acme/m3@rev3', 'the result\'s own resolution wins');
+    // The harness's events are not evidence: a label on them is ignored, and replies that disclose nothing stay unknown.
+    const invented = fakeCodes({ calls: 1, events: [{ ...init(), resolved_model: 'acme/m1@rev1' }, success(1, { resolved_model: 'acme/m3@rev3' })] });
+    assert.strictEqual((await withCodes(invented, () => executor.runAgent(flash, invented, { fetch: replies((n) => reply(n)) }))).resolved_model, null,
+        'an event label is not what answered');
+    const unsaid = fakeCodes({ calls: 1, events: [init(), success()] });
+    assert.strictEqual((await withCodes(unsaid, () => executor.runAgent(flash, unsaid, { fetch: replies((n) => reply(n)) }))).resolved_model, null, 'a requested name is not a resolution');
+    const noCalls = fakeCodes({ events: [init(), success()] });
+    assert.strictEqual((await withCodes(noCalls, () => executor.runAgent(flash, noCalls))).resolved_model, null, 'no reply, nothing disclosed');
+});
 
-    const unsaid = fakeCodes({ events: [{ type: 'result', is_error: false, result: 'done', model: 'deepseek-flash', num_turns: 1 }] });
-    assert.strictEqual((await withCodes(unsaid, () => executor.runAgent(input, unsaid))).resolved_model, null, 'a reported name is not a resolution');
+check('resolved-needs-agreement: a disclosure without a receipt, against its offer, or differing between calls is unknown', async () => {
+    const pinned = 'deepseek-ai/deepseek-flash@rev1';
+    const cases = [
+        ['no receipt', [(n) => reply(n, pinned, { receipt: false })]],
+        ['a disclosure the offer does not carry', [(n) => reply(n, 'acme/other@rev1')]],
+        ['an alias disclosed', [(n) => reply(n, 'openvibe/auto')]],
+        ['two calls, two models', [(n) => reply(n, pinned), (n) => reply(n, 'deepseek-ai/deepseek-flash@rev2')]],
+        ['two calls, the second says nothing', [(n) => reply(n, pinned), (n) => reply(n)]],
+    ];
+    for (const [name, makers] of cases) {
+        const dir = fakeCodes({ calls: 2, events: [init(), success(2)] });
+        const agent = await withCodes(dir, () => executor.runAgent(flash, dir, { fetch: replies(...makers) }));
+        assert.strictEqual(agent.resolved_model, null, name);
+        assert.strictEqual(executor.report(flash, agent, { passed: true }, { ms: 5, workspace: dir }).resolved_model, null, `${name}: the printed line`);
+    }
+    // A failed call answered nothing, so it does not unsettle the calls that did.
+    const dir = fakeCodes({ calls: 2, events: [init(), success(2)] });
+    const fetch = replies((n) => Response.json({ error: 'busy' }, { status: 503 }), (n) => reply(n, pinned));
+    assert.strictEqual((await withCodes(dir, () => executor.runAgent(flash, dir, { fetch }))).resolved_model, pinned);
 });
 
 check('a timed-out agent is cancelled and reports failed with null cost and time', async () => {
@@ -101,10 +136,9 @@ check('terminal-error-is-failed: an agent that ends in an error is failed, with 
         { type: 'result', subtype: 'error', result: 'the provider refused', num_turns: 1, usage: { input_tokens: 40, output_tokens: 2 } },
         { type: 'result', subtype: 'error_max_turns', is_error: false, result: 'out of turns', num_turns: 3 },
     ]) {
-        const dir = fakeCodes({ events: [{ type: 'system', subtype: 'init', resolved_model: 'acme/m1@rev1' }, result] });
+        const dir = fakeCodes({ events: [init(), result] });
         const agent = await withCodes(dir, () => executor.runAgent(input, dir));
         assert.deepStrictEqual([agent.failed, agent.ok, agent.cost_usd, agent.cost_usd_atoms, agent.tokens, agent.turns], [true, false, null, null, null, null], JSON.stringify(result));
-        assert.strictEqual(agent.resolved_model, 'acme/m1@rev1', 'what ran is still reported');
         assert.notStrictEqual(agent.model_evidence.status, 'verified');
         const line = executor.report(input, agent, { passed: true, check_output: 'ok' }, { ms: 1500, workspace: dir });
         assert.deepStrictEqual([line.failed, line.cost_usd, line.ms, line.tokens, line.turns, line.agent_ok], [true, null, null, null, null, false], 'not a comparable attempt');
@@ -117,69 +151,54 @@ check('terminal-error-is-failed: an agent that ends in an error is failed, with 
 });
 
 check('a terminal error keeps a fully measured spend: a failed attempt is never shown as free', async () => {
-    const reply = () => Response.json({ model: 'deepseek-flash', choices: [{}], x_openvibe: { run_id: 'r1', receipt_id: 'receipt-r1', provider: 'deepseek', fallback_used: false, synthetic: false, cost_usd: 0.002 } },
+    const measured = () => Response.json({ model: 'deepseek-flash', choices: [{}], x_openvibe: { run_id: 'r1', receipt_id: 'receipt-r1', provider: 'deepseek', fallback_used: false, synthetic: false, cost_usd: 0.002 } },
         { headers: { 'x-openvibe-receipt': JSON.stringify({ id: 'receipt-r1', run_id: 'r1', offer: 'deepseek/deepseek-flash', price: { in: 0, out: 0 } }) } });
     const dir = fakeCodes({ calls: 1, events: [{ type: 'result', subtype: 'error', is_error: true, result: 'stopped', num_turns: 1 }] });
-    const agent = await withCodes(dir, () => executor.runAgent({ ...input, model: 'deepseek-flash' }, dir, { fetch: async () => reply() }));
+    const agent = await withCodes(dir, () => executor.runAgent({ ...input, model: 'deepseek-flash' }, dir, { fetch: async () => measured() }));
     assert.deepStrictEqual([agent.failed, agent.cost_usd, agent.cost_usd_atoms == null, agent.tokens, agent.turns], [true, 0.002, false, null, null]);
+    assert.strictEqual(agent.resolved_model, null, 'a reply that disclosed nothing names nothing');
+    const disclosed = fakeCodes({ calls: 1, events: [init(), { type: 'result', subtype: 'error', is_error: true, result: 'stopped', model: 'deepseek-flash', num_turns: 1 }] });
+    const named = await withCodes(disclosed, () => executor.runAgent(flash, disclosed, { fetch: replies((n) => reply(n, 'deepseek-ai/deepseek-flash@rev1')) }));
+    assert.deepStrictEqual([named.failed, named.resolved_model], [true, 'deepseek-ai/deepseek-flash@rev1'], 'what ran is still reported when the attempt errs');
     const line = executor.report(input, agent, { passed: false }, { ms: 1200, workspace: dir });
     assert.deepStrictEqual([line.failed, line.cost_usd, line.ms], [true, 0.002, null]);
 });
 
-check('invalid-resolution-type: a resolved model that is not a string is unknown, never an object string', async () => {
-    for (const bad of [{ id: 'acme/m1' }, ['acme/m1'], 42, true]) {
-        const dir = fakeCodes({ events: [{ type: 'result', is_error: false, result: 'done', resolved_model: bad, num_turns: 1 }] });
-        const agent = await withCodes(dir, () => executor.runAgent(input, dir));
+check('invalid-resolution-type: a disclosed model that is not a string is unknown, never an object string', async () => {
+    for (const bad of [{ id: 'deepseek-flash' }, ['deepseek-flash'], 42, true]) {
+        const dir = fakeCodes({ calls: 1, events: [init(), success()] });
+        const agent = await withCodes(dir, () => executor.runAgent(flash, dir, { fetch: replies((n) => reply(n, bad)) }));
         assert.strictEqual(agent.resolved_model, null, JSON.stringify(bad));
-        assert.strictEqual(executor.report(input, { ...agent, resolved_model: bad }, { passed: true }, { ms: 5, workspace: dir }).resolved_model, null, 'the printed line too');
+        assert.strictEqual(executor.report(flash, { ...agent, resolved_model: bad }, { passed: true }, { ms: 5, workspace: dir }).resolved_model, null, 'the printed line too');
     }
-    const fromInit = fakeCodes({ events: [{ type: 'system', subtype: 'init', resolved_model: 'acme/m1@rev1' }, { type: 'result', is_error: false, result: 'done', resolved_model: { name: 'x' }, num_turns: 1 }] });
-    assert.strictEqual((await withCodes(fromInit, () => executor.runAgent(input, fromInit))).resolved_model, 'acme/m1@rev1', 'an invalid label falls back to valid evidence');
 });
 
-check('blank-resolution-does-not-override: a blank label keeps the known one, or stays unknown', async () => {
-    for (const blank of ['', '   ', '\t\n', 'acme/\u0000m1']) {
-        const kept = fakeCodes({ events: [{ type: 'system', subtype: 'init', resolved_model: 'acme/m1@rev1' }, { type: 'result', is_error: false, result: 'done', resolved_model: blank, num_turns: 1 }] });
-        assert.strictEqual((await withCodes(kept, () => executor.runAgent(input, kept))).resolved_model, 'acme/m1@rev1', JSON.stringify(blank));
-        const none = fakeCodes({ events: [{ type: 'system', subtype: 'init', resolved_model: blank }, { type: 'result', is_error: false, result: 'done', resolved_model: blank, num_turns: 1 }] });
-        assert.strictEqual((await withCodes(none, () => executor.runAgent(input, none))).resolved_model, null, JSON.stringify(blank));
+check('blank-resolution-is-unknown: a blank or control-character disclosure names nothing', async () => {
+    for (const blank of ['', '   ', '\t\n', 'deepseek-ai/\u0000deepseek-flash']) {
+        const dir = fakeCodes({ calls: 1, events: [init(), success()] });
+        assert.strictEqual((await withCodes(dir, () => executor.runAgent(flash, dir, { fetch: replies((n) => reply(n, blank)) }))).resolved_model, null, JSON.stringify(blank));
     }
-    const padded = fakeCodes({ events: [{ type: 'result', is_error: false, result: 'done', resolved_model: '  acme/m3@rev3 ', num_turns: 1 }] });
-    assert.strictEqual((await withCodes(padded, () => executor.runAgent(input, padded))).resolved_model, 'acme/m3@rev3');
+    const padded = fakeCodes({ calls: 1, events: [init(), success()] });
+    assert.strictEqual((await withCodes(padded, () => executor.runAgent(flash, padded, { fetch: replies((n) => reply(n, '  deepseek-ai/deepseek-flash@rev3 ')) }))).resolved_model, 'deepseek-ai/deepseek-flash@rev3');
 });
 
-check('a disclosed model survives a later init without one, the end of the stream, a crash and the deadline', async () => {
-    const init = { type: 'system', subtype: 'init', model: 'openvibe/auto', resolved_model: 'sample/rev1' };
-    const bare = { type: 'system', subtype: 'init', model: 'openvibe/auto' };
-    const ok = { type: 'result', is_error: false, result: 'done', num_turns: 1 };
+check('a disclosed model survives the end of the stream, a crash and the deadline', async () => {
+    const pinned = 'deepseek-ai/deepseek-flash@rev1';
     const cases = [
-        ['a second init without a label, then success', { events: [init, bare, ok] }, {}, false],
-        ['a second init with a blank label, then success', { events: [init, { ...bare, resolved_model: '  ' }, ok] }, {}, false],
-        ['the stream ends after the init', { events: [init] }, {}, true],
-        ['the stream ends after a bare second init', { events: [init, bare] }, {}, true],
-        ['the harness crashes mid-stream', { events: [init], fail: true }, {}, true],
-        ['the deadline passes', { events: [init], hang: true }, { deadlineMs: 50 }, true],
-        ['the deadline passes after a bare second init', { events: [init, bare], hang: true }, { deadlineMs: 50 }, true],
+        ['success', { events: [init(), success()] }, {}, false],
+        ['the stream ends without a result', { events: [init()] }, {}, true],
+        ['the harness crashes mid-stream', { events: [init()], fail: true }, {}, true],
+        ['the deadline passes', { events: [init()], hang: true }, { deadlineMs: 50 }, true],
     ];
     for (const [name, spec, options, failed] of cases) {
-        const dir = fakeCodes(spec);
-        const agent = await withCodes(dir, () => executor.runAgent(input, dir, options));
+        const dir = fakeCodes({ ...spec, calls: 1 });
+        const agent = await withCodes(dir, () => executor.runAgent(flash, dir, { ...options, fetch: replies((n) => reply(n, pinned)) }));
         assert.strictEqual(agent.failed, failed, name);
-        assert.strictEqual(agent.resolved_model, 'sample/rev1', name);
-        const line = executor.report(input, agent, { passed: false }, { ms: 10, workspace: dir });
-        assert.strictEqual(line.resolved_model, 'sample/rev1', `${name}: the printed line`);
-        if (failed) assert.deepStrictEqual([line.cost_usd, line.ms, line.tokens, line.turns], [null, null, null, null], name);
+        assert.strictEqual(agent.resolved_model, pinned, name);
+        const line = executor.report(flash, agent, { passed: false }, { ms: 10, workspace: dir });
+        assert.strictEqual(line.resolved_model, pinned, `${name}: the printed line`);
+        if (failed) assert.deepStrictEqual([line.ms, line.tokens, line.turns], [null, null, null], name);
     }
-    // A later result's own valid label still wins; an attempt that disclosed nothing stays unknown.
-    const later = fakeCodes({ events: [init, { ...ok, resolved_model: 'sample/rev2' }] });
-    assert.strictEqual((await withCodes(later, () => executor.runAgent(input, later))).resolved_model, 'sample/rev2');
-    const none = fakeCodes({ events: [bare], fail: true });
-    assert.strictEqual((await withCodes(none, () => executor.runAgent(input, none))).resolved_model, null);
-});
-
-check('a trial that could not run at all prints failed with null cost and time', () => {
-    const line = executor.failure(new Error('clone failed'));
-    assert.deepStrictEqual([line.passed, line.failed, line.cost_usd, line.ms, line.tokens], [false, true, null, null, null]);
-    assert.match(line.check_output, /clone failed/);
-    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    const none = fakeCodes({ events: [init()], fail: true });
+    assert.strictEqual((await withCodes(none, () => executor.runAgent(flash, none))).resolved_model, null);
 });

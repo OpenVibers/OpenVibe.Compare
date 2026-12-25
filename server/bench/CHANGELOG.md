@@ -36,9 +36,11 @@
   and the tasks share one time.
 
 - **The ticket executor reports what ran, and what it does not know (CMP-02).** `scripts/ticket-executor.js` now
-  prints `resolved_model`, the exact model the OpenVibe.Codes harness says answered (its result event's
-  `resolved_model`, else its init event's; null when it did not say). A label that is not a non-blank string is
-  unknown: it never prints as `[object Object]` and never overrides a valid one. An agent that timed out, could not
+  prints `resolved_model`, the exact model OpenVibe says answered: the `x_openvibe.resolved_model` of the agent's
+  model replies, read as they pass (the OpenVibe.Codes harness's events carry only the requested name). It prints only
+  when every answered call had a verified receipt and the same valid disclosure that agrees with its offer; a call
+  without one, two calls that differ, an alias, or a label that is not a non-blank string leave it null (unknown), and
+  it never prints as `[object Object]`. An agent that timed out, could not
   start, ended without a result or ended in an error (`is_error`, or any subtype but success) prints `failed: true`
   with null `ms`, `tokens` and `turns` instead of 0, and a null `cost_usd` unless every call's cost was measured, so
   a failed attempt no longer reads as free and instant. A trial that cannot run at all (a refused route, bad input,
