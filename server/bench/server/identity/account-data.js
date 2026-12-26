@@ -48,8 +48,13 @@ const TABLES = [
 ];
 
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang
-// under them. extraErase decides; the guard needs the names.
-const GUARDED = ['bench_benchmarks', 'bench_benchmark_versions'];
+// under them. extraErase decides; the guard needs the names and the owner columns that code goes by (a bare name is
+// refused since openvibe-sdk 0.252.0): a benchmark by owner and created_by, a version by created_by (and by its
+// benchmark, whose deletion cascades to it).
+const GUARDED = [
+    { table: 'bench_benchmarks', handles: ['owner', 'created_by'] },
+    { table: 'bench_benchmark_versions', handles: ['created_by'] },
+];
 
 // The person columns a table map entry cannot name, each with why it is covered anyway (uncovered()'s exempt).
 const EXEMPT = {
