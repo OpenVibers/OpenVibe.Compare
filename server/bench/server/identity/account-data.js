@@ -48,8 +48,12 @@ const TABLES = [
 ];
 
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang
-// under them. extraErase decides; the guard needs the names.
-const GUARDED = ['bench_benchmarks', 'bench_benchmark_versions'];
+// under them. extraExport/extraErase decide; the guard needs the owner columns that code finds a person's rows by
+// (uncovered()'s handles): a benchmark by owner and created_by, a version by created_by (and with its benchmark).
+const GUARDED = [
+    { table: 'bench_benchmarks', handles: ['owner', 'created_by'] },
+    { table: 'bench_benchmark_versions', handles: ['created_by'] },
+];
 
 // The person columns a table map entry cannot name, each with why it is covered anyway (uncovered()'s exempt).
 const EXEMPT = {
