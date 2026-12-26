@@ -19,6 +19,8 @@ const { boot, check, done } = require('./helpers/boot');
         assert.strictEqual(run.status, 202, run.text);
         runId = run.json().run.id;
         assert.strictEqual(run.json().run.status, 'queued');
+        // No free allowance is set and no cap was asked: the run carries none.
+        assert.strictEqual(run.json().run.max_usd, null);
     });
 
     await check('the daily cap refuses a second run the same day', async () => {
@@ -38,6 +40,10 @@ const { boot, check, done } = require('./helpers/boot');
         const run = r.json().runs.find((x) => x.id === runId);
         assert.strictEqual(run.status, 'ready');
         assert.ok(Array.isArray(run.results));
+        assert.strictEqual(run.results.length, 2);
+        assert.ok(run.results.every((x) => !x.skipped));
+        // Two tasks at the fake AI's $0.0012 each.
+        assert.strictEqual(run.spent_usd, 0.0024);
     });
 
     await check('stop', async () => { await t.close(); });

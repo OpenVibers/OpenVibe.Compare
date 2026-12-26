@@ -355,3 +355,44 @@ field (null when unmeasured). The dry run and the cap are the owner's switch: fi
 Bench also serves kinds, tasks, rounds, entries, judgements, the boards, the models, the open dataset and the private
 evals. Those are the round-based engine; the registry above is the versioned, forkable set the platform grows on.
 See `/docs` on the site for the live list.
+
+### A private eval's spending cap
+
+`POST /api/v1/evals/:id/run` takes an optional `max_usd` (above 0, at most 1000): the most the run may spend. Money is
+kept in whole nano-dollars (the unit OpenVibe.AI settles in), so a cap, a remainder and a spend are exact.
+
+- **Before every task**, the first included, the run works out the task's ceiling: the pinned offer's published price
+  per million tokens in AI's market feed times an upper bound of its tokens (one per UTF-8 byte of the system prompt
+  and the task, plus 64 for the template, and the kind's `max_tokens` out). The task starts only while what the run
+  spent plus that ceiling stays within the cap; otherwise it is `skipped: "spending_cap"` and the next, smaller task
+  may still fit. An offer with no published price (or none pinned) is not started under a cap: `"price_unknown"`.
+- **The hold is durable.** The ceiling is written down as the run's `held_usd` before the call is made; each call
+  carries the idempotency key `<run id>_<task index>`. A worker that stops or dies leaves the run under a lease; the
+  next worker resumes it, sends a task that was in flight under the same key (AI replays it: one charge) and never
+  repeats a finished task. A task in flight with no ceiling (written down before the run had a cap) or in a run that
+  must stop now (the allowance gone) is admitted like a new task first; when it may not start it is not resent and
+  its first send's cost is `unknown` (`not_resent`). A worker that lost its lease can no longer write.
+- **Receipts are typed.** A task's `cost` is `known` (one well-formed amount; a true 0 is a known 0; a failed call
+  counts the cost it reports; a request AI refused with a 4xx costs a known 0) or `unknown` with a `cost_reason`
+  (`not_reported`, `malformed`, `ambiguous` when two cost fields disagree, `no_answer` when the answer was lost,
+  `resend_refused` when a task resent after a restart is refused, `not_resent` when it was not resent: its first send
+  may have run). An
+  unknown cost ends a capped run (`"cost_unknown"`), and a task that cost more than its ceiling ends it too
+  (`"ceiling_exceeded"`). While any cost is unknown the run's `spent_usd` is `null`, never the smaller known part.
+- **Late receipts** are read again from AI without starting anything; once AI has a final, well-formed cost it is
+  added to the run's spend exactly once (`reconciled: "late_receipt"`), and a final run with no usable cost stays
+  unknown (`"final_unknown"`). The run read least recently goes first, so one AI cannot answer for never holds up
+  another. A run from before the spending cap (no `charge_day`) has `spent_usd: null` and `cost: "unknown"`: its spend
+  was not recorded.
+- **Retries.** An `Idempotency-Key` header (MCP: `idempotency_key`) makes a retried start return the run it started
+  (`Idempotent-Replayed: true`); another request under the same key is `409 bench.idempotency_conflict`. The cap and
+  the key are checked before anything is created, so a refused MCP call leaves no eval behind.
+
+`BENCH_EVAL_FREE_USD_PER_DAY` is a person's free private evals per UTC day, in dollars; `0`, the default, is off. Set,
+every run is capped at what is left of it and a run is refused with `429 bench.eval_spend_limit` once it is gone. A
+run counts against the day it was admitted on (`charge_day`), past midnight too: an open run holds its whole cap, a
+finished one what it spent, or its cap while a cost is unknown. A run admitted while the allowance was off and claimed
+or resumed after it was turned on is capped at what is left then (what it spent already counts); a run admitted under
+the allowance keeps its cap if it is turned off. A run the release before this one left running is not taken over.
+Nothing is charged past it: paid private evals wait for the owner's prices. Public voting is untouched and stays free.
+The owner's account export carries their eval runs with what each may spend, spent and held.

@@ -91,6 +91,24 @@ async function extraExport(db, subject) {
              AND (visibility = 'private' OR tags @> '["your-prompts"]'::jsonb))
         ORDER BY created_at DESC LIMIT 5000`, [subject]);
     if (runs.length) files.push({ name: 'benchmark_runs.json', content: runs });
+    // The runs of their private evals, with what each may spend, spent and held and every task's receipt: what Bench
+    // spent on their behalf is part of their data. The rows go with their evals (ON DELETE CASCADE).
+    const evalRuns = await db.many(`SELECT r.id, r.eval_id, r.offers, r.status, r.results, r.max_nano, r.spent_nano, r.held_nano,
+            r.unknown_tasks, r.charge_day, r.request_key, r.created_at, r.finished_at
+        FROM bench_eval_runs r JOIN bench_evals e ON e.id = r.eval_id
+        WHERE e.owner = $1 ORDER BY r.created_at DESC LIMIT 5000`, [subject]);
+    if (evalRuns.length) {
+        const usd = (n) => (n == null ? null : Number(`${n}e-9`));
+        // As on the wire (store.js wireEvalRun): a run without a charge_day ran before its spend was recorded.
+        const unknown = (r) => Number(r.unknown_tasks) > 0 || (r.charge_day == null && r.status !== 'queued');
+        files.push({ name: 'bench_eval_runs.json', content: evalRuns.map((r) => ({
+            ...r,
+            max_usd: usd(r.max_nano),
+            spent_usd: unknown(r) ? null : usd(r.spent_nano),
+            held_usd: usd(r.held_nano),
+            cost: unknown(r) ? 'unknown' : (r.status === 'queued' || r.status === 'running') ? 'pending' : 'known',
+        })) });
+    }
     // The files they uploaded: the bytes are theirs too, so the export carries them.
     const uploads = await db.many(`SELECT f.import_id, i.filename, i.sha256, i.size, encode(f.content, 'base64') AS content_base64
         FROM bench_import_files f JOIN bench_imports i ON i.id = f.import_id
@@ -139,7 +157,7 @@ function create({ db, log = console } = {}) {
         tables: TABLES,
         extraExport,
         extraErase,
-        note: 'Bench exports your tasks, rounds, judgements, private evals, benchmarks and their prompts, the runs on your private benchmarks, watched benchmarks, the pairs you have seen and the human-time estimates you entered; the public dataset is anonymous and a rating never names a person.',
+        note: 'Bench exports your tasks, rounds, judgements, private evals with their runs and what each spent, benchmarks and their prompts, the runs on your private benchmarks, watched benchmarks, the pairs you have seen and the human-time estimates you entered; the public dataset is anonymous and a rating never names a person.',
         log,
     });
 }
