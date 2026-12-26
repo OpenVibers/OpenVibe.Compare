@@ -252,6 +252,14 @@ function createBattlePages(ctx) {
         if (!battle) {
             return send(res, 404, { config, viewer: viewerOf(req), path: req.originalUrl, title: 'No such battle', body: raw('<section><h1>No such battle</h1></section>') });
         }
+        // The names open after the vote, never before: a pair not yet voted on stays blind, even to its own voter.
+        if (!battle.vote) {
+            return send(res, 403, {
+                config, viewer: viewerOf(req), path: req.originalUrl, title: 'Vote first',
+                body: raw('<section class="bt-battle"><h1>Vote first</h1><p class="bm-lede">The names open after your vote.</p>'
+                    + '<p class="bm-actions"><a class="bm-btn" href="/battle' + (isPrivateKind(battle.kind_id) ? '?kind=live.clip' : '') + '">Back to the vote</a></p></section>'),
+            });
+        }
         return send(res, 200, {
             config, viewer: viewerOf(req), path: req.originalUrl,
             title: 'Battle: the names are open',

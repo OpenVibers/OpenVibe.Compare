@@ -11,7 +11,7 @@
 const express = require('express');
 const { esc } = require('../render/html');
 const renderLib = require('../bench/render');
-const { kindById } = require('../kinds');
+const { kindById, isPrivateKind } = require('../kinds');
 
 /**
  * The style of the embed page. It stands alone on someone else's site, so it takes no theme of ours: the visitor's
@@ -68,7 +68,8 @@ function createEmbedRoutes(ctx) {
     const r = express.Router();
     r.get('/battle/:id', async (req, res) => {
         const battle = await ctx.battles.battleOf(String(req.params.id || ''));
-        if (!battle) {
+        // A private kind's battle (a live.clip pair) has no embed, as it has no share card: it is for its voter only.
+        if (!battle || isPrivateKind(battle.kind_id)) {
             res.status(404);
             res.set('Content-Type', 'text/html; charset=utf-8');
             res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors *");

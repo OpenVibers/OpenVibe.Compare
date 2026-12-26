@@ -113,7 +113,8 @@ function whySentence(rows, kindName) {
  */
 async function answer(ctx, { kind = '', maxCost = null, minScore = null, inputTokens = 1000, outputTokens = 1000, fast = false, q = '', kinds = KINDS } = {}) {
     const parsed = q ? parsePick(q, { kinds }) : { kind: null, max_cost: null, fast: false, notes: [] };
-    const kindId = parsed.kind || (kind && kindById(kind) ? kind : null) || await busiestKind(ctx);
+    // A private kind (live.clip) is never picked from, even when asked for by name: its models are its submitter's.
+    const kindId = parsed.kind || (kind && kindById(kind) && !PRIVATE_KIND_IDS.includes(kind) ? kind : null) || await busiestKind(ctx);
     const price = parsed.max_cost != null ? parsed.max_cost : (maxCost == null || maxCost === '' ? null : Number(maxCost));
     const qualityBar = minScore == null || minScore === '' ? null : Number(minScore);
     const inputTokenBudget = Math.min(1000000, Math.max(0, num(inputTokens, 1000)));
