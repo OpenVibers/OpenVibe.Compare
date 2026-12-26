@@ -203,6 +203,21 @@ const HOSTILE = [
     });
 
     await check('the stats endpoint answers with Elo, an interval, cost and time', async () => {
+        // The stats read the boards' fit (review #258 (1), (3)): twenty eligible games list a model, and a game
+        // against an opted-out model leaves its opponent's record too. Seed twenty games.play votes alpha-1 v beta-2
+        // and five against gamma-3, which then opts out.
+        const vote = (round, left, right, i) => t.ctx.s.db.exec(
+            `INSERT INTO bench_judgements (id, round_id, kind_id, judge, method, pair, outcome, subject, voter_kind)
+             VALUES ($1, $2, 'games.play', 'human_pairwise', 'human_pairwise', $3::jsonb, $4, $5, 'person')`,
+            [t.store.newId('bju'), round, JSON.stringify({ left, right }), i % 2 ? 'left' : 'right', 'usr_stats_' + i]);
+        for (let i = 0; i < 20; i++) await vote(roundId, entryA, entryB, i);
+        const task = await t.get('/api/v1/kinds/games.play/tasks', { as: alice, json: { prompt: 'A third game.', public: true } });
+        const rr = await t.get('/api/v1/tasks/' + task.json().task.id + '/rounds', { as: alice, json: {} });
+        const third = rr.json().round.id;
+        const a = await t.get('/api/v1/rounds/' + third + '/entries', { bearer: svc, json: { provider: 'acme', model: 'alpha-1', payload: { html: '<p>a</p>' } } });
+        const g = await t.get('/api/v1/rounds/' + third + '/entries', { bearer: svc, json: { provider: 'gamma', model: 'gamma-3', payload: { html: '<p>g</p>' } } });
+        for (let i = 0; i < 5; i++) await vote(third, a.json().entry.id, g.json().entry.id, 100 + i);
+        await t.ctx.s.db.exec("INSERT INTO bench_model_optouts (model) VALUES ('gamma-3')");
         const r = await t.get('/api/v1/showcase/stats');
         assert.strictEqual(r.status, 200, r.text);
         assert.ok(Array.isArray(r.json().kinds));
@@ -214,6 +229,90 @@ const HOSTILE = [
         assert.ok('cost_per_entry_usd' in row, 'cost per entry');
         assert.ok('median_ms' in row, 'time per entry');
         assert.ok('win_rate' in row && 'provisional' in row, 'win rate and the provisional flag');
+        const alpha = games.rows.find((x) => x.model === 'alpha-1');
+        const beta = games.rows.find((x) => x.model === 'beta-2');
+        assert.ok(alpha && beta, 'both models with twenty eligible games are listed');
+        assert.strictEqual(alpha.games, beta.games, 'the games against the opted-out gamma-3 left alpha-1 as well');
+        assert.ok(!games.rows.some((x) => x.model === 'gamma-3'), 'the opted-out model is not listed');
+    });
+
+    await check('Cost/Pick/Showcase::known-unknown-zero: [$0.02, unknown] and [$0, unknown] are marked partial subtotals, never complete or free (review #258 round 4)', async () => {
+        // Three models on design.ui, two answers each: priced-1 [$0.02, unknown], zero-1 [$0, unknown] and the
+        // control whole-1 [$0.01, $0.03]. Ten votes per pairing give each twenty games, so the Showcase lists them.
+        const bench = t.ctx.bench;
+        const task = await bench.createTask({ kindId: 'design.ui', prompt: 'A pricing table.', public: true, subject: 'usr_cost_seed' });
+        assert.ok(task.ok, JSON.stringify(task));
+        const round = async () => (await bench.createRound({ taskId: task.task.id, subject: 'usr_cost_seed', bypassQuota: true })).round.id;
+        const r1 = await round();
+        const r2 = await round();
+        const entry = async (roundId, model, costUsd) => (await bench.addEntry({ roundId, provider: 'p', model, payload: { html: '<p>' + model + '</p>' }, costUsd, ms: 100 })).id;
+        const first = { 'priced-1': await entry(r1, 'priced-1', 0.02), 'zero-1': await entry(r1, 'zero-1', 0), 'whole-1': await entry(r1, 'whole-1', 0.01) };
+        await entry(r2, 'priced-1', null);
+        await entry(r2, 'zero-1', null);
+        await entry(r2, 'whole-1', 0.03);
+        let n = 0;
+        for (const [left, right] of [['priced-1', 'zero-1'], ['priced-1', 'whole-1'], ['zero-1', 'whole-1']]) {
+            for (let i = 0; i < 10; i++, n++) {
+                await t.ctx.s.db.exec(
+                    `INSERT INTO bench_judgements (id, round_id, kind_id, judge, method, pair, outcome, subject, voter_kind)
+                     VALUES ($1, $2, 'design.ui', 'human_pairwise', 'human_pairwise', $3::jsonb, $4, $5, 'person')`,
+                    [t.store.newId('bju'), r1, JSON.stringify({ left: first[left], right: first[right] }), i % 2 ? 'left' : 'right', 'usr_cost_' + n]);
+            }
+        }
+        const partial = (row, total, label) => {
+            assert.ok(row, label + ' is listed');
+            assert.strictEqual(row.total_cost_usd, total, label + ': the priced subtotal is kept');
+            assert.strictEqual(row.total_cost_partial, true, label + ': the subtotal is marked partial');
+            assert.strictEqual(row.cost_known_entries, 1, label + ': one of two answers priced');
+            assert.strictEqual(row.median_cost_usd, null, label + ': no median from half the answers');
+        };
+        const whole = (row) => {
+            assert.strictEqual(row.total_cost_usd, 0.04, 'the control total is complete');
+            assert.strictEqual(row.total_cost_partial, false, 'the control is not partial');
+            assert.strictEqual(row.cost_known_entries, 2);
+            assert.ok(Math.abs(row.median_cost_usd - 0.02) < 1e-9, 'the control keeps its median: ' + row.median_cost_usd);
+        };
+
+        // Cost board.
+        const cost = await bench.board('design.ui', { type: 'cost' });
+        const costRow = (m) => cost.rows.find((x) => x.subject === m);
+        partial(costRow('priced-1'), 0.02, 'cost board priced-1');
+        partial(costRow('zero-1'), 0, 'cost board zero-1');
+        assert.strictEqual(costRow('priced-1').cost_per_solved, null, 'a partial sum is not a cost per solved');
+        assert.strictEqual(costRow('zero-1').cost_per_solved, null, '[$0, unknown] is not free per solved');
+        whole(costRow('whole-1'));
+        assert.strictEqual(costRow('whole-1').cost_per_solved, 0.02);
+
+        // Pick: its value rows, and the API under a $0 cap (a partial $0 must not read as free).
+        const value = await bench.valueRows('design.ui');
+        for (const m of ['priced-1', 'zero-1']) {
+            const row = value.find((x) => x.subject === m);
+            assert.strictEqual(row.cost_per_solved, null, m + ': the pick reads no cost per solved');
+            assert.strictEqual(row.total_cost_partial, true, m + ': marked partial for the pick');
+            assert.strictEqual(row.median_cost_usd, null);
+        }
+        assert.strictEqual(value.find((x) => x.subject === 'whole-1').cost_per_solved, 0.02);
+        const free = (await t.get('/api/v1/pick?kind=design.ui&max_cost=0')).json();
+        assert.ok(!free.rows.some((x) => x.model === 'zero-1'), 'zero-1 is not picked as free under a $0 cap');
+        const pick = (await t.get('/api/v1/pick?kind=design.ui')).json();
+        assert.ok(!pick.rows.some((x) => x.model === 'priced-1' || x.model === 'zero-1'), 'no partly priced model is on the price frontier');
+
+        // Showcase.
+        const stats = (await t.get('/api/v1/showcase/stats')).json();
+        const ui = stats.kinds.find((k) => k.kind_id === 'design.ui');
+        assert.ok(ui, 'design.ui is in the stats');
+        const statRow = (m) => ui.rows.find((x) => x.model === m);
+        partial(statRow('priced-1'), 0.02, 'showcase priced-1');
+        partial(statRow('zero-1'), 0, 'showcase zero-1');
+        assert.strictEqual(statRow('priced-1').cost_per_entry_usd, null, 'no cost per entry from a partial sum');
+        assert.strictEqual(statRow('zero-1').cost_per_entry_usd, null, '[$0, unknown] is not free per entry');
+        whole(statRow('whole-1'));
+        assert.strictEqual(statRow('whole-1').cost_per_entry_usd, 0.02);
+
+        // A model's own total (the model page) is marked the same way.
+        const summary = await bench.modelSummary('zero-1');
+        assert.strictEqual(summary.total_cost_usd, 0);
+        assert.strictEqual(summary.total_cost_partial, true, 'the model total is marked partial');
     });
 
     await t.close();

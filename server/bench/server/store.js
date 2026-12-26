@@ -32,7 +32,28 @@ const ARENA_KIND = 'chat.arena';
 const ARENA_SERVICE = 'service:exchange';
 
 const num = (v, d = 0) => (v == null || v === '' || Number.isNaN(Number(v)) ? d : Number(v));
+/** A reported measurement: a finite, non-negative number, else null (unknown is not zero). */
+const measured = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
 const iso = (v) => (v == null ? null : (v instanceof Date ? v.toISOString() : String(v)));
+/**
+ * Cost over a set of entries, honest about the unknown ones (review #258 round 4): `cost_n` of `entries` have a
+ * reported cost. The reported subtotal is kept and marked partial when any cost is unknown, so [$0.02, unknown] is
+ * not a complete $0.02 and [$0, unknown] is not free. A figure that needs every cost (a median, a cost per solved or
+ * per entry) is null until each one is known.
+ */
+function costParts(c) {
+    const entries = num(c && c.entries);
+    const known = Math.min(entries, num(c && c.cost_n));
+    const total = known && c.total_cost != null ? num(c.total_cost) : null;
+    const complete = entries > 0 && known === entries && total != null;
+    return {
+        total, complete,
+        total_cost_usd: total == null ? null : Math.round(total * 1e6) / 1e6,
+        cost_known_entries: known,
+        total_cost_partial: known > 0 && known < entries,
+        median_cost_usd: complete && c.median_cost != null ? num(c.median_cost) : null,
+    };
+}
 const refusal = (status, code, message) => ({ ok: false, status, code, message });
 const sha256 = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
 
@@ -99,7 +120,7 @@ function wireEntry(row, { blind = false } = {}) {
         created_at: iso(row.created_at),
     };
     if (blind) return base;
-    return { ...base, provider: row.provider, model: row.model, route, cost_usd: num(row.cost_usd), ms: num(row.ms), tokens: num(row.tokens) };
+    return { ...base, provider: row.provider, model: row.model, route, cost_usd: row.cost_usd == null ? null : num(row.cost_usd), ms: row.ms == null ? null : num(row.ms), tokens: num(row.tokens) };
 }
 
 function wireJudgement(row, { withSubject = false } = {}) {
@@ -252,6 +273,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     // A per-category board is published only when its category has this many games; below it there is not
     // enough play to separate models, so the board is left out of the category list rather than shown thin.
     const CATEGORY_MIN_GAMES = 30;
+    // k>=20 (item 73): a fitted rank needs this many eligible games, and a thinner model takes no place from the rest.
+    const RANK_MIN_GAMES = 20;
 
     // ── Outbox (in the same ambient transaction as the change that caused it) ──
     async function insertOutbox(topic, payload) {
@@ -383,8 +406,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             provider: String((e && e.provider) || '').slice(0, 80),
             model: String((e && e.model) || '').slice(0, 120),
             answer: String((e && e.answer) == null ? '' : e.answer).slice(0, 16000),
-            costUsd: num(e && e.cost_usd),
-            ms: num(e && e.ms),
+            // An answer whose cost or time Exchange did not report is unknown (null), never a measured $0 or 0 ms.
+            costUsd: measured(e && e.cost_usd),
+            ms: measured(e && e.ms),
             tokens: num(e && e.tokens),
             runId: e && e.run_id ? String(e.run_id).slice(0, 120) : null,
         }));
@@ -489,7 +513,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 `INSERT INTO bench_entries (id, round_id, provider, model, route, payload, cost_usd, ms, tokens, error, ui_check, run_id, created_at, style_length, style_markup, receipt)
                  VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11::jsonb, $12, $13::timestamptz, $14, $15, $16::jsonb) RETURNING *`,
                 [id, r.id, String(provider || 'ai').slice(0, 80), String(model || 'unknown').slice(0, 120), JSON.stringify(route || {}),
-                    JSON.stringify(payload || {}), num(costUsd), Math.max(0, num(ms)), Math.max(0, num(tokens)), error || null,
+                    JSON.stringify(payload || {}), costUsd === null ? null : num(costUsd), ms === null ? null : Math.max(0, num(ms)), Math.max(0, num(tokens)), error || null,
                     uiCheck == null ? null : JSON.stringify(uiCheck), runId || null, s.iso(), style.length, style.markup,
                     receiptCol ? JSON.stringify(receiptCol) : null],
             );
@@ -540,6 +564,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              WHERE j.kind_id = $1
                AND j.method IN ('human_pairwise', 'game_outcome', 'audience_poll')
                AND j.pair IS NOT NULL AND j.outcome IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model IN (l.model, e.model))
                AND ($2::text <> 'people' OR COALESCE(j.voter_kind, 'person') = 'person')
                AND ($2::text <> 'anon' OR j.voter_kind = 'anon')
                AND ($2::text IN ('all', 'people', 'anon') OR t.task_class = $2)
@@ -744,7 +769,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
     async function subjectsFor(kindId) {
         const rows = await db.many(
             `SELECT DISTINCT e.model FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id
-             WHERE r.kind_id = $1 AND e.error IS NULL ORDER BY e.model`,
+             WHERE r.kind_id = $1 AND e.error IS NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = e.model)
+             ORDER BY e.model`,
             [kindId],
         );
         // "unknown" is no model, so it is no row on a board either.
@@ -758,10 +785,11 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
      */
     async function pairwiseFit(kindId, category) {
         const games = await pairwiseGames(kindId, category);
-        const key = `${kindId}:${category}:${games.length}:${games.length ? games[games.length - 1].id : '-'}`;
+        const optedSig = [...await modelOptOuts()].sort().join(',');
+        const key = `${kindId}:${category}:${games.length}:${games.length ? games[games.length - 1].id : '-'}:${optedSig}`;
         const hit = boardFits.get(key);
         if (hit && Date.now() - hit.at < BOARD_FIT_TTL_MS) return hit.fit;
-        const fit = ratingLib.bradleyTerry(games, { bootstrap: BOARD_BOOTSTRAP, seed: 1 });
+        const fit = ratingLib.bradleyTerry(games, { bootstrap: BOARD_BOOTSTRAP, seed: 1, minGames: RANK_MIN_GAMES });
         boardFits.set(key, { at: Date.now(), fit });
         if (boardFits.size > 200) {
             const oldest = [...boardFits.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);
@@ -770,15 +798,30 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         return fit;
     }
 
+    /** Models that opted out of every board (item 73): excluded from boards, ratings lists and dumps alike. */
+    async function modelOptOuts() {
+        const rows = await db.many('SELECT model FROM bench_model_optouts');
+        return new Set(rows.map((r) => r.model));
+    }
+
+    async function setModelOptOut(model, on) {
+        const name = String(model || '');
+        if (!name || name.length > 200) throw new BenchError(400, 'bench.invalid', 'A model name is required.');
+        if (on) await db.exec('INSERT INTO bench_model_optouts (model) VALUES ($1) ON CONFLICT (model) DO NOTHING', [name]);
+        else await db.exec('DELETE FROM bench_model_optouts WHERE model = $1', [name]);
+        return { model: name, opt_out: !!on };
+    }
+
     async function boardElo(kindId, category = CATEGORY_DEFAULT) {
         const subjects = await subjectsFor(kindId);
         const fit = await pairwiseFit(kindId, category);
+        const optedOut = await modelOptOuts();
         const by = new Map(fit.map((r) => [r.subject, r]));
         // A task category only lists the models that played in it: a model with no game in this kind of
         // work has no place on its board, rather than a baseline score it never earned.
         const taskCategory = ![CATEGORY_DEFAULT, CATEGORY_PEOPLE, CATEGORY_ANON].includes(category);
         const listed = new Set(taskCategory ? subjects.filter((subject) => by.has(subject)) : subjects);
-        for (const r of fit) listed.add(r.subject);
+        for (const r of fit) if (!optedOut.has(r.subject)) listed.add(r.subject);
         const rows = [...listed].map((subject) => {
             const r = by.get(subject);
             const games = r ? r.games : 0;
@@ -789,9 +832,10 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 win_rate: games ? Math.round(((r.wins + r.ties * 0.5) / games) * 10000) / 10000 : 0,
                 ci_lower: r ? Math.round(r.ci_lower * 100) / 100 : null,
                 ci_upper: r ? Math.round(r.ci_upper * 100) / 100 : null,
-                rank: r ? r.rank : null,
-                rank_lo: r ? r.rank_lo : null,
-                rank_hi: r ? r.rank_hi : null,
+                // Ranked among the eligible models only (the fit's minGames): null below twenty games.
+                rank: r && games >= RANK_MIN_GAMES ? r.rank : null,
+                rank_lo: r && games >= RANK_MIN_GAMES ? r.rank_lo : null,
+                rank_hi: r && games >= RANK_MIN_GAMES ? r.rank_hi : null,
                 provisional: games < 10,
             };
         });
@@ -815,6 +859,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              WHERE j.kind_id = $1
                AND j.method IN ('human_pairwise', 'game_outcome', 'audience_poll')
                AND j.pair IS NOT NULL AND j.outcome IS NOT NULL AND j.outcome <> 'both_bad'
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model IN (l.model, e.model))
                AND t.task_class IS NOT NULL
                AND t.task_class NOT IN ('all', 'people', 'anon')
              GROUP BY t.task_class
@@ -844,6 +889,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              JOIN bench_benchmarks b ON b.id = r.benchmark_id
              WHERE b.kind = $1 AND b.visibility = 'public' AND r.provenance = 'verified'
                AND r.score IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)
              ORDER BY b.created_at, b.id, r.model, r.created_at, r.id`,
             [kindId],
         );
@@ -908,6 +954,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              JOIN bench_benchmarks b ON b.id = r.benchmark_id
              WHERE b.kind = $1 AND b.visibility = 'public' AND r.provenance = 'verified'
                AND t.score IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)
              ORDER BY r.model, t.created_at, t.id`,
             [kindId],
         );
@@ -933,7 +980,8 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         const rows = await db.many(
             `SELECT e.model,
                     COUNT(*)::int AS entries,
-                    COALESCE(SUM(e.cost_usd), 0)::numeric AS total_cost,
+                    COUNT(e.cost_usd)::int AS cost_n,
+                    SUM(e.cost_usd)::numeric AS total_cost,
                     COUNT(*) FILTER (WHERE e.error IS NULL)::int AS usable,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY e.cost_usd) AS median_cost,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY e.ms) AS median_ms
@@ -995,13 +1043,18 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         if (!kind || isPrivateKind(kind.id)) return null;
         const adultKind = Boolean(kind.schema && kind.schema.adult === true);
         const wanted = type || (adultKind ? 'willing' : 'elo');
+        const optedOut = await modelOptOuts();
         if (wanted === 'willing') {
             if (!adultKind) return null;
             const data = await willingReader.read();
             return {
                 kind_id: kindId, category: CATEGORY_DEFAULT, period, type: 'willing', adult: true,
                 prompt_set: data.prompt_set, prompts: data.prompts, measured_on: data.measured_on,
-                rows: data.rows, abliteration: data.abliteration,
+                rows: (data.rows || []).filter((r) => !optedOut.has(r.subject)),
+                // A measured pair names two models: it leaves the board when either side opted out (review #258 (1)).
+                abliteration: data.abliteration && Array.isArray(data.abliteration.pairs)
+                    ? { ...data.abliteration, pairs: data.abliteration.pairs.filter((pair) => !optedOut.has(pair && pair.base && pair.base.model) && !optedOut.has(pair && pair.abliterated && pair.abliterated.model)) }
+                    : data.abliteration,
                 unavailable: data.unavailable, error: data.error, note: data.note,
                 voters: await voterCounts(kindId),
             };
@@ -1014,28 +1067,28 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
         let rows;
         if (wanted === 'elo') {
-            rows = eloRows.map((r) => ({ ...r, median_cost_usd: num(cost.get(r.subject)?.median_cost), median_ms: num(cost.get(r.subject)?.median_ms) }));
+            rows = eloRows.map((r) => ({ ...r, median_cost_usd: costParts(cost.get(r.subject)).median_cost_usd, median_ms: cost.get(r.subject)?.median_ms == null ? null : num(cost.get(r.subject)?.median_ms) }));
         } else if (wanted === 'pareto') {
             const subjects = await subjectsFor(kindId);
             rows = subjects.map((subject) => {
                 const e = eloRows.find((x) => x.subject === subject) || {};
                 const p = pass.get(subject);
                 const quality = p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : (num(e.win_rate) || 0);
-                const medianCost = num(cost.get(subject)?.median_cost);
-                return { subject, quality, win_rate: num(e.win_rate) || 0, pass_rate: p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : 0, cost: medianCost, median_cost_usd: medianCost, median_ms: num(cost.get(subject)?.median_ms), provisional: num(e.games) < 10 };
+                const medianCost = costParts(cost.get(subject)).median_cost_usd;
+                return { subject, quality, win_rate: num(e.win_rate) || 0, pass_rate: p ? (num(p.trials) ? num(p.passed) / num(p.trials) : 0) : 0, cost: medianCost, median_cost_usd: medianCost, median_ms: cost.get(subject)?.median_ms == null ? null : num(cost.get(subject)?.median_ms), provisional: num(e.games) < 10 };
             });
             rows = ratingLib.pareto(rows, { x: 'quality', y: 'cost' });
         } else if (wanted === 'cost') {
-            rows = [...cost.values()].map((r) => {
+            rows = [...cost.values()].filter((r) => !optedOut.has(r.model)).map((r) => {
                 const solved = num(pass.get(r.model)?.passed) || num(r.usable) || 0;
-                const totalCost = num(r.total_cost);
+                const c = costParts(r);
                 return {
                     subject: r.model, entries: num(r.entries), usable: num(r.usable),
-                    total_cost_usd: Math.round(totalCost * 1e6) / 1e6,
+                    total_cost_usd: c.total_cost_usd, cost_known_entries: c.cost_known_entries, total_cost_partial: c.total_cost_partial,
                     solved,
-                    cost_per_solved: solved ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                    median_cost_usd: num(r.median_cost),
-                    median_ms: num(r.median_ms),
+                    cost_per_solved: solved && c.complete ? Math.round((c.total / solved) * 1e6) / 1e6 : null,
+                    median_cost_usd: c.median_cost_usd,
+                    median_ms: r.median_ms == null ? null : num(r.median_ms),
                 };
             });
             rows.sort((a, b) => (a.cost_per_solved == null ? Infinity : a.cost_per_solved) - (b.cost_per_solved == null ? Infinity : b.cost_per_solved) || a.subject.localeCompare(b.subject));
@@ -1063,17 +1116,19 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
      * another model beats on both score and cost: the pick works out the frontier itself.
      */
     async function valueRows(kindId) {
+        const optedOut = await modelOptOuts();
         const cost = await costStats(kindId);
         const pass = await passRate(kindId);
         const eloRows = await boardElo(kindId);
         const rows = [];
         for (const [model, c] of cost) {
+            if (optedOut.has(model)) continue;
             const p = pass.get(model);
             const e = eloRows.find((x) => x.subject === model) || {};
             const trials = num(p && p.trials);
             const passed = num(p && p.passed);
             const quality = trials ? passed / trials : (num(e.win_rate) || 0);
-            const totalCost = num(c.total_cost);
+            const parts = costParts(c);
             const solved = passed || num(c.usable);
             rows.push({
                 subject: model,
@@ -1084,9 +1139,12 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
                 runs: num(c.usable),
                 entries: num(c.entries),
                 solved,
-                cost_per_solved: solved ? Math.round((totalCost / solved) * 1e6) / 1e6 : null,
-                median_cost_usd: num(c.median_cost),
-                median_ms: num(c.median_ms),
+                // A model with any unpriced answer has no cost per solved: the pick never reads a partial sum as cheap or free.
+                cost_per_solved: solved && parts.complete ? Math.round((parts.total / solved) * 1e6) / 1e6 : null,
+                cost_known_entries: parts.cost_known_entries,
+                total_cost_partial: parts.total_cost_partial,
+                median_cost_usd: parts.median_cost_usd,
+                median_ms: c.median_ms == null ? null : num(c.median_ms),
             });
         }
         rows.sort((a, b) => (b.score - a.score)
@@ -1125,8 +1183,9 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
             `SELECT e.*, r.kind_id FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[])) ORDER BY e.created_at DESC LIMIT 100`,
             [name, PRIVATE_KIND_IDS],
         )).map((e) => ({ ...wireEntry(e), kind_id: e.kind_id }));
-        const cost = num(await db.value('SELECT COALESCE(SUM(e.cost_usd), 0)::numeric AS n FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[]))', [name, PRIVATE_KIND_IDS]));
-        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: Math.round(cost * 1e6) / 1e6 };
+        const [costRow] = await db.many('SELECT COUNT(*)::int AS entries, COUNT(e.cost_usd)::int AS cost_n, SUM(e.cost_usd)::numeric AS total_cost FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id WHERE e.model = $1 AND NOT (r.kind_id = ANY($2::text[]))', [name, PRIVATE_KIND_IDS]);
+        const cost = costParts(costRow);
+        return { model: name, ratings: modelRatings, ratings_minimum_samples: 20, entries, total_cost_usd: cost.total_cost_usd, cost_known_entries: cost.cost_known_entries, total_cost_partial: cost.total_cost_partial };
     }
 
     // ── Dataset (open, no voter ids) ─────────────────────────
@@ -1454,7 +1513,18 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
              ORDER BY at DESC LIMIT $4`,
             [String(taskKind), category, since, Math.max(1, Math.min(200000, Number(limit) || 50000))],
         );
-        return rows.map((r) => r.body);
+        // An opted-out entrant (a bare model, a canonical model:M or an agent:H+M#cfg) leaves the match, and with it
+        // only the games it played: the other sides' games against each other stay (review #258 (1)). A match left
+        // with fewer than two sides says nothing and is dropped.
+        const optedOut = await modelOptOuts();
+        const { entrantOptedOut } = require('./rating/match-games');
+        const out = [];
+        for (const m of rows.map((r) => r.body)) {
+            const slots = (m.slots || []).filter((slot) => !entrantOptedOut(slot.entrant, optedOut));
+            if (slots.length < 2) continue;
+            out.push(slots.length === (m.slots || []).length ? m : { ...m, slots });
+        }
+        return out;
     }
 
     return {
@@ -1463,7 +1533,7 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
         createTask, getTask,
         createRound, createArenaRound, getRound, addEntry, maybeReady, finishRound, clipPolicies,
         nextJudgement, castJudgement, pairwiseGames, recordMatch, matchesFor,
-        board, ratings, valueRows, modelSummary, dataset, datasetJsonl,
+        board, ratings, valueRows, modelSummary, dataset, datasetJsonl, modelOptOuts, setModelOptOut,
         createEval, getEval, runEval, startEvalRun, evalRunRequest, findEvalRunByKey, capUnderAllowance, deleteEmptyEval, evalAllowanceUsed, evalAllowanceLeft, evalResults, evalDailyCount,
         KINDS, JUDGES, WINNERS, BASE_ELO, CATEGORY_DEFAULT, shuffle,
     };

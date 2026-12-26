@@ -205,9 +205,13 @@ function identify(w, lay, hasNeutral) {
  * fitFactors(games, options) → {
  *   models:     [{ id: 'model:M', model, score, ci_lower, ci_upper, games }],
  *   harnesses:  [{ id: 'harness:H', harness, effect, ci_lower, ci_upper, games }]   effect in Elo points vs the neutral
- *   agents:     [{ id, model, harness, score, ci_lower, ci_upper, factors: { model, harness, interaction } }]
- *   beta, n, method
+ *   agents:     [{ id, model, harness, score, ci_lower, ci_upper, games, factors: { model, harness, interaction } }]
+ *   beta, n, min_games, method
  * }
+ *
+ * `games` counts eligible games only: two parseable, different sides, a decided outcome (a, b or tie) and a
+ * weight above zero. With `minGames` (item 73, k>=20; off by default, the /factors endpoint passes 20) a model,
+ * harness or agent under the floor still informs the fit but is not listed, so it holds no place on the board.
  */
 function fitFactors(games, {
     covariates = 0,
@@ -215,8 +219,12 @@ function fitFactors(games, {
     bootstrap = 200,
     seed = 20261113,
     anchor = ANCHOR,
+    minGames = 0,
 } = {}) {
     const list = (Array.isArray(games) ? games : []).filter((g) => g && g.a && g.b && g.outcome !== 'both_bad');
+    const floor = Math.max(0, Math.floor(Number(minGames) || 0));
+    const eligible = list.filter((g) => g.a !== g.b && ['a', 'b', 'tie'].includes(g.outcome)
+        && parseEntrant(g.a) && parseEntrant(g.b) && (g.weight == null || (Number(g.weight) || 0) > 0));
     const lay = layout(list, covariates);
     const hasNeutral = list.some((g) => [g.a, g.b].some((id) => { const e = parseEntrant(id); return e && e.harness === NEUTRAL; }));
     const rows = rowsOf(list, lay);
@@ -235,7 +243,7 @@ function fitFactors(games, {
     };
     const elo = (v) => Math.round((anchor + SCALE * v) * 10) / 10;
     const pts = (v) => Math.round(SCALE * v * 10) / 10;
-    const gamesOf = (pred) => rows.length ? list.filter((g) => pred(g.a) || pred(g.b)).length : 0;
+    const gamesOf = (pred) => rows.length ? eligible.filter((g) => pred(g.a) || pred(g.b)).length : 0;
 
     const models = [...lay.models].map(([model, i]) => {
         const [lo, hi] = interval((w) => w[i]);
@@ -260,6 +268,7 @@ function fitFactors(games, {
         agents.push({
             id, model: e.model, harness: e.harness,
             score: elo(theta(fitted)), ci_lower: lo == null ? null : elo(lo), ci_upper: up == null ? null : elo(up),
+            games: gamesOf((x) => x === id),
             factors: {
                 model: { score: elo(mi == null ? 0 : fitted[mi]) },
                 harness: { score: pts(hi == null ? 0 : fitted[hi]) },
@@ -270,8 +279,9 @@ function fitFactors(games, {
     agents.sort((x, y) => y.score - x.score);
 
     const beta = Array.from({ length: covariates }, (_, k) => Math.round(fitted[lay.betaStart + k] * 1e4) / 1e4);
+    const listed = (list) => (floor > 0 ? list.filter((x) => x.games >= floor) : list);
     return {
-        models, harnesses, agents, beta, n: rows.length,
+        models: listed(models), harnesses: listed(harnesses), agents: listed(agents), beta, n: rows.length, min_games: floor,
         method: `penalised conditional logit: agent = model + harness + model×harness (ridge ${ridge.model}/${ridge.harness}/${ridge.interaction}), ${bootstrap} bootstrap draws over matches, seed ${seed}; the neutral harness ${NEUTRAL} is the zero when present`,
     };
 }

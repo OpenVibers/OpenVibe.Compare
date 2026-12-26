@@ -11,6 +11,7 @@
 
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
+const boardLib = require('../server/rating/board');
 
 const MODELS = [
     { provider: 'openrouter', model: 'openai/gpt-5-nano' },
@@ -72,7 +73,11 @@ const MODELS = [
         assert.strictEqual(board.find((row) => row.subject === 'openai/gpt-5-nano').games, 0);
         const style = await styleBoard();
         assert.strictEqual(style.votes, 1);
-        assert.deepStrictEqual(style.models.map((m) => [m.model, m.votes]).sort(), [['alpha-1', 1], ['gpt-5-nano', 1]]);
+        // The k>=20 gate (item 73): one game each ranks no model on the style board, but the game is read for both.
+        assert.strictEqual(style.min_games, 20);
+        assert.deepStrictEqual(style.models, []);
+        const games = boardLib.gamesOf(await boardLib.loadVotes(db));
+        assert.deepStrictEqual(games.map((g) => [g.a, g.b]), [['gpt-5-nano', 'alpha-1']]);
         const lines = await dump();
         assert.strictEqual(lines.length, 1);
         assert.deepStrictEqual([lines[0].left.model, lines[0].right.model], ['gpt-5-nano', 'alpha-1']);
@@ -91,6 +96,8 @@ const MODELS = [
         const style = await styleBoard();
         assert.strictEqual(style.votes, 1, 'still the one real game');
         assert.ok(!style.models.some((m) => m.model === 'beta-2'), 'beta-2 has no vote against itself');
+        // The style board ranks no one under k>=20, so the games it reads are checked as well.
+        assert.ok(!boardLib.gamesOf(await boardLib.loadVotes(db)).some((g) => g.a === 'beta-2' || g.b === 'beta-2'), 'no beta-2 game is read');
         assert.strictEqual((await dump()).length, 1);
         assert.ok(!(await ratingRows()).some((row) => row.subject === 'beta-2'));
     });

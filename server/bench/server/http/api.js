@@ -340,6 +340,24 @@ function createApi(ctx) {
         } catch (err) { return failed(res, err); }
     });
 
+    // A model opting out of every board (item 73): service tokens only — a person must not be able to
+    // erase another model from the boards. The model's entries stay published; its ratings vanish.
+    r.post('/models/:model/opt-out', async (req, res) => {
+        try {
+            const p = req.principal;
+            if (!p || p.kind !== 'app' || !p.hasCapability('bench.model.optout')) {
+                return problem(res, 403, 'bench.capability_denied', 'Opting a model out of the boards needs a service token with bench.model.optout.');
+            }
+            if (!req.body || typeof req.body.opt_out !== 'boolean') return invalid(res, 'opt_out must be true or false');
+            // Closed schema (bench.model-optout-request@1, additionalProperties: false): extra keys
+            // are rejected, never silently ignored (Contracts#552 r3 followup).
+            const extraKeys = Object.keys(req.body).filter((k) => k !== 'opt_out');
+            if (extraKeys.length) return invalid(res, 'unknown fields: ' + extraKeys.join(', '));
+            const out = await bench.setModelOptOut(String(req.params.model || ''), req.body.opt_out);
+            return res.json(out);
+        } catch (err) { return failed(res, err); }
+    });
+
     // The open data for the benchmark registry (B11): public benchmarks, their visible tasks and every run under
     // them. Private and unlisted rows are never read here, and no person id appears in a line.
     r.get('/datasets/benchmarks.jsonl', async (req, res) => {
@@ -442,14 +460,17 @@ function createApi(ctx) {
         if (!['chat', 'code', 'design', 'image', 'speech', 'search', 'computer', 'game'].includes(taskKind)) return invalid(res, 'task_kind must be chat, code, design, image, speech, search, computer or game');
         const category = req.query.category ? String(req.query.category).slice(0, 64) : null;
         const days = [7, 30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 90;
-        const key = `${taskKind}|${category || ''}|${days}`;
+        const optedOut = await bench.modelOptOuts();
+        const key = `${taskKind}|${category || ''}|${days}|${[...optedOut].sort().join(',')}`;
         const hit = factorCache.get(key);
         if (hit && hit.until > Date.now()) { res.set('Cache-Control', 'public, max-age=120'); return res.json(hit.value); }
         const since = new Date(Date.now() - days * 86400000).toISOString();
         const matches = await bench.matchesFor({ taskKind, category, since });
-        const { gamesOf, COVARIATES } = require('../rating/match-games');
-        const games = gamesOf(matches);
-        const fit = require('../rating/factors').fitFactors(games, { covariates: COVARIATES, bootstrap: games.length > 20000 ? 60 : 150 });
+        const { gamesOf, entrantOptedOut, COVARIATES } = require('../rating/match-games');
+        // matchesFor already took opted-out sides out; this keeps a game-level guard for any it could not parse.
+        const games = gamesOf(matches).filter((g) => !entrantOptedOut(g.a, optedOut) && !entrantOptedOut(g.b, optedOut));
+        // k>=20 (item 73): a model, harness or agent is listed and ranked only with twenty eligible games.
+        const fit = require('../rating/factors').fitFactors(games, { covariates: COVARIATES, bootstrap: games.length > 20000 ? 60 : 150, minGames: 20 });
         const value = { task_kind: taskKind, category, days, matches: matches.length, games: games.length, style_control: true, ...fit };
         factorCache.set(key, { until: Date.now() + 5 * 60_000, value });
         if (factorCache.size > 200) factorCache.delete(factorCache.keys().next().value);

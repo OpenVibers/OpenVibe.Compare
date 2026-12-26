@@ -46,10 +46,16 @@ const { boot, check, done } = require('./helpers/boot');
         const board = (await t.get('/api/v1/boards/design.page?type=elo')).json().board;
         assert.ok(board.rows.length >= 2);
         for (const row of board.rows) {
-            assert.ok(Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= board.rows.length, `${row.subject} rank`);
-            assert.ok(Number.isInteger(row.rank_lo) && row.rank_lo >= 1, `${row.subject} rank_lo`);
-            assert.ok(Number.isInteger(row.rank_hi) && row.rank_hi <= board.rows.length, `${row.subject} rank_hi`);
-            assert.ok(row.rank_lo <= row.rank_hi, `${row.subject} interval is ordered`);
+            if (row.games >= 20) {
+                assert.ok(Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= board.rows.length, `${row.subject} rank`);
+                assert.ok(Number.isInteger(row.rank_lo) && row.rank_lo >= 1, `${row.subject} rank_lo`);
+                assert.ok(Number.isInteger(row.rank_hi) && row.rank_hi <= board.rows.length, `${row.subject} rank_hi`);
+                assert.ok(row.rank_lo <= row.rank_hi, `${row.subject} interval is ordered`);
+            } else {
+                assert.strictEqual(row.rank, null, `${row.subject} carries no fitted rank below twenty eligible games`);
+                assert.strictEqual(row.rank_lo, null, `${row.subject} rank_lo`);
+                assert.strictEqual(row.rank_hi, null, `${row.subject} rank_hi`);
+            }
             assert.ok(row.ci_lower != null && row.ci_upper != null, `${row.subject} rating interval`);
         }
         const exported = (await t.get('/api/v1/datasets/design.page.jsonl')).text.trim().split('\n').map(JSON.parse);
@@ -223,6 +229,135 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(line.created_by, undefined, 'task or round leaked a person id');
             if (line.type === 'judgement') assert.strictEqual(line.subject, undefined, 'judgement leaked a voter id');
         }
+    });
+
+    await check('a model opted out of the boards disappears from elo and cost boards (item 73)', async () => {
+        const optSvc = t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] });
+        for (const [id, other] of [['mtch_a', 'beta-2'], ['mtch_b', 'gamma-9']]) {
+            await t.store.db.exec(
+                `INSERT INTO bench_matches (id, source, task_kind, category, prompt_hash, recorded_by, body, at, created_at, updated_at)
+                 VALUES ($1, 'test', 'chat', NULL, 'h', 'tester', $2::jsonb, now(), now(), now())`,
+                [id, JSON.stringify({ slots: [{ slot: 'a', entrant: 'alpha-1', receipts: { length_chars: 10 } }, { slot: 'b', entrant: other, receipts: { length_chars: 10 } }], judgements: [{ winner: 'a' }] })]);
+        }
+        const factorsBefore = await t.get('/api/v1/factors?task_kind=chat');
+        assert.strictEqual(factorsBefore.json().games, 2, 'both seeded matches count before the opt-out');
+        const badBody = await t.get('/api/v1/models/beta-2/opt-out', { bearer: t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] }), json: {} });
+        assert.strictEqual(badBody.status, 400, badBody.text);
+        // FOLLOWUP (Contracts#552 r3): extra keys are rejected too — Bench matches the closed
+        // bench.model-optout-request@1 schema (additionalProperties: false).
+        const extraKeys = await t.get('/api/v1/models/beta-2/opt-out', { bearer: t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] }), json: { opt_out: true, ranking: 1 } });
+        assert.strictEqual(extraKeys.status, 400, extraKeys.text);
+        const denied = await t.get('/api/v1/models/beta-2/opt-out', { as: alice, json: { opt_out: true } });
+        assert.strictEqual(denied.status, 403, denied.text);
+        const on = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: true } });
+        assert.strictEqual(on.status, 200, on.text);
+        assert.deepStrictEqual(on.json(), { model: 'beta-2', opt_out: true });
+        const elo = await t.get('/api/v1/boards/design.page?type=elo');
+        assert.ok(!elo.json().board.rows.some((r) => r.subject === 'beta-2'), 'the elo board respects the opt-out');
+        const cost = await t.get('/api/v1/boards/design.page?type=cost');
+        assert.ok(!cost.json().board.rows.some((r) => r.subject === 'beta-2'), 'the cost board respects the opt-out');
+        const summary = await t.get('/api/v1/models/beta-2');
+        assert.deepStrictEqual(summary.json().ratings, [], 'no ratings are listed for an opted-out model');
+        const votes = await require('../server/rating/board').loadVotes(t.ctx.s.db);
+        assert.ok(!votes.some((v) => v.a.model === 'beta-2' || v.b.model === 'beta-2'), 'bootstrap votes touching the model are dropped');
+        const factorsAfter = await t.get('/api/v1/factors?task_kind=chat');
+        assert.strictEqual(factorsAfter.json().games, 1, 'the opted-out match game is dropped and the factor cache busts');
+        const off = await t.get('/api/v1/models/beta-2/opt-out', { bearer: optSvc, json: { opt_out: false } });
+        assert.strictEqual(off.status, 200, off.text);
+        const back = await t.get('/api/v1/boards/design.page?type=elo');
+        const backRow = back.json().board.rows.find((r) => r.subject === 'beta-2');
+        assert.ok(backRow, 'opting back in restores the board rows');
+        assert.ok(back.json().board.rows.every((row) => row.rank === null || row.games >= 20), 'no fitted rank without twenty eligible games (review #258 (3))');
+        const costBack = await t.get('/api/v1/boards/design.page?type=cost');
+        const costRow = costBack.json().board.rows.find((r) => r.subject === 'beta-2');
+        if (costRow) {
+            const dbSum = await t.store.db.value("SELECT SUM(cost_usd)::numeric AS n FROM bench_entries WHERE model = 'beta-2'");
+            assert.strictEqual(costRow.total_cost_usd, dbSum == null ? null : Number(dbSum), 'unknown cost stays null and measured $0 stays $0 (review #258 (4))');
+        }
+    });
+
+    // ── Review #258 round 3 ──────────────────────────────
+    const optSvc3 = t.network.serviceToken({ sub: 'svc:optout', audience: 'openvibe.bench', cap: ['bench.model.optout'] });
+    const optOut = async (model, on) => {
+        const r = await t.get(`/api/v1/models/${encodeURIComponent(model)}/opt-out`, { bearer: optSvc3, json: { opt_out: on } });
+        assert.strictEqual(r.status, 200, r.text);
+    };
+
+    await check('Factors drops canonical model and agent entrants of an opted-out model, and only their games (review #258 (1))', async () => {
+        const slot = (letter, entrant) => ({ slot: letter, entrant, receipts: { length_chars: 10 } });
+        const matches = [
+            ['mtch_c1', [slot('a', 'model:alpha-1'), slot('b', 'model:beta-2')], [{ winner: 'a' }]],
+            ['mtch_c2', [slot('a', 'agent:codex+beta-2#abcdef12'), slot('b', 'model:alpha-1')], [{ winner: 'a' }]],
+            // Three sides scored: three games, and only alpha-1 v gamma-9 is unrelated to beta-2.
+            ['mtch_c3', [slot('a', 'model:alpha-1'), slot('b', 'model:gamma-9'), slot('c', 'model:beta-2')], [{ scores: { a: 3, b: 2, c: 1 } }]],
+        ];
+        for (const [id, slots, judgements] of matches) {
+            await t.store.db.exec(
+                `INSERT INTO bench_matches (id, source, task_kind, category, prompt_hash, recorded_by, body, at, created_at, updated_at)
+                 VALUES ($1, 'test', 'code', NULL, 'h', 'tester', $2::jsonb, now(), now(), now())`,
+                [id, JSON.stringify({ slots, judgements })]);
+        }
+        const before = (await t.get('/api/v1/factors?task_kind=code')).json();
+        assert.strictEqual(before.games, 5, 'five games before the opt-out');
+        assert.strictEqual(before.min_games, 20, 'the factor board carries the k>=20 floor');
+        assert.deepStrictEqual(before.models, [], 'no model has twenty eligible games yet, so none is listed');
+        await optOut('beta-2', true);
+        try {
+            const after = (await t.get('/api/v1/factors?task_kind=code')).json();
+            assert.strictEqual(after.games, 1, 'model:beta-2 and agent:codex+beta-2 leave; alpha-1 v gamma-9 stays');
+            assert.strictEqual(after.matches, 1, 'only the three-sided match still has two sides');
+        } finally { await optOut('beta-2', false); }
+    });
+
+    await check('a 19-game model above the field displaces no eligible rank on the board or the export (review #258 (3))', async () => {
+        const task = await t.get('/api/v1/kinds/design.page/tasks', { as: alice, json: { prompt: 'A rank-floor page.', public: true, task_class: 'rank-floor' } });
+        const roundWith = async (left, right) => {
+            const rr = await t.get(`/api/v1/tasks/${task.json().task.id}/rounds`, { as: alice, json: {} });
+            const id = rr.json().round.id;
+            const a = await t.get(`/api/v1/rounds/${id}/entries`, { bearer: entrySvc, json: { provider: 'acme', model: left, payload: { html: '<h1>l</h1>' } } });
+            const b = await t.get(`/api/v1/rounds/${id}/entries`, { bearer: entrySvc, json: { provider: 'other', model: right, payload: { html: '<h1>r</h1>' } } });
+            return { roundId: id, left: a.json().entry.id, right: b.json().entry.id };
+        };
+        const ab = await roundWith('alpha-1', 'beta-2');
+        const ga = await roundWith('gamma-3', 'alpha-1');
+        const seed = async (round, count, outcomeOf, tag) => {
+            for (let i = 0; i < count; i++) {
+                await t.ctx.s.db.exec(
+                    `INSERT INTO bench_judgements (id, round_id, kind_id, judge, method, pair, outcome, subject, voter_kind)
+                     VALUES ($1, $2, 'design.page', 'human_pairwise', 'human_pairwise', $3::jsonb, $4, $5, 'person')`,
+                    [t.store.newId('bju'), round.roundId, JSON.stringify({ left: round.left, right: round.right }), outcomeOf(i), `usr_${tag}_${i}`]);
+            }
+        };
+        await seed(ab, 20, (i) => (i % 2 ? 'left' : 'right'), 'rf_ab');
+        await seed(ga, 19, () => 'left', 'rf_ga');
+        const board = (await t.get('/api/v1/boards/design.page?category=rank-floor')).json().board;
+        const gamma = board.rows.find((r) => r.subject === 'gamma-3');
+        assert.ok(gamma && gamma.games === 19 && gamma.rank === null, 'gamma-3 has 19 games and no rank');
+        assert.strictEqual(board.rows[0].subject, 'gamma-3', 'gamma-3 is rated above the eligible models');
+        const eligible = board.rows.filter((r) => r.games >= 20);
+        assert.strictEqual(eligible.length, 2);
+        assert.deepStrictEqual(eligible.map((r) => r.rank).sort(), [1, 2], 'the eligible models hold places 1 and 2');
+        for (const r of eligible) assert.ok(r.rank_lo >= 1 && r.rank_hi <= eligible.length, `${r.subject} rank interval among the eligible`);
+        const exported = (await t.get('/api/v1/datasets/design.page.jsonl')).text.trim().split('\n').map(JSON.parse)
+            .filter((x) => x.type === 'rating' && x.category === 'rank-floor');
+        for (const r of board.rows) {
+            const saved = exported.find((x) => x.subject === r.subject);
+            if (saved) assert.strictEqual(saved.rank, r.rank, `the export ranks ${r.subject} as the board does`);
+        }
+        const shared = (await t.get('/api/v1/ratings/design.page?category=rank-floor')).json().board.rows;
+        assert.deepStrictEqual(shared.map((r) => r.rank).sort(), [1, 2], 'the shared ratings rank only the eligible');
+    });
+
+    await check('an abliteration pair leaves the 18+ board when either of its models opted out (review #258 (1))', async () => {
+        const before = (await t.get('/api/v1/boards/chat.willing')).json().board;
+        assert.strictEqual(before.abliteration.pairs.length, 1);
+        const base = before.abliteration.pairs[0].base.model;
+        await optOut(base, true);
+        try {
+            const after = (await t.get('/api/v1/boards/chat.willing')).json().board;
+            assert.deepStrictEqual(after.abliteration.pairs, [], 'the pair naming the opted-out base model is gone');
+            assert.strictEqual(after.rows.length, before.rows.length, 'the unrelated willingness rows stay');
+        } finally { await optOut(base, false); }
     });
 
     await check('stop', async () => { await t.close(); });

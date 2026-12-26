@@ -160,6 +160,29 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(same.status, 422, same.text);
             assert.ok(same.json().detail.includes('two different models'));
         });
+
+        await check('an answer without a reported cost or time is stored unknown, never $0 or 0 ms (review #258 (4))', async () => {
+            const r = await t.get('/api/v1/arena/rounds', {
+                bearer: exchange,
+                json: { prompt: 'What is a deadlock?', category: 'code', entries: [
+                    { provider: 'deepseek', model: 'deepseek/deepseek-chat@v1', answer: 'Two threads wait on each other.' },
+                    { provider: 'novita', model: 'qwen/qwen3-32b@v1', answer: 'A cycle of waits.', cost_usd: 0, ms: 0, tokens: 12 },
+                ] },
+            });
+            assert.strictEqual(r.status, 201, r.text);
+            const id = r.json().round.id;
+            const rows = await t.ctx.s.db.many('SELECT model, cost_usd, ms FROM bench_entries WHERE round_id = $1 ORDER BY created_at, id', [id]);
+            const unknown = rows.find((x) => x.model === 'deepseek/deepseek-chat@v1');
+            const zero = rows.find((x) => x.model === 'qwen/qwen3-32b@v1');
+            assert.strictEqual(unknown.cost_usd, null, 'an unreported cost is NULL');
+            assert.strictEqual(unknown.ms, null, 'an unreported time is NULL');
+            assert.strictEqual(Number(zero.cost_usd), 0, 'a reported $0 stays $0');
+            assert.strictEqual(Number(zero.ms), 0, 'a reported 0 ms stays 0 ms');
+            const round = await t.ctx.bench.getRound(id, { viewerSubject: 'service:exchange' });
+            const read = round.entries.find((e) => e.model === 'deepseek/deepseek-chat@v1');
+            assert.strictEqual(read.cost_usd, null, 'the round reads the cost as unknown');
+            assert.strictEqual(read.ms, null, 'the round reads the time as unknown');
+        });
     } finally { await t.close(); }
 
     done();

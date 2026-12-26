@@ -669,8 +669,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
                 }
                 lines.push(JSON.stringify(item));
             }
+            // An opted-out model's runs leave the open dataset as they leave the boards (item 73; review #258).
             const runs = await db.many(
-                'SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = $2 ORDER BY created_at, id',
+                'SELECT * FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = $2'
+                + ' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model) ORDER BY created_at, id',
                 [benchmark.id, version.version]);
             for (const row of runs) {
                 const run = wireRun(row);
@@ -955,6 +957,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const params = [ref.id, wanted];
         const ticketMetric = TICKET_METRICS.includes(metric);
         let sql = `SELECT *${ticketMetric ? ", cost_usd::text AS cost_usd_exact" : ""} FROM bench_runs WHERE benchmark_id = $1 AND benchmark_version = ANY($2::int[])`;
+        // Opted-out models (item 73) leave every public or link-shared ranking. A private benchmark is its owner's own
+        // run history (the route checked who may read it): an opt-out from the boards never hides it (review #258 (2)).
+        sql += " AND (NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
+            + " OR EXISTS (SELECT 1 FROM bench_benchmarks pb WHERE pb.id = bench_runs.benchmark_id AND pb.visibility = 'private'))";
         if (!includeSubmitted) sql += " AND provenance = 'verified'";
         // Each filter takes the next placeholder: `since` alone is $3, not $4.
         if (harness) { params.push(String(harness)); sql += ` AND harness->>'name' = $${params.length}`; }
@@ -1367,6 +1373,10 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         if (verifiedOnly) where.push("provenance = 'verified'");
         // A listing across benchmarks (a model's page) shows the public benchmarks' runs only.
         if (publicOnly) where.push("benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')");
+        // Opted-out models leave the public listings; a run on a private benchmark stays in its authorised owner's
+        // history (review #258 (2)).
+        where.push("(NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = bench_runs.model)"
+            + " OR EXISTS (SELECT 1 FROM bench_benchmarks pb WHERE pb.id = bench_runs.benchmark_id AND pb.visibility = 'private'))");
         if (before && before.ts != null && before.id != null) {
             params.push(String(before.ts), String(before.id));
             where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
@@ -1385,10 +1395,13 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
      * the spread between its best and worst run. The model page reads this.
      */
     async function modelSummary(model) {
+        const name = String(model || '');
+        const optedOut = new Set((await db.many('SELECT model FROM bench_model_optouts')).map((r) => r.model));
+        if (optedOut.has(name)) return { model: name, runs: 0, benchmarks: [] };
         const rows = await db.many(
             "SELECT benchmark_id, score, cost_usd, ms FROM bench_runs WHERE model = $1 AND provenance = 'verified'"
             + " AND benchmark_id IN (SELECT id FROM bench_benchmarks WHERE visibility = 'public')",
-            [String(model || '')]);
+            [name]);
         const byBenchmark = new Map();
         for (const row of rows) {
             if (!byBenchmark.has(row.benchmark_id)) byBenchmark.set(row.benchmark_id, []);
@@ -1417,7 +1430,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
             });
         }
         out.sort((a, b) => b.runs - a.runs || a.title.localeCompare(b.title));
-        return { model: String(model || ''), runs: rows.length, benchmarks: out };
+        return { model: name, runs: rows.length, benchmarks: out };
     }
 
     /**
@@ -1428,11 +1441,15 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const rows = await db.many(
             "SELECT r.benchmark_id, COUNT(*)::int AS runs, MAX(r.created_at) AS last_run"
             + " FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id"
-            + " WHERE b.visibility = 'public' GROUP BY r.benchmark_id");
+            + " WHERE b.visibility = 'public' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)"
+            + " GROUP BY r.benchmark_id");
         return new Map(rows.map((r) => [r.benchmark_id, { runs: num(r.runs), last_run: r.last_run ? iso(r.last_run) : null }]));
     }
 
-    /** Public totals for the AI overview and its method page. Counts only; no model names, no invented numbers. */
+    /**
+     * Public totals for the AI overview and its method page: no invented numbers, and an opted-out model is neither
+     * counted nor named, nor its runs counted (item 73; review #258).
+     */
     async function overview() {
         const [benchmarks, activity, recent] = await Promise.all([
             listBenchmarks({ limit: 500 }),
@@ -1447,7 +1464,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         }
         const totals = await db.maybe(
             "SELECT COUNT(*)::int AS runs, COUNT(DISTINCT r.model)::int AS models, MAX(r.created_at) AS last_run"
-            + " FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id WHERE b.visibility = 'public'");
+            + " FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id WHERE b.visibility = 'public'"
+            + ' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)');
         const tasks = await db.maybe(
             'SELECT COALESCE(SUM(jsonb_array_length(v.definition->\'tasks\')), 0)::int AS tasks'
             + ' FROM bench_benchmark_versions v JOIN bench_benchmarks b ON b.id = v.benchmark_id'
@@ -1455,7 +1473,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         const modelRows = await db.many(
             'SELECT r.model, COUNT(*)::int AS runs, MAX(r.created_at) AS last_run'
             + ' FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id'
-            + " WHERE b.visibility = 'public' GROUP BY r.model ORDER BY MAX(r.created_at) DESC, r.model");
+            + " WHERE b.visibility = 'public' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)"
+            + ' GROUP BY r.model ORDER BY MAX(r.created_at) DESC, r.model');
         return {
             kinds: require('../kinds').KINDS.length,
             benchmarks: publicList.length,
@@ -1475,7 +1494,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     /**
      * One model's public record: what the verified runs say per benchmark, its task-level best and worst, every
      * public run newest first, and the money and time those runs cost. A submitted run is labelled and never mixed
-     * into the medians.
+     * into the medians. An opted-out model has no public record: every part below reads nothing (item 73; review #258).
      */
     async function modelDetail(model) {
         const name = String(model || '');
@@ -1492,6 +1511,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
             + " FROM bench_run_tasks t JOIN bench_runs r ON r.id = t.run_id"
             + " JOIN bench_benchmarks b ON b.id = r.benchmark_id"
             + " WHERE r.model = $1 AND r.provenance = 'verified' AND b.visibility = 'public'"
+            + ' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)'
             + ' ORDER BY t.task_id, r.created_at', [name]);
         const groups = new Map();
         for (const row of taskRows) {
@@ -1520,7 +1540,8 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
             + " COUNT(r.ms)::int AS ms_n, SUM(r.ms)::bigint AS ms, COUNT(r.tokens)::int AS tokens_n, SUM(r.tokens)::bigint AS tokens,"
             + " MAX(r.created_at) AS last_run"
             + " FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id"
-            + " WHERE r.model = $1 AND r.provenance = 'verified' AND b.visibility = 'public'", [name]);
+            + " WHERE r.model = $1 AND r.provenance = 'verified' AND b.visibility = 'public'"
+            + ' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)', [name]);
         const round = (v, p) => (v == null ? null : Math.round(num(v) * p) / p);
         const complete = (count, total) => (totals && num(count) === num(totals.runs) ? total : null);
         const scoredTasks = tasks.filter((task) => task.score != null);
