@@ -365,9 +365,15 @@ function multipart(filename, bytes) {
         assert.ok(row, 'bench_imports is in the account data');
         assert.strictEqual(row.subject, 'owner');
         assert.strictEqual(row.erase, 'delete');
+        // created_by is erased by its own entry and left out of the export: it names the same person as owner.
+        const by = accountDataLib.TABLES.find((x) => x.table === 'bench_imports' && x.subject === 'created_by');
+        assert.ok(by && by.erase === 'delete' && by.file === null, 'created_by is erased, not exported twice');
+        const upload = await t.ctx.s.db.maybe('SELECT owner, created_by FROM bench_imports WHERE id = $1', [importId]);
+        assert.strictEqual(upload.created_by, upload.owner, 'the upload names its uploader in both columns');
         const missing = await uncovered(t.ctx.s.db, {
             tables: [...accountDataLib.TABLES, ...accountDataLib.GUARDED],
             exempt: {
+                ...accountDataLib.EXEMPT,
                 account_data_events: 'the ledger of the requests themselves',
                 bench_ratings: 'the ratings are an aggregate over the models',
                 config_snapshots: 'D11 configuration revisions: created_by names the owner who changed a setting, not a person\'s account data',

@@ -10,6 +10,8 @@ const { serviceAuth } = require('openvibe-contracts');
 const { sanitizeHtml } = require('./sanitize');
 const { promptFor } = require('./prompts');
 const { receiptOf } = require('./receipts');
+// What a run cost (a spending cap's typed receipt), apart from receiptOf above (which model answered).
+const { receiptOf: costReceiptOf } = require('./eval-money');
 
 class BenchAiError extends Error {
     constructor(status, code, detail) {
@@ -43,7 +45,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         try {
             headers = { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await tokenClient.authHeaders()) };
         } catch (err) {
-            throw new BenchAiError(502, 'ai.token_failed', 'OpenVibe.Network did not issue an AI token for Bench.');
+            throw Object.assign(new BenchAiError(502, 'ai.token_failed', 'OpenVibe.Network did not issue an AI token for Bench.'), { reached: 'no' });
         }
         let res;
         try {
@@ -54,9 +56,10 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
                 signal: AbortSignal.timeout(ai.timeoutMs),
             });
         } catch (err) {
-            throw new BenchAiError(502, 'ai.unreachable', err && err.name === 'TimeoutError'
+            // The request may have reached AI before the connection broke: what it did is not known.
+            throw Object.assign(new BenchAiError(502, 'ai.unreachable', err && err.name === 'TimeoutError'
                 ? 'OpenVibe.AI did not answer in time.'
-                : 'OpenVibe.AI could not be reached.');
+                : 'OpenVibe.AI could not be reached.'), { reached: 'maybe' });
         }
         if (res.status === 401 && !retried) {
             tokenClient.invalidate();
@@ -66,7 +69,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         if (!res.ok) {
             const code = (json && (json.code || json.error)) || `ai.http_${res.status}`;
             const detail = (json && (json.detail || json.message)) || `OpenVibe.AI refused the run (${res.status}).`;
-            throw new BenchAiError(res.status >= 500 ? 502 : res.status, String(code).slice(0, 80), String(detail).slice(0, 500));
+            throw Object.assign(new BenchAiError(res.status >= 500 ? 502 : res.status, String(code).slice(0, 80), String(detail).slice(0, 500)), { reached: 'yes', httpStatus: res.status });
         }
         return json;
     }
@@ -198,13 +201,33 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             || (r.status == null && r.output != null && !r.error);
         if (!done) {
             const e = r.error || {};
-            throw new BenchAiError(502, 'ai.run_failed', `The AI run ${r.id || '?'} ${r.status || 'did not finish'}${e.code ? ` (${e.code}: ${e.detail || ''})` : ''}.`);
+            // A failed run can still have cost money: its own receipt says what (a known cost, or none at all).
+            throw Object.assign(new BenchAiError(502, 'ai.run_failed', `The AI run ${r.id || '?'} ${r.status || 'did not finish'}${e.code ? ` (${e.code}: ${e.detail || ''})` : ''}.`),
+                { cost_receipt: costReceiptOf(r), run_id: r.id || null });
         }
         return { run: r, ms: msOf(r, Date.now() - startedAt) };
     }
 
+    /**
+     * What a refused start cost. A request that never left Bench, or that AI answered with a 4xx other than a
+     * timeout, made no run: a known 0. Anything else (a broken connection, a 5xx, a 408) may have: not known.
+     */
+    function refusedReceipt(err) {
+        if (err && err.code === 'ai.not_configured') return { cost: 'known', nano: 0, reason: null };
+        if (err && err.reached === 'no') return { cost: 'known', nano: 0, reason: null };
+        if (err && err.reached === 'yes' && err.httpStatus >= 400 && err.httpStatus < 500 && err.httpStatus !== 408) return { cost: 'known', nano: 0, reason: null };
+        return { cost: 'unknown', nano: null, reason: 'no_answer' };
+    }
+
+    function withReceipt(err, rec, runId) {
+        const e = err instanceof Error ? err : new BenchAiError(502, 'ai.failed', String(err));
+        if (!e.cost_receipt) e.cost_receipt = rec || { cost: 'unknown', nano: null, reason: 'no_answer' };
+        if (e.run_id == null) e.run_id = runId || null;
+        return e;
+    }
+
     async function generate({ prompt, kind, slot, roundId, index, system = null, maxTokens = null, temperature = 0.7, idempotencyKey = null, target = null }) {
-        if (!enabled) throw new BenchAiError(503, 'ai.not_configured', 'OpenVibe.AI is not configured for Bench.');
+        if (!enabled) throw withReceipt(new BenchAiError(503, 'ai.not_configured', 'OpenVibe.AI is not configured for Bench.'), { cost: 'known', nano: 0, reason: null }, null);
         const pinned = slot && slot.provider && slot.provider !== 'ai' ? { provider: slot.provider, model: slot.model || null } : null;
         const body = {
             prompt,
@@ -220,22 +243,33 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         const wait = Math.min(ai.waitMs, 60_000);
         let created;
         try {
-            created = await call('POST', `/api/v1/generate?wait=${wait}`, body);
+            try {
+                created = await call('POST', `/api/v1/generate?wait=${wait}`, body);
+            } catch (err) {
+                if (!err || err.status !== 404) throw err;
+                created = await call('POST', `/api/v1/runs?wait=${wait}`, {
+                    workflow: 'ai.generate',
+                    input: { prompt: body.prompt, system: body.system, max_tokens: body.max_tokens, temperature: body.temperature },
+                    options: body.options,
+                    ...(body.route ? { route: body.route } : {}),
+                    ...(body.idempotency_key ? { idempotency_key: body.idempotency_key } : {}),
+                    target: body.target,
+                });
+            }
         } catch (err) {
-            if (!err || err.status !== 404) throw err;
-            created = await call('POST', `/api/v1/runs?wait=${wait}`, {
-                workflow: 'ai.generate',
-                input: { prompt: body.prompt, system: body.system, max_tokens: body.max_tokens, temperature: body.temperature },
-                options: body.options,
-                ...(body.route ? { route: body.route } : {}),
-                ...(body.idempotency_key ? { idempotency_key: body.idempotency_key } : {}),
-                target: body.target,
-            });
+            throw withReceipt(err, refusedReceipt(err), null);
         }
         const first = created && created.run ? created.run : created;
-        const { run, ms } = await waitFor(first, startedAt);
+        let run;
+        let ms;
+        try {
+            ({ run, ms } = await waitFor(first, startedAt));
+        } catch (err) {
+            // A run AI accepted and Bench lost sight of (a timeout, a broken poll) may still be spending: not known.
+            throw withReceipt(err, null, first && first.id ? first.id : null);
+        }
         const text = textOf(run.output);
-        if (!text.trim()) throw new BenchAiError(502, 'ai.empty', `The AI run ${run.id} returned no output.`);
+        if (!text.trim()) throw withReceipt(new BenchAiError(502, 'ai.empty', `The AI run ${run.id} returned no output.`), costReceiptOf(run), run.id || null);
         const usage = run.usage || {};
         const prov = run.provenance || {};
         const tokens = usage.tokens && typeof usage.tokens === 'object'
@@ -257,6 +291,9 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         return {
             payload,
             html,
+            // The typed cost receipt a spending cap reads: cost_usd below falls back to 0 for the boards, a cap must
+            // not. Its own key: `receipt` (spread below) is which model answered.
+            cost_receipt: costReceiptOf(run),
             cost_usd: Number(usage.cost_usd != null ? usage.cost_usd
                 : usage.cost != null ? usage.cost
                     : run.cost_usd != null ? run.cost_usd
@@ -269,6 +306,17 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
             run_id: run.id || null,
             ...receipt,
         };
+    }
+
+    /**
+     * Where an AI run stands now, read without starting anything: whether it has finished and its typed receipt. A
+     * late receipt is reconciled from this once the run is final.
+     */
+    async function receipt(runId) {
+        const body = await call('GET', `/api/v1/runs/${encodeURIComponent(String(runId))}`);
+        const r = body && body.run ? body.run : body;
+        const final = Boolean(r && r.status && !['queued', 'running'].includes(r.status));
+        return { final, receipt: final ? costReceiptOf(r) : { cost: 'unknown', nano: null, reason: 'pending' } };
     }
 
     /** The market feed: every own-page model and provider offer, with its price and open-weights flag. */
@@ -287,7 +335,7 @@ function createBenchAi({ config, fetchImpl = globalThis.fetch, log = console }) 
         return call('GET', '/api/v1/exchange/abliteration-tax');
     }
 
-    return { enabled, slots, slotPlan, offeredModels, rankOffers, generate, systemPrompt, maxTokensFor, market, willingness, abliterationTax };
+    return { enabled, slots, slotPlan, offeredModels, rankOffers, generate, receipt, systemPrompt, maxTokensFor, market, willingness, abliterationTax };
 }
 
 module.exports = { createBenchAi, BenchAiError };

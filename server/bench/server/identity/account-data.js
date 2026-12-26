@@ -38,6 +38,9 @@ const TABLES = [
     { table: 'bench_watches', subject: 'subject', file: 'bench_watches.json', erase: 'delete' },
     // The results files they brought (B12): theirs, so they go with them. The bytes hang off the row and go with it.
     { table: 'bench_imports', subject: 'owner', file: 'bench_imports.json', erase: 'delete' },
+    // created_by is the same person as owner (store() writes the uploader into both): erased by it as well, and not
+    // exported twice.
+    { table: 'bench_imports', subject: 'created_by', file: null, erase: 'delete' },
     // The human-time estimates they entered on a task (B13): theirs, one per task, exported and erased with them.
     { table: 'bench_task_estimates', subject: 'subject', file: 'bench_task_estimates.json', erase: 'delete' },
     // The spending caps they set on the runs they started on openvibe.codes: theirs, exported and erased with them.
@@ -47,6 +50,11 @@ const TABLES = [
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang
 // under them. extraErase decides; the guard needs the names.
 const GUARDED = ['bench_benchmarks', 'bench_benchmark_versions'];
+
+// The person columns a table map entry cannot name, each with why it is covered anyway (uncovered()'s exempt).
+const EXEMPT = {
+    'bench_watches.user_id': 'the Network user id of the person in subject, set from the same sign-in: the row is exported whole and deleted by subject; a bigint, so the text match of a table map entry cannot name it',
+};
 
 /** The benchmarks of the person: what they own and what they wrote, with their versions and their private runs. */
 
@@ -83,6 +91,24 @@ async function extraExport(db, subject) {
              AND (visibility = 'private' OR tags @> '["your-prompts"]'::jsonb))
         ORDER BY created_at DESC LIMIT 5000`, [subject]);
     if (runs.length) files.push({ name: 'benchmark_runs.json', content: runs });
+    // The runs of their private evals, with what each may spend, spent and held and every task's receipt: what Bench
+    // spent on their behalf is part of their data. The rows go with their evals (ON DELETE CASCADE).
+    const evalRuns = await db.many(`SELECT r.id, r.eval_id, r.offers, r.status, r.results, r.max_nano, r.spent_nano, r.held_nano,
+            r.unknown_tasks, r.charge_day, r.request_key, r.created_at, r.finished_at
+        FROM bench_eval_runs r JOIN bench_evals e ON e.id = r.eval_id
+        WHERE e.owner = $1 ORDER BY r.created_at DESC LIMIT 5000`, [subject]);
+    if (evalRuns.length) {
+        const usd = (n) => (n == null ? null : Number(`${n}e-9`));
+        // As on the wire (store.js wireEvalRun): a run without a charge_day ran before its spend was recorded.
+        const unknown = (r) => Number(r.unknown_tasks) > 0 || (r.charge_day == null && r.status !== 'queued');
+        files.push({ name: 'bench_eval_runs.json', content: evalRuns.map((r) => ({
+            ...r,
+            max_usd: usd(r.max_nano),
+            spent_usd: unknown(r) ? null : usd(r.spent_nano),
+            held_usd: usd(r.held_nano),
+            cost: unknown(r) ? 'unknown' : (r.status === 'queued' || r.status === 'running') ? 'pending' : 'known',
+        })) });
+    }
     // The files they uploaded: the bytes are theirs too, so the export carries them.
     const uploads = await db.many(`SELECT f.import_id, i.filename, i.sha256, i.size, encode(f.content, 'base64') AS content_base64
         FROM bench_import_files f JOIN bench_imports i ON i.id = f.import_id
@@ -131,9 +157,9 @@ function create({ db, log = console } = {}) {
         tables: TABLES,
         extraExport,
         extraErase,
-        note: 'Bench exports your tasks, rounds, judgements, private evals, benchmarks and their prompts, the runs on your private benchmarks, watched benchmarks, the pairs you have seen and the human-time estimates you entered; the public dataset is anonymous and a rating never names a person.',
+        note: 'Bench exports your tasks, rounds, judgements, private evals with their runs and what each spent, benchmarks and their prompts, the runs on your private benchmarks, watched benchmarks, the pairs you have seen and the human-time estimates you entered; the public dataset is anonymous and a rating never names a person.',
         log,
     });
 }
 
-module.exports = { create, TABLES, GUARDED, TOPICS };
+module.exports = { create, TABLES, GUARDED, EXEMPT, TOPICS };

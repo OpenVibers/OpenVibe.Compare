@@ -69,6 +69,8 @@ function toolsInput() {
                 kind: { type: 'string' },
                 test_suite: { type: 'array', items: { type: 'object' } },
                 offers: { type: 'array', items: { type: 'object' } },
+                max_usd: { type: 'number', exclusiveMinimum: 0, maximum: 1000, description: 'The most the run may spend, in US dollars.' },
+                idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'Repeat a call with the same key to get the run it started, not a second one.' },
             },
         },
     };
@@ -156,9 +158,39 @@ async function callTool(id, params, req, ctx) {
             const denied = requirePersonTool(id, req);
             if (denied) return denied;
             const owner = subjectOf(req);
+            const toolError = (text) => ({ response: result(id, { content: [{ type: 'text', text }], isError: true }) });
+            const maxUsd = args.max_usd == null ? null : args.max_usd;
+            const requestKey = args.idempotency_key == null ? null : args.idempotency_key;
+            const intent = { kind: args.kind == null ? null : String(args.kind), test_suite: args.test_suite == null ? null : args.test_suite };
+            // The cap and the key are checked before the eval is created, so a refused call leaves nothing behind.
+            let asked;
+            try { asked = bench.evalRunRequest({ offers: args.offers, maxUsd, requestKey, intent }); } catch (err) { return toolError(err.detail || err.message); }
+            const replayed = async (row) => {
+                if (row.request_hash !== asked.hash) return toolError('That idempotency_key started a different eval run.');
+                const ev = await bench.getEval(row.eval_id, { owner });
+                const run = bench.wireEvalRun(row);
+                return { response: result(id, { content: [{ type: 'text', text: `Eval ${ev.id}, run ${run.id} (${run.status}).` }], structuredContent: { eval: ev, run, replayed: true }, isError: false }) };
+            };
+            const prior = await bench.findEvalRunByKey(owner, asked.key);
+            if (prior) return await replayed(prior);
             const ev = await bench.createEval({ owner, kindId: args.kind, name: `MCP eval ${args.kind}`, testSuite: args.test_suite });
-            if (!ev.ok) return { response: result(id, { content: [{ type: 'text', text: ev.message }], isError: true }) };
-            const run = await bench.runEval({ evalId: ev.eval.id, offers: args.offers, owner });
+            if (!ev.ok) return toolError(ev.message);
+            let out;
+            try {
+                out = await bench.startEvalRun({ evalId: ev.eval.id, offers: args.offers, owner, maxUsd, requestKey, intent });
+            } catch (err) {
+                // The run was refused (a limit): the eval made for it goes too, so the call leaves nothing behind.
+                await bench.deleteEmptyEval(ev.eval.id).catch(() => {});
+                if (err && err.status && err.status < 500) return toolError(err.detail || err.message);
+                throw err;
+            }
+            if (out.replayed) {
+                // Another call under the same key won the race: this call's eval is not needed.
+                await bench.deleteEmptyEval(ev.eval.id).catch(() => {});
+                const ev0 = await bench.getEval(out.run.eval_id, { owner });
+                return { response: result(id, { content: [{ type: 'text', text: `Eval ${ev0.id}, run ${out.run.id} (${out.run.status}).` }], structuredContent: { eval: ev0, run: out.run, replayed: true }, isError: false }) };
+            }
+            const run = out.run;
             return { response: result(id, { content: [{ type: 'text', text: `Eval ${ev.eval.id}, run ${run.id} (${run.status}).` }], structuredContent: { eval: ev.eval, run }, isError: false }) };
         }
         default:

@@ -40,6 +40,7 @@ const ulid = (prefix, tail = 'AAA') => `${prefix}_01JZ${'0'.repeat(19)}${tail}`;
         const missing = await uncovered(db, {
             tables: [...accountDataLib.TABLES, ...accountDataLib.GUARDED],
             exempt: {
+                ...accountDataLib.EXEMPT,
                 account_data_events: 'the ledger of the requests themselves: which export and deletion Bench applied',
                 bench_ratings: 'the ratings are an aggregate over the models: the subject column names a model, not a person',
                 config_snapshots: 'D11 configuration revisions: created_by names the owner who changed a setting, not a person\'s account data',

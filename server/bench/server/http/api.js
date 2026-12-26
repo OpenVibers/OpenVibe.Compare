@@ -423,9 +423,12 @@ function createApi(ctx) {
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const owner = subjectOf(req) || req.principal.requester;
         try {
-            const run = await bench.runEval({ evalId: String(req.params.id || ''), offers: b.offers, owner });
+            // An Idempotency-Key makes a retried start (its answer lost) return the run it started, not a second one.
+            const key = req.get('Idempotency-Key');
+            const out = await bench.startEvalRun({ evalId: String(req.params.id || ''), offers: b.offers, owner, maxUsd: b.max_usd == null ? null : b.max_usd, requestKey: key == null ? null : key });
             res.set('Cache-Control', 'private, no-store');
-            return res.status(202).json({ run });
+            if (out.replayed) res.set('Idempotent-Replayed', 'true');
+            return res.status(202).json({ run: out.run });
         } catch (err) { return failed(res, err); }
     });
 

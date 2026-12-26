@@ -35,6 +35,18 @@
   run could come back with its tasks (and their marks) shuffled. The task ids are now sorted before they are handed out
   and the tasks share one time.
 
+- **The ticket executor reports what ran, and what it does not know (CMP-02).** `scripts/ticket-executor.js` now
+  prints `resolved_model`, the exact model OpenVibe says answered: the `x_openvibe.resolved_model` of the agent's
+  model replies, read as they pass (the OpenVibe.Codes harness's events carry only the requested name). It prints only
+  when every answered call had a verified receipt and the same valid disclosure that agrees with its offer; a call
+  without one, two calls that differ, an alias, or a label that is not a non-blank string leave it null (unknown), and
+  it never prints as `[object Object]`. An agent that timed out, could not
+  start, ended without a result or ended in an error (`is_error`, or any subtype but success) prints `failed: true`
+  with null `ms`, `tokens` and `turns` instead of 0, and a null `cost_usd` unless every call's cost was measured, so
+  a failed attempt no longer reads as free and instant. A trial that cannot run at all (a refused route, bad input,
+  a failed clone) prints the same `failed: true` line with null cost, time and tokens, and still exits 1. The ticket
+  runner keeps those nulls as unknown.
+
 - **Stored runs keep the failed-attempt mark (CMP-02).** A task in `POST /api/v1/runs` may say `failed: true` or
   `false`; Bench stores it (migration 0021, a nullable column) and returns it on the task, so
   `/api/v1/rankings?metric=tickets` counts `failed_attempts` for runs read back from the database instead of

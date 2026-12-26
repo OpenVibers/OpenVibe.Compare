@@ -10,18 +10,18 @@ const board = require('../server/rating/board');
 const results = require('../server/views/results');
 
 (async () => {
-    await check('the opt-out and unknown-cost migrations are numbered after main\'s ticket and receipt migrations, each number once (review #258 round 4)', () => {
+    await check('the opt-out and unknown-cost migrations are numbered after main\'s ticket, receipt and spending-cap migrations, each number once (review #258 round 4)', () => {
         // The runner refuses two files with one number, and a migration numbered below one production already applied
-        // (main's 0020_ticket_cost_precision to 0024_entry_receipts): this branch's two follow them in order.
+        // (main's 0020_ticket_cost_precision to 0025_eval_spending_cap): this branch's two follow them in order.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql')).sort();
         const numbers = files.map((f) => f.split('_')[0]);
         assert.strictEqual(new Set(numbers).size, numbers.length, 'every migration number is used once: ' + files.join(', '));
         const at = (name) => files.indexOf(name);
-        for (const f of ['0020_ticket_cost_precision.sql', '0021_ticket_failed_attempts.sql', '0022_benchmark_version_launched.sql', '0023_run_caps.sql', '0024_entry_receipts.sql']) assert.ok(at(f) >= 0, `main's ${f} is present`);
-        assert.ok(at('0025_model_optouts.sql') > at('0024_entry_receipts.sql'), 'the opt-outs table follows main\'s 0024');
-        assert.ok(at('0026_entry_unknown_cost.sql') > at('0025_model_optouts.sql'), 'unknown cost follows the opt-outs');
+        for (const f of ['0020_ticket_cost_precision.sql', '0021_ticket_failed_attempts.sql', '0022_benchmark_version_launched.sql', '0023_run_caps.sql', '0024_entry_receipts.sql', '0025_eval_spending_cap.sql']) assert.ok(at(f) >= 0, `main's ${f} is present`);
+        assert.ok(at('0026_model_optouts.sql') > at('0025_eval_spending_cap.sql'), 'the opt-outs table follows main\'s 0025');
+        assert.ok(at('0027_entry_unknown_cost.sql') > at('0026_model_optouts.sql'), 'unknown cost follows the opt-outs');
     });
 
     await check('loadVotes drops every vote touching an opted-out model', async () => {
