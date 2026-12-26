@@ -23,6 +23,15 @@
   said. A run that did not say, or was stored before the runner recorded it, is not counted as
   the requested model. Compare's Whole tickets table shows it as "Model that ran".
 
+- **A clip pair is blind until the vote.** A voter's `live.clip` pair (the API, the MCP tool and the battle) carried
+  each clip's policy, models, title, start and end, and an abstention's reason, so the picker was named before the
+  vote. It now carries only the clip, or that the picker abstained. `/battle/revealed/:id` opened the names to a voter
+  who had not voted yet; it now answers `403` "Vote first" until they have, for every kind. `GET
+  /api/v1/pick?kind=live.clip` listed the clip rounds and their models to anyone; a private kind is now refused there
+  by name, as the gallery and the showcase round read and vote already do (#297), and a clip battle has no
+  `/embed/battle/:id`. `GET /api/v1/models/:model` listed a clip's entries, with the recording, the picker and the
+  signed playback, to anyone; a model's summary now leaves private kinds out.
+
 - **A local ticket trial can pass again.** Since the AL8 gate (#256) a trial passes only when the model that
   answered is verified, and that check read only OpenVibe receipts, which the operator's own local server (llama.cpp,
   vLLM, Ollama) never sends: every `local` trial scored 0 even when its check passed. On the local lane only, a reply

@@ -15,6 +15,8 @@
  *
  *   validateEntry(payload, { now }) → { ok: true, payload } | { ok: false, message }
  *   forViewer(payload, { now, playback }) → the payload a reader sees: playback only for a voter, never after expiry
+ *   forVoter(payload, { now }) → the pane a voter sees before the vote: the clip (or "no clip"), and nothing that says
+ *                                who picked it or where in the recording it sits
  */
 const RECORDING_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
 const MIN_MS = 5_000;
@@ -76,4 +78,19 @@ function forViewer(payload, { now = Date.now(), playback = false } = {}) {
     return payload;
 }
 
-module.exports = { validateEntry, forViewer, RUBRIC, MIN_MS, MAX_MS };
+/**
+ * What a voter sees of one side before the vote: the clip itself while its link lasts, or that the picker abstained.
+ * No policy, no models, no title, no recording or timeline and no abstention reason: any of them says which picker
+ * chose the side, and the names open only after the vote (the round read, for a person who judged it). A payload that
+ * is not a stored clip shows as a link that ran out, never as a clip.
+ */
+function forVoter(payload, { now = Date.now() } = {}) {
+    const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null;
+    if (p && p.abstained === true) return { abstained: true };
+    const pb = p && p.playback && typeof p.playback === 'object' ? p.playback : null;
+    const exp = pb ? Date.parse(pb.expires_at) : NaN;
+    if (!pb || typeof pb.url !== 'string' || !Number.isFinite(exp) || exp <= now) return { abstained: false, playback_expired: true };
+    return { abstained: false, playback: { url: pb.url, expires_at: new Date(exp).toISOString() } };
+}
+
+module.exports = { validateEntry, forViewer, forVoter, RUBRIC, MIN_MS, MAX_MS };
