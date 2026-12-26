@@ -38,6 +38,9 @@ const TABLES = [
     { table: 'bench_watches', subject: 'subject', file: 'bench_watches.json', erase: 'delete' },
     // The results files they brought (B12): theirs, so they go with them. The bytes hang off the row and go with it.
     { table: 'bench_imports', subject: 'owner', file: 'bench_imports.json', erase: 'delete' },
+    // created_by is the same person as owner (store() writes the uploader into both): erased by it as well, and not
+    // exported twice.
+    { table: 'bench_imports', subject: 'created_by', file: null, erase: 'delete' },
     // The human-time estimates they entered on a task (B13): theirs, one per task, exported and erased with them.
     { table: 'bench_task_estimates', subject: 'subject', file: 'bench_task_estimates.json', erase: 'delete' },
     // The spending caps they set on the runs they started on openvibe.codes: theirs, exported and erased with them.
@@ -47,6 +50,11 @@ const TABLES = [
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang
 // under them. extraErase decides; the guard needs the names.
 const GUARDED = ['bench_benchmarks', 'bench_benchmark_versions'];
+
+// The person columns a table map entry cannot name, each with why it is covered anyway (uncovered()'s exempt).
+const EXEMPT = {
+    'bench_watches.user_id': 'the Network user id of the person in subject, set from the same sign-in: the row is exported whole and deleted by subject; a bigint, so the text match of a table map entry cannot name it',
+};
 
 /** The benchmarks of the person: what they own and what they wrote, with their versions and their private runs. */
 
@@ -136,4 +144,4 @@ function create({ db, log = console } = {}) {
     });
 }
 
-module.exports = { create, TABLES, GUARDED, TOPICS };
+module.exports = { create, TABLES, GUARDED, EXEMPT, TOPICS };

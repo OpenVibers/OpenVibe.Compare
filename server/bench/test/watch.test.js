@@ -7,7 +7,7 @@
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 const { createWatches, mayNotify } = require('../server/watch/watch');
-const { TABLES } = require('../server/identity/account-data');
+const { TABLES, EXEMPT, create } = require('../server/identity/account-data');
 const { uncovered } = require('openvibe-sdk/account-data');
 
 const stub = { s: { db: null }, config: {}, log: { warn() {} } };
@@ -90,8 +90,17 @@ const stub = { s: { db: null }, config: {}, log: { warn() {} } };
         assert.ok(row, 'bench_watches is in the account data');
         assert.strictEqual(row.subject, 'subject');
         assert.strictEqual(row.erase, 'delete');
-        const left = await uncovered(t.ctx.s.db, { tables: TABLES });
+        const left = await uncovered(t.ctx.s.db, { tables: TABLES, exempt: EXEMPT });
         assert.ok(!left.includes('bench_watches'), 'the watches are covered: ' + JSON.stringify(left));
+        // user_id is exempt as the same person's Network id: it sits on their own row, which goes with them.
+        assert.ok(EXEMPT['bench_watches.user_id'], 'the exemption says why');
+        const follow = await t.ctx.watches.follow({ subject: alice.subject, benchmarkId: benchmark.id, userId: alice.id });
+        assert.strictEqual(Number(follow.watch.user_id), Number(alice.id), 'the Network id is kept beside the subject');
+        const accountData = create({ db: t.ctx.s.db, log: { info() {}, warn() {} } });
+        const part = await accountData.exportPart(alice.subject);
+        assert.ok(JSON.stringify(part).includes('"user_id"'), 'the export carries the whole row');
+        await accountData.erase([alice.subject]);
+        assert.strictEqual(Number(await t.ctx.s.db.value('SELECT count(*)::int FROM bench_watches WHERE user_id = $1', [alice.id])), 0, 'no row keeps the Network id');
     });
 
     await check('a signed-in person may follow a benchmark, and may stop', async () => {
