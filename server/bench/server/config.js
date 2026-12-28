@@ -32,6 +32,9 @@ function load(env = process.env) {
         compareUrl: trim(env.OV_COMPARE_PUBLIC_URL || 'https://openvibe.compare'),
         // "Run it yourself" on a benchmark page opens this openvibe.codes page (stage B3); unset, the page offers the API.
         codesRunUrl: env.CODES_BENCH_RUN_URL ? trim(env.CODES_BENCH_RUN_URL) : null,
+        // Off by default (plan 276): after a start, the person lands on Bench's page for that matrix (Codes'
+        // GET /api/v1/benchmarks/sessions/:session: how many run and wait) with "Cancel all", instead of Codes' task list.
+        codesSessions: bool(env.BENCH_CODES_SESSIONS, false),
         trustProxy: env.TRUST_PROXY != null ? Number(env.TRUST_PROXY) : 2,
         drill: env.BENCH_DRILL === '1' || env.BENCH_DRILL === 'true',
         limits: {

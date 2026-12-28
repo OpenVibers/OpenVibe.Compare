@@ -17,7 +17,7 @@
  *   /showcase, /gallery, …    → /ai
  *
  * The owner's pages stay here: /benchmarks/mine (the default audience and the person's own list), /benchmarks/new,
- * an unlisted share link (/b/<token>), and the noindex task and run pages.
+ * an unlisted share link (/b/<token>), the noindex task and run pages, and a started run (/benchmarks/<id>/sessions/<s>).
  */
 
 const DEFAULT_COMPARE = 'https://openvibe.compare';
@@ -31,10 +31,11 @@ const KEEP = [/^\/render(?:\/|$)/, /^\/vendor(?:\/|$)/, /^\/badge(?:\/|$)/, /^\/
     /^\/battle(?:\/|$)/,
     /^\/favicon\.ico$/, /^\/assets(?:\/|$)/,
     // The owner's pages and the pages Compare cannot render: the person's list and default, the create form, an
-    // unlisted share link, and the noindex task/run pages. /benchmarks/<id> itself is decided by its page route, and
-    // so is /runs/<id>: it stays for the person whose capped start it is and is the same 301 to /ai for anyone else.
+    // unlisted share link, the noindex task/run pages and a person's started run (sessions/<id>, plan 276).
+    // /benchmarks/<id> itself is decided by its page route, and so is /runs/<id>: it stays for the person whose capped
+    // start it is and is the same 301 to /ai for anyone else.
     /^\/benchmarks\/mine(?:\/|$)/, /^\/benchmarks\/new(?:\/|$)/,
-    /^\/benchmarks\/[^/]+\/(?:run|tasks\/[^/]+)(?:\/|$)/, /^\/b\/[^/]+$/, /^\/runs\/[\w-]+$/];
+    /^\/benchmarks\/[^/]+\/(?:run|tasks\/[^/]+|sessions\/[^/]+)(?:\/|$)/, /^\/b\/[^/]+$/, /^\/runs\/[\w-]+$/];
 
 function targetFor(pathname, compareUrl) {
     const base = String(compareUrl || DEFAULT_COMPARE).replace(/\/+$/, '');
