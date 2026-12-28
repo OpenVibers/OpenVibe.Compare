@@ -50,6 +50,7 @@ function flags(o) {
         o.cheapest ? badge(`Cheapest ${o.kind === 'gpu' ? 'GPU' : 'computer'}`, 'ok') : '',
         o.interruptible ? badge('Interruptible') : '',
         o.expired ? badge('Review overdue', 'warn') : '',
+        !o.expires_at ? badge('Review date unknown', 'warn') : '',
     ].filter(Boolean).join('');
 }
 
@@ -77,7 +78,7 @@ ${o.expired ? `<p class="compute-overdue">Review date passed <time datetime="${e
 }
 
 function table(offers, q) {
-    return `<div class="compute-table"><table><caption>Compute prices, cheapest first</caption><thead><tr><th scope="col">Provider</th><th scope="col">Kind and resources</th><th scope="col">Region</th><th scope="col">Per hour</th><th scope="col">Per GPU GB-hour</th><th scope="col">Per month (${MONTH_HOURS} h)</th><th scope="col">Notes</th><th scope="col">Side-by-side</th></tr></thead><tbody>${offers.map((o) => {
+    return `<div class="compute-table"><table><caption>Compute prices, current readings first; historical readings follow</caption><thead><tr><th scope="col">Provider</th><th scope="col">Kind and resources</th><th scope="col">Region</th><th scope="col">Per hour</th><th scope="col">Per GPU GB-hour</th><th scope="col">Per month (${MONTH_HOURS} h)</th><th scope="col">Notes</th><th scope="col">Side-by-side</th></tr></thead><tbody>${offers.map((o) => {
         const p = pickLink(o, q);
         return `<tr data-offer="${esc(o.id)}"><th scope="row"><a href="${esc(o.source)}">${esc(o.provider)}</a><br><small>${esc(o.id)}</small></th><td>${esc(memory(o) || 'Not stated')}</td><td>${esc(o.region || '—')}</td><td class="compute-num">${money(o.hourly)}</td><td class="compute-num">${o.hourly_per_gpu_gb != null ? money(o.hourly_per_gpu_gb) : '—'}</td><td class="compute-num">${money(o.monthly_24_7)}</td><td>${flags(o) || '—'}${o.promotion ? `<br><small>${esc(o.promotion)}</small>` : ''}${o.expired ? `<br><small>Review date passed ${esc(day(o.expires_at))}</small>` : ''}</td><td>${p.href ? `<a href="${esc(p.href)}" rel="nofollow">${esc(q.pick.includes(o.id) ? 'Remove' : 'Add')}</a>` : '—'}</td></tr>`;
     }).join('')}</tbody></table></div>`;
@@ -144,7 +145,7 @@ function markdown(compute, query) {
     if (compute.unavailable) lines.push(`> ${compute.unavailable}`, '');
     if (compute.expired_count) lines.push(`> ${compute.expired_count} offers passed their review date; shown as the last reviewed price, not as current.`, '');
     if (q.kind || q.gpu || q.region || q.interruptible) lines.push(`Filtered: ${[q.kind && label(q.kind), q.gpu, q.region, q.interruptible && (q.interruptible === 'yes' ? 'interruptible' : 'on demand')].filter(Boolean).join(', ')}.`, '');
-    lines.push(`Sorted by ${q.sort === 'gpu-hour' ? 'price per GPU GB-hour' : q.sort === 'month' ? 'price per month' : 'price per hour'}.`, '');
+    lines.push(`Current readings sorted by ${q.sort === 'gpu-hour' ? 'price per GPU GB-hour' : q.sort === 'month' ? 'price per month' : 'price per hour'}; historical readings follow.`, '');
     for (const o of offers) {
         lines.push(`## ${offerName(o)}`, '');
         lines.push(`- Kind: ${label(o.kind)}`);
