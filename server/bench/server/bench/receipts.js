@@ -62,6 +62,23 @@ function familyOf(key) {
     return String(key || '').replace(/[-@_:](?:20\d{2}-?\d{2}-?\d{2}|latest)$/, '');
 }
 
+/**
+ * Whether the model that answered (a canonical key) is the one asked for: the same name, or a named alias (gpt-4o, or a
+ * "latest" tag) answered by its dated snapshot (gpt-4o → gpt-4o-2024-08-06, claude-3-5-sonnet-latest →
+ * claude-3-5-sonnet-20241022). A named snapshot must answer as itself.
+ */
+function answersAs(want, got) {
+    if (!want || !got) return false;
+    if (want === got) return true;
+    const alias = familyOf(want) === want || /[-@_:]latest$/.test(want);
+    return alias && familyOf(got) === familyOf(want);
+}
+
+/** answersAs for two model names as sent (a vendor path, a route label, any case); a placeholder matches nothing. */
+function sameModelAs(asked, answered) {
+    return answersAs(canonModel(asked), canonModel(answered));
+}
+
 /** The verified identity OpenVibe.AI reported for a run, or null (and why) when it did not report one in full. */
 function reportedOf(reported) {
     const r = reported && typeof reported === 'object' ? reported : {};
@@ -83,8 +100,7 @@ function receiptOf(slot, reported) {
     else {
         const wantModel = canonModel(requested.model);
         const gotModel = canonModel(ran.model);
-        // A named alias may answer as its dated snapshot (gpt-4o → gpt-4o-2024-08-06); a named snapshot must answer as itself.
-        const sameModel = wantModel == null || wantModel === gotModel || (familyOf(wantModel) === wantModel && familyOf(gotModel) === wantModel);
+        const sameModel = wantModel == null || answersAs(wantModel, gotModel);
         receipt = sameModel && canonProvider(requested.provider) === canonProvider(ran.provider) ? 'matched' : 'substituted';
     }
     return { requested, ran, receipt };
@@ -173,4 +189,4 @@ function panelWarning(panel) {
         + (panel.unverified === 1 ? 'one of these answers.' : 'these answers.');
 }
 
-module.exports = { receiptOf, failedReceipt, reportedOf, verifiedOf, withoutReceipt, receiptColumn, routeWithReceipt, panelOf, panelWarning, routeOf, canonModel, canonProvider, familyOf };
+module.exports = { receiptOf, failedReceipt, reportedOf, verifiedOf, withoutReceipt, receiptColumn, routeWithReceipt, panelOf, panelWarning, routeOf, canonModel, canonProvider, familyOf, sameModelAs };

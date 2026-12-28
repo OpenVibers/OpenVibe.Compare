@@ -43,6 +43,7 @@
  */
 
 const { sameModel } = require('./matchmaker');
+const { sameModelAs } = require('./receipts');
 
 const TRIAL_MIN = 3;
 const TRIAL_MAX = 5;
@@ -383,7 +384,8 @@ function runModels(run) {
     // A name that is no model id (`unknown`, `auto`, empty) says nothing about which model answered.
     const ran = ranModelsOf(route).filter((m) => modelId(m));
     const evidence = Array.isArray(route.task_models) ? route.task_models : [];
-    const differs = (m) => !modelMatches(asked, m) && !sameModel(asked, m);
+    // The same decision as a receipt's: an alias answered by its dated snapshot is the model asked for.
+    const differs = (m) => !modelMatches(asked, m) && !sameModel(asked, m) && !sameModelAs(asked, m);
     const fellBack = evidence.filter((m) => m && m.status === 'fallback');
     const other = evidence.length ? fellBack.length > 0 : ran.some(differs);
     const others = !other ? [] : evidence.length

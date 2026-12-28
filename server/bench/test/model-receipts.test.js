@@ -369,5 +369,19 @@ function revealOf(round) {
         } finally { await t.close(); }
     });
 
+    await check('latest-alias: a "latest" alias answered by its dated snapshot is the model asked for, not a substitute', async () => {
+        const latest = { provider: 'anthropic', model: 'claude-3-5-sonnet-latest' };
+        assert.strictEqual(receiptOf(latest, { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' }).receipt, 'matched');
+        assert.strictEqual(receiptOf(latest, { provider: 'anthropic', model: 'anthropic/Claude-3-5-Sonnet-2024-10-22' }).receipt, 'matched');
+        assert.strictEqual(receiptOf(latest, { provider: 'anthropic', model: 'claude-3-5-sonnet-latest' }).receipt, 'matched');
+        assert.strictEqual(receiptOf({ provider: 'openai', model: 'gpt-4o' }, { provider: 'openai', model: 'gpt-4o-2024-08-06' }).receipt, 'matched');
+        // Still a substitute: another model, another provider, or a named snapshot answering as another snapshot.
+        assert.strictEqual(receiptOf(latest, { provider: 'anthropic', model: 'claude-3-5-haiku-20241022' }).receipt, 'substituted');
+        assert.strictEqual(receiptOf(latest, { provider: 'other', model: 'claude-3-5-sonnet-20241022' }).receipt, 'substituted');
+        assert.strictEqual(receiptOf({ provider: 'openai', model: 'gpt-4o' }, { provider: 'openai', model: 'gpt-4o-mini-2024-07-18' }).receipt, 'substituted');
+        assert.strictEqual(receiptOf({ provider: 'openai', model: 'gpt-4o-2024-05-13' }, { provider: 'openai', model: 'gpt-4o-2024-08-06' }).receipt, 'substituted');
+        assert.strictEqual(receiptOf({ provider: 'openai', model: 'gpt-4o-2024-05-13' }, { provider: 'openai', model: 'gpt-4o-latest' }).receipt, 'substituted');
+    });
+
     done();
 })();
