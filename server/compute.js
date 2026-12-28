@@ -49,31 +49,33 @@ function offer(p, now) {
         promotion_expires: iso(p.promotion_expires),
         checked_at,
         expires_at,
-        expired: Boolean(expires_at && Date.parse(expires_at) < now),
+        expired: Boolean(expires_at && Date.parse(expires_at) <= now),
         source,
     };
 }
 
-function buildCompute(feed, now = Date.now()) {
+// Only a known, still-current review date can support a current-price badge.
+const reviewCurrent = (o) => Boolean(o.expires_at && !o.expired);
+
+function buildCompute(feed, now = Date.now(), retrieved = now) {
     if (!feed || !Array.isArray(feed.prices)) {
         return {
-            source: SOURCE, page: PAGE, checked_at: null, checked_days_ago: null, retrieved_at: new Date(now).toISOString(),
+            source: SOURCE, page: PAGE, checked_at: null, checked_days_ago: null, retrieved_at: new Date(retrieved).toISOString(),
             offers: [], cheapest: { gpu: null, cpu: null }, expired_count: 0,
             unavailable: 'OpenVibe.Exchange did not answer, so no compute price is shown as current.',
         };
     }
-    const offers = feed.prices.map((p) => offer(p, now)).filter(Boolean)
-        .sort((a, b) => a.hourly - b.hourly || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+    const offers = sortOffers(feed.prices.map((p) => offer(p, now)).filter(Boolean), 'hourly');
     const checked_at = iso(feed.checked_at) || [...offers].map((o) => o.checked_at).sort().at(-1) || null;
     const cheapest = { gpu: null, cpu: null };
-    // An offer past its review date is not marked cheapest: the badge means a current price.
-    for (const pool of [offers.filter((o) => !o.expired), offers]) for (const o of pool) if (!cheapest[o.kind]) cheapest[o.kind] = o.id;
-    for (const o of offers) o.cheapest = o.id === cheapest[o.kind];
+    // No fallback to historical readings: if all are overdue or unknown, no current cheapest exists.
+    for (const o of offers) if (reviewCurrent(o) && !cheapest[o.kind]) cheapest[o.kind] = o.id;
+    for (const o of offers) o.cheapest = reviewCurrent(o) && o.id === cheapest[o.kind];
     const expired = offers.filter((o) => o.expired);
     return {
         source: SOURCE, page: PAGE, checked_at,
         checked_days_ago: checked_at ? Math.max(0, Math.floor((now - Date.parse(checked_at)) / DAY)) : null,
-        retrieved_at: new Date(now).toISOString(),
+        retrieved_at: new Date(retrieved).toISOString(),
         offers, cheapest,
         expired_count: expired.length,
         expired_at: expired.length ? expired.map((o) => o.expires_at).sort()[0] : null,
@@ -95,6 +97,10 @@ function parseQuery(query = {}) {
 function sortOffers(offers, sort) {
     const value = (o) => (sort === 'gpu-hour' ? o.hourly_per_gpu_gb : sort === 'month' ? o.monthly_24_7 : o.hourly);
     return [...offers].sort((a, b) => {
+        const aCurrent = reviewCurrent(a), bCurrent = reviewCurrent(b);
+        if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
+        // Historical readings remain readable, but are not ranked by price.
+        if (!aCurrent) return a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id);
         const x = value(a), y = value(b);
         if (x == null && y == null) return a.hourly - b.hourly;
         if (x == null) return 1;
@@ -147,7 +153,9 @@ function api(compute) {
 function createCompute({ fetchImpl = fetch, now = Date.now, ttl = 600000 } = {}) {
     let cached, expires = 0, pending;
     return async function get() {
-        if (cached && now() < expires) return cached;
+        const at = now();
+        // Cache the dated source readings, not a snapshot of their time-dependent display labels.
+        if (cached && at < expires) return buildCompute(cached.feed, at, cached.retrieved);
         if (pending) return pending;
         pending = (async () => {
             let feed = null;
@@ -157,9 +165,10 @@ function createCompute({ fetchImpl = fetch, now = Date.now, ttl = 600000 } = {})
             } catch { feed = null; }
             // A failed feed is not cached into a value: the next request retries it.
             if (!feed) return buildCompute(null, now());
-            cached = buildCompute(feed, now());
-            expires = now() + ttl;
-            return cached;
+            const retrieved = now();
+            cached = { feed, retrieved };
+            expires = retrieved + ttl;
+            return buildCompute(feed, retrieved, retrieved);
         })().finally(() => { pending = null; });
         return pending;
     };

@@ -47,14 +47,15 @@ test('compute prices are normalized, derived from Exchange fields, and invalid r
 });
 
 test('filters, places for the missing GPU GB-hour, and picks respect the query and the 3-pick limit', () => {
-    assert.deepEqual(select(compute, { kind: 'gpu' }).offers.map((o) => o.id), ['old-4090', 'daytona-4090-preemptible', 'runpod-4090-pod', 'daytona-4090-ondemand']);
+    assert.deepEqual(select(compute, { kind: 'gpu' }).offers.map((o) => o.id), ['daytona-4090-preemptible', 'runpod-4090-pod', 'daytona-4090-ondemand', 'old-4090']);
     assert.deepEqual(select(compute, { kind: 'gpu', interruptible: 'yes' }).offers.map((o) => o.id), ['daytona-4090-preemptible']);
     assert.deepEqual(select(compute, { interruptible: 'no', kind: 'cpu' }).offers.map((o) => o.id), ['fly-iad-2x2', 'baseten-us-pdx-1-2x4']);
     assert.deepEqual(select(compute, { region: 'us-pdx-1' }).offers.map((o) => o.id), ['baseten-us-pdx-1-2x4']);
     assert.deepEqual(select(compute, { gpu: 'RTX 4090' }).offers.length, 4);
     const byGpuHour = select(compute, { sort: 'gpu-hour' }).offers;
-    assert.equal(byGpuHour[0].id, 'old-4090');
-    assert.deepEqual(byGpuHour.slice(-2).map((o) => o.kind), ['cpu', 'cpu']);
+    assert.equal(byGpuHour[0].id, 'daytona-4090-preemptible');
+    assert.deepEqual(byGpuHour.slice(3, 5).map((o) => o.kind), ['cpu', 'cpu']);
+    assert.equal(byGpuHour.at(-1).id, 'old-4090', 'expired GPU stays behind current readings');
     const q = parseQuery({ pick: 'runpod-4090-pod,daytona-4090-preemptible,fly-iad-2x2,baseten-us-pdx-1-2x4,nope', sort: 'nope' });
     assert.deepEqual(q.pick, ['runpod-4090-pod', 'daytona-4090-preemptible', 'fly-iad-2x2']);
     assert.equal(q.sort, 'hourly');
