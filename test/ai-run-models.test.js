@@ -36,6 +36,14 @@ const runs = [
     // One ticket fell back to a named model, another did not say: a swap, though not every answering model is named.
     run('r10', 'maker/theta', { requested: 'maker/theta', ran: null, models_verified: false, task_models: [
         { task_id: 't1', status: 'fallback', actual_models: ['maker/backup'] }, { task_id: 't2', status: 'unknown', actual_models: [] }] }),
+    // A "latest" alias answered by its dated snapshot is the model asked for, as on a receipt.
+    run('r11', 'anthropic/claude-3-5-sonnet-latest', { ran: 'claude-3-5-sonnet-20241022' }),
+    // A named snapshot answered by another snapshot is another model.
+    run('r12', 'openai/gpt-4o-2024-05-13', { ran: 'gpt-4o-2024-08-06' }),
+    // The runner marked a ticket of a "latest" alias as a fallback to the alias's own dated snapshot, beside a ticket that
+    // did not say: the runner's word is kept, so the run names the snapshot that answered in place of the alias.
+    run('r13', 'anthropic/claude-3-7-sonnet-latest', { requested: 'anthropic/claude-3-7-sonnet-latest', ran: null, models_verified: false, task_models: [
+        { task_id: 't1', status: 'fallback', actual_models: ['claude-3-7-sonnet-20250219'] }, { task_id: 't2', status: 'unknown', actual_models: [] }] }),
 ];
 
 function stub() {
@@ -80,6 +88,11 @@ function checkTable(html) {
     assert.match(ran(t, 'maker/eta').raw, /fell back to another model the run did not name/);
     assert.equal(ran(t, 'maker/theta').text, 'not the model asked for', 'a fallback beside a ticket that did not say is a swap');
     assert.match(ran(t, 'maker/theta').raw, /fell back to maker\/backup/);
+    assert.equal(ran(t, 'anthropic/claude-3-5-sonnet-latest').text, 'claude-3-5-sonnet-20241022', 'a "latest" alias may answer as its snapshot');
+    assert.equal(ran(t, 'openai/gpt-4o-2024-05-13').text, 'gpt-4o-2024-08-06 not the model asked for', 'a snapshot must answer as itself');
+    assert.equal(ran(t, 'anthropic/claude-3-7-sonnet-latest').text, 'not the model asked for', 'a fallback the runner marked is a swap');
+    assert.match(ran(t, 'anthropic/claude-3-7-sonnet-latest').raw, /fell back to claude-3-7-sonnet-20250219; the run did not name the model of every task/,
+        'the snapshot the runner named in a fallback is kept, not read as the alias');
     assert.match(t, /Model is the model each run was asked to run/);
 }
 
@@ -99,5 +112,7 @@ test('the feed says when a run says another model answered', async () => {
     assert.match(item('r3'), /The run says maker\/backup answered in place of maker\/gamma on some tasks\./);
     assert.match(item('r9'), /The run says another model answered in place of maker\/eta on at least one task\./);
     assert.match(item('r10'), /The run says maker\/backup answered in place of maker\/theta on some tasks\./);
-    for (const id of ['r1', 'r4', 'r5', 'r6', 'r7', 'r8']) assert.doesNotMatch(item(id), /The run says/, id);
+    assert.match(item('r13'), /The run says claude-3-7-sonnet-20250219 answered in place of anthropic\/claude-3-7-sonnet-latest on some tasks\./);
+    assert.match(item('r12'), /The run says gpt-4o-2024-08-06 answered in place of openai\/gpt-4o-2024-05-13\./);
+    for (const id of ['r1', 'r4', 'r5', 'r6', 'r7', 'r8', 'r11']) assert.doesNotMatch(item(id), /The run says/, id);
 });
