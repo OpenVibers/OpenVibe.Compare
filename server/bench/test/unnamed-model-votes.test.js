@@ -12,6 +12,7 @@
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 const { choosePair } = require('../server/bench/matchmaker');
+const boardLib = require('../server/rating/board');
 
 const MODELS = [
     { provider: 'acme', model: 'alpha-1' },
@@ -72,7 +73,11 @@ const MODELS = [
         assert.deepStrictEqual(board.map((row) => [row.subject, row.games]).sort(), [['alpha-1', 1], ['beta-2', 1]]);
         const style = await styleBoard();
         assert.strictEqual(style.votes, 1);
-        assert.deepStrictEqual(style.models.map((m) => [m.model, m.votes]).sort(), [['alpha-1', 1], ['beta-2', 1]]);
+        // The k>=20 gate (item 73): one game each ranks no model on the style board, but the game is read for both.
+        assert.strictEqual(style.min_games, 20);
+        assert.deepStrictEqual(style.models, []);
+        const games = boardLib.gamesOf(await boardLib.loadVotes(db));
+        assert.deepStrictEqual(games.map((g) => [g.a, g.b]), [['beta-2', 'alpha-1']]);
         const lines = await dump();
         assert.strictEqual(lines.length, 1);
         assert.deepStrictEqual([lines[0].left.model, lines[0].right.model], ['beta-2', 'alpha-1']);
@@ -93,10 +98,26 @@ const MODELS = [
             `INSERT INTO bench_ratings (kind_id, category, subject, elo, games, wins, losses, ties, win_rate, updated_at)
              VALUES ('design.ui', 'all', 'unknown', 1016, 3, 2, 1, 0, 0.6667, $1::timestamptz),
                     ('design.ui', 'all', 'alpha-1', 984, 3, 1, 2, 0, 0.3333, $1::timestamptz)`, [t.ctx.s.iso()]);
+        // The stats read the boards' fit, which lists a model at twenty games (k>=20, item 73). An older release's
+        // votes: twenty alpha-1 v beta-2 and twenty alpha-1 v the answer nobody named, in one design.ui round:
+        // enough to list "unknown" if it were rated, so main's rule, not the gate, keeps it out.
+        const task = await t.ctx.bench.createTask({ kindId: 'design.ui', prompt: 'A login form.', public: true, subject: alice.subject });
+        const made = await t.ctx.bench.createRound({ taskId: task.task.id, offers: ['alpha-1', 'beta-2', 'unknown'].map((m) => ({ provider: 'acme', model: m })), subject: alice.subject, bypassQuota: true });
+        assert.ok(made.ok, JSON.stringify(made));
+        const id = {};
+        for (const m of ['alpha-1', 'beta-2', 'unknown']) id[m] = (await t.ctx.bench.addEntry({ roundId: made.round.id, provider: 'acme', model: m, payload: { html: '<p>' + m + '</p>' } })).id;
+        const vote = (right, i) => db.exec(
+            `INSERT INTO bench_judgements (id, round_id, kind_id, judge, method, pair, outcome, subject, voter_kind)
+             VALUES ($1, $2, 'design.ui', 'human_pairwise', 'human_pairwise', $3::jsonb, $4, $5, 'person')`,
+            [t.store.newId('bju'), made.round.id, JSON.stringify({ left: id['alpha-1'], right: id[right] }), i % 2 ? 'left' : 'right', 'usr_unnamed_' + i]);
+        for (let i = 0; i < 20; i++) await vote('beta-2', i);
+        for (let i = 20; i < 40; i++) await vote('unknown', i);
         const r = await t.get('/api/v1/showcase/stats');
         assert.strictEqual(r.status, 200, r.text);
         const ui = r.json().kinds.find((k) => k.kind_id === 'design.ui');
-        assert.deepStrictEqual(ui.rows.map((row) => row.model), ['alpha-1']);
+        assert.ok(ui, 'design.ui is in the stats');
+        assert.deepStrictEqual(ui.rows.map((row) => row.model).sort(), ['alpha-1', 'beta-2']);
+        assert.strictEqual(ui.rows.find((row) => row.model === 'alpha-1').games, 20, 'the votes against the unnamed answer are no games');
     });
 
     // Two rounds built through the store in a kind of their own, so the order of their entries is the order below:

@@ -74,7 +74,8 @@ function codeRace(a, b, winner, judge = 'test_suite') {
             const models = ['gpt-5-mini', 'glm-5.3', 'deepseek-flash'];
             let n = 0;
             for (const m1 of models) for (const m2 of models) {
-                for (let k = 0; k < 6; k++) {
+                // Eight races per pairing: every agent reaches the factor board's k>=20 floor (24 games each).
+                for (let k = 0; k < 8; k++) {
                     // Codex beats OpenCode on the same model or a weaker one, most of the time.
                     const winner = (k % 3 === 2) ? 'b' : 'a';
                     const r = await t.get('/api/v1/matches', { bearer: codes, json: codeRace(agent('codex', m1), agent('opencode', m2), winner) });
@@ -89,6 +90,8 @@ function codeRace(a, b, winner, judge = 'test_suite') {
             const effect = (h) => b.harnesses.find((x) => x.harness === h).effect;
             assert.ok(effect('codex') > effect('opencode'), `codex ${effect('codex')} ahead of opencode ${effect('opencode')}`);
             assert.ok(b.agents.length >= 6 && b.agents.every((x) => x.factors && x.factors.model && x.factors.harness));
+            assert.strictEqual(b.min_games, 20);
+            assert.ok(b.agents.every((x) => x.games >= 20), 'every listed agent has twenty eligible games');
             assert.match(b.method, /model \+ harness/);
             const badKind = await t.get('/api/v1/factors?task_kind=poetry');
             assert.strictEqual(badKind.status, 400);

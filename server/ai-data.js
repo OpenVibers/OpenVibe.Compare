@@ -334,17 +334,22 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     };
 }
 
-function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new Date().toISOString(), ttl = TTL_MS, bench = null, catalogue = null } = {}) {
+function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new Date().toISOString(), ttl = TTL_MS, bench = null, catalogue = null, benchOptOuts = null } = {}) {
     const clock = typeof now === 'function' ? now : () => new Date().toISOString();
-    const benchClient = bench || createBenchClient({ fetchImpl, log, now: () => Date.parse(clock()) || Date.now() });
+    // benchOptOuts: Bench's model opt-outs when Bench rides in this process (server/index.js), so no cached board
+    // outlives an opt-out (review #258 (1)).
+    const benchClient = bench || createBenchClient({ fetchImpl, log, now: () => Date.parse(clock()) || Date.now(), optOuts: benchOptOuts });
     const catClient = catalogue || createAiCatalogue({ fetchImpl, log, now: () => Date.parse(clock()) || Date.now() });
     let cached = null;
+    let cachedPolicy = '';
     let expires = 0;
     let pending = null;
 
     async function comparison() {
         const at = clock();
-        if (cached && Date.parse(at) < expires) return cached;
+        // The comparison is built from the boards: one built under other model opt-outs is not served.
+        const policy = typeof benchClient.policy === 'function' ? await benchClient.policy() : '';
+        if (cached && cachedPolicy === policy && Date.parse(at) < expires) return cached;
         if (pending) return pending;
         pending = (async () => {
             const [kindsRead, cat, perf] = await Promise.all([
@@ -356,6 +361,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
             const boards = await Promise.all(kinds.map((kind) => benchClient.board(kind.id, 'elo')));
             const data = buildComparison({ kindsRead, boards, catalogue: cat, perf, now: at });
             cached = data;
+            cachedPolicy = policy;
             expires = Date.parse(at) + ttl;
             return data;
         })().finally(() => { pending = null; });
@@ -369,7 +375,9 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         const [kinds, board, cost, benchmarks, runs, overview] = await Promise.all([
             benchClient.kinds(),
             benchClient.board(kindId, tab),
-            tab === 'pareto' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
+            // The ranking's own rows carry no price or time (Bench's ratings), so the elo tab reads the measured
+            // medians from the cost board as the pareto tab does (review #258 (4)).
+            tab === 'pareto' || tab === 'elo' ? benchClient.board(kindId, 'cost') : Promise.resolve(null),
             benchClient.benchmarks({ kind: kindId, revalidate: true }),
             benchClient.runs({ kind: kindId, limit: 8 }),
             benchClient.overview(),

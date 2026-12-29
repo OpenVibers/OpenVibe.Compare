@@ -245,6 +245,25 @@ function definition(over = {}) {
         assert.ok(rows.some((r) => r.transcript_url === 'https://example.test/t2'));
     });
 
+    await check('an opted-out model\'s runs are not exported, counted or sampled as EEE (review #258 round 5)', async () => {
+        const model = 'openai/gpt-5-nano-2025-08-07';
+        const id = `openvibe-bench/${published.run.id}`;
+        const countBefore = await t.ctx.eee.exportCount();
+        await t.ctx.s.db.exec('INSERT INTO bench_model_optouts (model) VALUES ($1)', [model]);
+        try {
+            const records = await t.ctx.eee.exportRecords({ limit: 1000 });
+            assert.ok(!records.some((r) => r.evaluation_id === id), 'the run leaves the export');
+            assert.strictEqual(await t.ctx.eee.exportCount(), countBefore - 1, 'and the total');
+            const out = await t.get('/api/v1/datasets/eee?limit=1000');
+            assert.ok(!out.text.includes(id));
+            const samples = await t.get(`/api/v1/datasets/eee/runs/${published.run.id}.samples.jsonl`);
+            assert.strictEqual(samples.status, 404, 'its samples are not served');
+        } finally {
+            await t.ctx.s.db.exec('DELETE FROM bench_model_optouts WHERE model = $1', [model]);
+        }
+        assert.ok((await t.ctx.eee.exportRecords({ limit: 1000 })).some((r) => r.evaluation_id === id), 'withdrawing the opt-out brings it back');
+    });
+
     await check('the sync is the operator\'s route only', async () => {
         const anon = await t.get('/api/v1/admin/eee/sync', { method: 'POST', json: {} });
         assert.strictEqual(anon.status, 403, anon.text.slice(0, 120));

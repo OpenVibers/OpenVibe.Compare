@@ -157,15 +157,21 @@ async function loadRound(ctx, id, subject) {
 
 async function loadStats(ctx) {
     const db = ctx.s.db;
-    const ratings = await db.many(
-        "SELECT kind_id, category, subject, elo, games, wins, losses, ties, win_rate, ci_lower, ci_upper, median_cost_usd, median_ms FROM bench_ratings WHERE category = 'all' ORDER BY kind_id, elo DESC");
+    // The same fit as the boards and the shared ratings (store.ratings): eligible games only, a game against an
+    // opted-out model taken out of its opponent's record too, and twenty games before a model is listed. The stored
+    // incremental Elo still counted the games against opted-out opponents (review #258 (1), (3)).
+    const ratings = [];
+    for (const kindId of SHOWCASE_KIND_IDS) {
+        const board = await ctx.bench.ratings(kindId);
+        for (const row of (board && board.rows) || []) ratings.push({ ...row, kind_id: kindId });
+    }
     const costs = await db.many(
         "SELECT r.kind_id AS kind_id, e.model AS model, COUNT(*)::int AS entries,"
-        + " COALESCE(SUM(e.cost_usd), 0)::numeric AS total_cost,"
+        + " COUNT(e.cost_usd)::int AS cost_n, SUM(e.cost_usd)::numeric AS total_cost,"
         + " percentile_cont(0.5) WITHIN GROUP (ORDER BY e.cost_usd) AS median_cost,"
         + " percentile_cont(0.5) WITHIN GROUP (ORDER BY e.ms) AS median_ms,"
         + " percentile_cont(0.95) WITHIN GROUP (ORDER BY e.ms) AS p95_ms,"
-        + " COALESCE(SUM(e.tokens), 0)::int AS tokens,"
+        + " SUM(e.tokens)::int AS tokens,"
         + " COUNT(*) FILTER (WHERE e.error IS NOT NULL)::int AS errors"
         + " FROM bench_entries e JOIN bench_rounds r ON r.id = e.round_id"
         + " WHERE r.kind_id = ANY($1::text[]) AND e.model IS NOT NULL"
@@ -180,19 +186,24 @@ async function loadStats(ctx) {
         if (!namedModel(r.subject)) continue;
         const c = byKey.get(r.kind_id + '|' + r.subject) || {};
         const entries = num(c.entries);
-        const totalCost = num(c.total_cost);
+        // An unpriced answer leaves the total a marked partial subtotal and every per-entry figure unknown (review #258
+        // round 4): [$0.02, unknown] is not a complete $0.02, [$0, unknown] not free.
+        const known = Math.min(entries, num(c.cost_n));
+        const totalCost = known && c.total_cost != null ? num(c.total_cost) : null;
+        const costComplete = entries > 0 && known === entries && totalCost != null;
         const row = {
             kind_id: r.kind_id, model: r.subject, elo: num(r.elo, 1000),
             elo_ci_lower: r.ci_lower == null ? null : num(r.ci_lower),
             elo_ci_upper: r.ci_upper == null ? null : num(r.ci_upper),
             games: num(r.games), wins: num(r.wins), losses: num(r.losses), ties: num(r.ties),
             win_rate: num(r.win_rate), provisional: num(r.games) < 10, entries,
-            total_cost_usd: Math.round(totalCost * 1e6) / 1e6,
-            cost_per_entry_usd: entries ? Math.round((totalCost / entries) * 1e6) / 1e6 : null,
-            median_cost_usd: c.median_cost == null ? null : num(c.median_cost),
+            total_cost_usd: totalCost == null ? null : Math.round(totalCost * 1e6) / 1e6,
+            cost_known_entries: known, total_cost_partial: known > 0 && known < entries,
+            cost_per_entry_usd: costComplete ? Math.round((totalCost / entries) * 1e6) / 1e6 : null,
+            median_cost_usd: costComplete && c.median_cost != null ? num(c.median_cost) : null,
             median_ms: c.median_ms == null ? null : num(c.median_ms),
             p95_ms: c.p95_ms == null ? null : num(c.p95_ms),
-            tokens_per_entry: entries ? Math.round(num(c.tokens) / entries) : 0,
+            tokens_per_entry: entries && c.tokens != null ? Math.round(num(c.tokens) / entries) : null,
             error_rate: entries ? num(c.errors) / entries : 0,
         };
         if (!kinds.has(r.kind_id)) kinds.set(r.kind_id, []);

@@ -34,7 +34,7 @@
  * Bradley-Terry so the numbers mean what a reader expects.
  */
 
-const { percentile, ranksOf } = require('./lib');
+const { percentile, ranksAmong } = require('./lib');
 
 /** Elo points per unit of log-odds: the usual 400 / ln(10). */
 const SCALE = 400 / Math.log(10);
@@ -351,10 +351,14 @@ function fitRatings(games, {
     betaRidge = 0.002,
     covariates = COVARIATES,
     minVotes = 10,
+    minGames = 0,
     disagreeAt = 0.5,
     voteWeights = null,
 } = {}) {
     const list = (Array.isArray(games) ? games : []).filter((g) => g && g.a && g.b);
+    // k>=20 gate (item 73): models under the bar are not ranked or banded at all. Off by default;
+    // the board passes 20. The votes themselves (and their weights) are untouched either way.
+    const gate = Math.max(0, Math.floor(Number(minGames) || 0));
     const empty = { models: [], bands: { raw: [], controlled: [] }, effects: {}, voters: { total: 0, downweighted: 0 }, votes: 0, bootstrap: 0, seed };
     if (!list.length) return empty;
 
@@ -375,6 +379,10 @@ function fitRatings(games, {
 
     const counts = new Map();
     for (const g of weighted) {
+        // Only eligible games qualify a model for a rank (review #258 (3)): the games the fit reads (two different
+        // models, a decided a/b/tie outcome) that carry weight. both_bad, undecided, self-games and zero-weight votes
+        // count for neither side, so they cannot push a thin model over the k>=20 bar.
+        if (!['a', 'b', 'tie'].includes(g.outcome) || g.a === g.b || !(Number(g.weight) > 0)) continue;
         counts.set(g.a, (counts.get(g.a) || 0) + 1);
         counts.set(g.b, (counts.get(g.b) || 0) + 1);
     }
@@ -383,6 +391,11 @@ function fitRatings(games, {
     const ctrlSamples = new Map();
     const rawRankSamples = new Map();
     const ctrlRankSamples = new Map();
+    // Ranks are places among the eligible models only: a model under the gate holds no place, so it cannot push an
+    // eligible one down in the point rank or in any bootstrap draw.
+    const eligibleOf = (subjects) => subjects.map((subject) => gate <= 0 || (counts.get(subject) || 0) >= gate);
+    const rawEligible = eligibleOf(raw.subjects);
+    const ctrlEligible = eligibleOf(controlled.subjects);
     const random = seededRandom(seed);
     const rounds = Math.max(0, Math.min(BOOTSTRAP, Number(bootstrap) || 0));
     const n = prepared.count;
@@ -393,32 +406,32 @@ function fitRatings(games, {
         for (let j = 0; j < n; j++) order[j] = Math.floor(random() * n);
         const r = fitPrepared(prepared, { order, use: [], ridge, maxIter: 60, warm: { theta: raw.theta, beta: [] } });
         const c = fitPrepared(prepared, { order, use: covariates, ridge, betaRidge, maxIter: 60, warm: { theta: controlled.theta, beta: controlled.beta } });
-        const rawRanks = ranksOf(r.theta);
-        const ctrlRanks = ranksOf(c.theta);
+        const rawRanks = ranksAmong(r.theta, rawEligible);
+        const ctrlRanks = ranksAmong(c.theta, ctrlEligible);
         for (const [subject, position] of rawIndex) {
             if (!rawSamples.has(subject)) {
                 rawSamples.set(subject, []); ctrlSamples.set(subject, []);
                 rawRankSamples.set(subject, []); ctrlRankSamples.set(subject, []);
             }
             rawSamples.get(subject).push(r.theta[position]);
-            rawRankSamples.get(subject).push(rawRanks[position]);
+            if (rawRanks[position] != null) rawRankSamples.get(subject).push(rawRanks[position]);
             const ctrlPosition = ctrlIndex.has(subject) ? ctrlIndex.get(subject) : 0;
             ctrlSamples.get(subject).push(c.theta[ctrlPosition]);
-            ctrlRankSamples.get(subject).push(ctrlRanks[ctrlPosition]);
+            if (ctrlRanks[ctrlPosition] != null) ctrlRankSamples.get(subject).push(ctrlRanks[ctrlPosition]);
         }
     }
 
     const toRating = (theta) => ANCHOR + SCALE * theta;
     const rawTheta = new Map(raw.subjects.map((s, i) => [s, raw.theta[i]]));
     const ctrlTheta = new Map(controlled.subjects.map((s, i) => [s, controlled.theta[i]]));
-    const rawPointRankList = ranksOf(raw.theta);
-    const ctrlPointRankList = ranksOf(controlled.theta);
+    const rawPointRankList = ranksAmong(raw.theta, rawEligible);
+    const ctrlPointRankList = ranksAmong(controlled.theta, ctrlEligible);
     const rawPointRanks = new Map(raw.subjects.map((s, i) => [s, rawPointRankList[i]]));
     const ctrlPointRanks = new Map(controlled.subjects.map((s, i) => [s, ctrlPointRankList[i]]));
     const rankCell = (samples, point) => ({
-        rank: point,
-        rank_lo: samples.length ? Math.round(percentile(samples, 0.025)) : point,
-        rank_hi: samples.length ? Math.round(percentile(samples, 0.975)) : point,
+        rank: point == null ? null : point,
+        rank_lo: point == null ? null : samples.length ? Math.round(percentile(samples, 0.025)) : point,
+        rank_hi: point == null ? null : samples.length ? Math.round(percentile(samples, 0.975)) : point,
     });
     const rows = raw.subjects.map((subject) => {
         const thetaRaw = rawTheta.get(subject);
@@ -442,14 +455,15 @@ function fitRatings(games, {
             },
         };
     }).sort((x, y) => y.raw.rating - x.raw.rating || x.model.localeCompare(y.model));
+    const ranked = gate > 0 ? rows.filter((r) => (counts.get(r.model) || 0) >= gate) : rows;
 
-    const rawBands = rankBands(rows.map((r) => ({ model: r.model, rating: r.raw.rating, ci_lower: r.raw.ci_lower, ci_upper: r.raw.ci_upper })));
-    const ctrlBands = rankBands(rows.map((r) => ({ model: r.model, rating: r.controlled.rating, ci_lower: r.controlled.ci_lower, ci_upper: r.controlled.ci_upper })));
+    const rawBands = rankBands(ranked.map((r) => ({ model: r.model, rating: r.raw.rating, ci_lower: r.raw.ci_lower, ci_upper: r.raw.ci_upper })));
+    const ctrlBands = rankBands(ranked.map((r) => ({ model: r.model, rating: r.controlled.rating, ci_lower: r.controlled.ci_lower, ci_upper: r.controlled.ci_upper })));
     const bandOf = (bands, model) => {
         const band = bands.find((b) => b.models.includes(model));
         return band ? band.label : null;
     };
-    for (const row of rows) {
+    for (const row of ranked) {
         row.raw.band = bandOf(rawBands, row.model);
         row.controlled.band = bandOf(ctrlBands, row.model);
     }
@@ -476,7 +490,8 @@ function fitRatings(games, {
     // The weight each vote carries, so the open dump can re-derive the same board from the file alone.
     const perVoteWeights = weighted.map((g) => ({ id: g.id == null ? null : String(g.id), weight: g.weight }));
     return {
-        models: rows,
+        models: ranked,
+        min_games: gate,
         vote_weights: perVoteWeights,
         bands: { raw: rawBands, controlled: ctrlBands },
         effects,

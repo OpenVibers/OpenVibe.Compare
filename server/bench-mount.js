@@ -8,7 +8,7 @@
  * parsed on its own, never merged into Compare's process.env, so Bench's DATABASE_URL, PORT and OAuth client do not
  * collide with Compare's. Without it Compare serves its own pages as before.
  *
- *   mountBench({ env, store, log }) → null | { app, host, hosts, ctx, port, listenOwn(), start({ port }), stop() }
+ *   mountBench({ env, store, log }) → null | { app, host, hosts, ctx, port, modelOptOuts(), listenOwn(), start({ port }), stop() }
  *   host: Bench's own hostname; hosts: it and Bench's render origin (OV_RENDER_ORIGIN, else bench-render.openvibe.services)
  *   port: Bench's own loopback port (BENCH_PORT, else the PORT in Bench's env file, else 5230: its manifest's
  *   internalOrigin); listenOwn() serves Bench's app alone there, so Network's status page and anything that calls Bench
@@ -41,6 +41,8 @@ async function mountBench({ env = process.env, store = null, log = console, benc
         hosts: [hostOf(config.baseUrl), hostOf(env.OV_RENDER_ORIGIN || own.OV_RENDER_ORIGIN || 'https://bench-render.openvibe.services')].filter(Boolean),
         ctx: built.ctx,
         port,
+        /** The models opted out of Bench's boards (item 73): Compare's Bench reads drop any copy read under others. */
+        modelOptOuts: () => built.ctx.bench.modelOptOuts(),
         /**
          * Bench's app alone on its own loopback port. A port that is taken (the old openvibe-bench unit started by hand)
          * is logged and left: Compare still serves Bench by host name, so nothing else stops.

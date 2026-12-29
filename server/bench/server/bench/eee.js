@@ -642,7 +642,10 @@ function createEee({ s, fetchImpl = globalThis.fetch, log = console, config = nu
         };
     }
 
-    /** Public Bench runs as EEE records, newest last, paged. `limit` is capped so one request stays small. */
+    /**
+     * Public Bench runs as EEE records, newest last, paged. `limit` is capped so one request stays small. An opted-out
+     * model's runs are not exported, counted or sampled: the export is an open dataset (item 73; review #258).
+     */
     async function exportRecords({ offset = 0, limit = 500 } = {}) {
         const take = Math.max(1, Math.min(1000, Number(limit) || 500));
         const skip = Math.max(0, Number(offset) || 0);
@@ -650,6 +653,7 @@ function createEee({ s, fetchImpl = globalThis.fetch, log = console, config = nu
             `SELECT r.*, b.title AS benchmark_title, b.kind AS benchmark_kind
              FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id
              WHERE b.visibility = 'public' AND r.provenance = 'verified' AND r.score IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)
              ORDER BY r.created_at, r.id LIMIT $1 OFFSET $2`,
             [take, skip],
         );
@@ -668,7 +672,8 @@ function createEee({ s, fetchImpl = globalThis.fetch, log = console, config = nu
 
     async function exportCount() {
         const row = await db.maybe(
-            "SELECT COUNT(*)::int AS n FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id WHERE b.visibility = 'public' AND r.provenance = 'verified' AND r.score IS NOT NULL",
+            "SELECT COUNT(*)::int AS n FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id WHERE b.visibility = 'public' AND r.provenance = 'verified' AND r.score IS NOT NULL"
+            + ' AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)',
         );
         return num(row && row.n) || 0;
     }
@@ -683,7 +688,8 @@ function createEee({ s, fetchImpl = globalThis.fetch, log = console, config = nu
         const run = await db.maybe(
             `SELECT r.*, b.title AS benchmark_title, b.kind AS benchmark_kind
              FROM bench_runs r JOIN bench_benchmarks b ON b.id = r.benchmark_id
-             WHERE r.id = $1 AND b.visibility = 'public' AND r.provenance = 'verified'`,
+             WHERE r.id = $1 AND b.visibility = 'public' AND r.provenance = 'verified'
+               AND NOT EXISTS (SELECT 1 FROM bench_model_optouts o WHERE o.model = r.model)`,
             [String(runId || '')],
         );
         if (!run) return null;

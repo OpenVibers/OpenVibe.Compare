@@ -134,5 +134,18 @@ function rng(seed) {
         assert.ok(odd.every((g) => (weights.get(g.id) || 1) < 1), 'the odd voter\'s votes count less');
     });
 
+    await check('the k>=20 gate ranks only models with enough votes (item 73)', async () => {
+        const games = [];
+        for (let i = 0; i < 25; i++) games.push({ id: 'ab' + i, a: 'alpha', b: 'beta', outcome: i % 3 ? 'a' : 'b', fa: { length: 1, markup: 0 }, fb: { length: 1, markup: 0 } });
+        for (let i = 0; i < 19; i++) games.push({ id: 'ag' + i, a: 'alpha', b: 'gamma', outcome: 'a', fa: { length: 1, markup: 0 }, fb: { length: 1, markup: 0 } });
+        const gated = style.fitRatings(games, { bootstrap: 0, minGames: 20 });
+        assert.deepStrictEqual(gated.models.map((m) => m.model), ['alpha', 'beta']);
+        assert.ok(!gated.bands.raw.some((b) => b.models.includes('gamma')), 'a gated-out model is in no band');
+        assert.strictEqual(gated.min_games, 20);
+        const open = style.fitRatings(games, { bootstrap: 0 });
+        assert.ok(open.models.some((m) => m.model === 'gamma'), 'without the gate every model ranks');
+        assert.strictEqual(open.min_games, 0);
+    });
+
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
