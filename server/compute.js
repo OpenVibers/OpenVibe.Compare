@@ -11,7 +11,14 @@ const SORTS = ['hourly', 'gpu-hour', 'month'];
 
 const text = (v) => (typeof v === 'string' ? v : '');
 const positive = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-const nonNegative = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+// null and '' are no value, not 0 (Number(null) is 0): Exchange's core rows send `cpu: null`.
+const nonNegative = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+// A count of cores: a positive whole number, else null (null, '', true and 1.5 are not a count).
+const whole = (v) => { if (typeof v !== 'number' && typeof v !== 'string') return null; const n = Number(v); return v !== '' && Number.isInteger(n) && n > 0 ? n : null; };
+/** A computer sold by the core, not by the vCPU: the provider's core is 1 or 2 vCPUs and it does not say which,
+ *  so its price is never ranked beside a vCPU price as the same thing. */
+const CORE_NOTE = 'A core is 1 or 2 vCPUs; the provider does not say which.';
+const NOT_CHEAPEST = 'Not ranked as the cheapest computer: it is priced by the core, and a core is not the same as a vCPU.';
 const iso = (v) => {
     if (v == null || v === '') return null;
     const t = typeof v === 'number' ? v : Date.parse(String(v));
@@ -29,13 +36,18 @@ function offer(p, now) {
     const gpu_mb = kind === 'gpu' ? positive(p.gpu_mb) : null;
     const expires_at = iso(p.expires_at);
     const per_second = positive(p.per_second) || hourly / 3600;
+    const cpu = nonNegative(p.cpu), cores = whole(p.cores);
+    const byCore = kind === 'cpu' && !cpu && cores != null;
     return {
         id: p.id,
         provider: text(p.provider) || 'unknown',
         region: text(p.region) || null,
         kind,
         currency: text(p.currency) || 'USD',
-        cpu: nonNegative(p.cpu),
+        cpu,
+        cores,
+        core_note: byCore ? CORE_NOTE : null,
+        not_cheapest_because: byCore ? NOT_CHEAPEST : null,
         ram_mb: positive(p.ram_mb),
         gpu: kind === 'gpu' ? text(p.gpu) || 'GPU' : null,
         gpu_mb,
@@ -69,7 +81,8 @@ function buildCompute(feed, now = Date.now(), retrieved = now) {
     const checked_at = iso(feed.checked_at) || [...offers].map((o) => o.checked_at).sort().at(-1) || null;
     const cheapest = { gpu: null, cpu: null };
     // No fallback to historical readings: if all are overdue or unknown, no current cheapest exists.
-    for (const o of offers) if (reviewCurrent(o) && !cheapest[o.kind]) cheapest[o.kind] = o.id;
+    // A row priced by the core keeps its place in the price order but is never the cheapest beside vCPU rows.
+    for (const o of offers) if (reviewCurrent(o) && !o.not_cheapest_because && !cheapest[o.kind]) cheapest[o.kind] = o.id;
     for (const o of offers) o.cheapest = reviewCurrent(o) && o.id === cheapest[o.kind];
     const expired = offers.filter((o) => o.expired);
     return {
@@ -174,4 +187,4 @@ function createCompute({ fetchImpl = fetch, now = Date.now, ttl = 600000 } = {})
     };
 }
 
-module.exports = { SOURCE, PAGE, MONTH_HOURS, buildCompute, createCompute, parseQuery, select, sortOffers, queryString, href, api, label };
+module.exports = { SOURCE, CORE_NOTE, NOT_CHEAPEST, PAGE, MONTH_HOURS, buildCompute, createCompute, parseQuery, select, sortOffers, queryString, href, api, label };

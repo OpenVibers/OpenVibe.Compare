@@ -135,6 +135,9 @@ file and `test/compute.test.js` plus the repository checks the harness adds.
   claims several models only when OpenVibe.AI reported two different canonical models (case, a vendor path, a route label such as `:free` and a dated
   snapshot do not make another one); the battle reveal says so when it did not. A round read is `private, no-store`.
 - Plans: packages and memberships have separate units and are never ranked together.
+- Compute computers: a row with `cores` and no `cpu` is sold by the core (1 or 2 vCPUs, the provider does not say
+  which). It shows '1 core' with `core_note`, keeps its place in the price order, and is never the cheapest computer
+  (`not_cheapest_because` says why). A missing `cpu` or `cores` is null, never 0.
 - Ranking: min–max within the comparison then a weighted mean on 0–100; equal values get 50;
   criteria with no measurements are excluded; all-zero weights leave everything unranked.
 
