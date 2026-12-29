@@ -41,8 +41,8 @@ main a,main summary{overflow-wrap:anywhere}
 .compute-facts>div{min-width:0}
 .compute-facts dt{font-size:.8rem;opacity:.8}
 .compute-facts dd{margin:.1rem 0 0;overflow-wrap:anywhere}
-.compute-promo,.compute-overdue{margin:.5rem 0;overflow-wrap:anywhere}
-.compute-promo{font-size:.9rem}
+.compute-promo,.compute-overdue,.compute-core{margin:.5rem 0;overflow-wrap:anywhere}
+.compute-promo,.compute-core{font-size:.9rem}
 .compute-links{display:flex;flex-wrap:wrap;gap:.35rem 1rem;margin:.75rem 0 0}
 .compute-use{margin-top:auto;padding-top:.5rem}
 .compute-use-links{display:inline;overflow-wrap:anywhere}
