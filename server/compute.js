@@ -19,6 +19,9 @@ const whole = (v) => { if (typeof v !== 'number' && typeof v !== 'string') retur
  *  so its price is never ranked beside a vCPU price as the same thing. */
 const CORE_NOTE = 'A core is 1 or 2 vCPUs; the provider does not say which.';
 const NOT_CHEAPEST = 'Not ranked as the cheapest computer: it is priced by the core, and a core is not the same as a vCPU.';
+// Only a computer with a stated vCPU count is ranked: one whose size cannot be read (no cpu, no readable cores) is not
+// a vCPU row either, and an unread size is not a small one.
+const NO_VCPU = 'Not ranked as the cheapest computer: the provider does not state how many vCPUs it has.';
 const iso = (v) => {
     if (v == null || v === '') return null;
     const t = typeof v === 'number' ? v : Date.parse(String(v));
@@ -38,6 +41,7 @@ function offer(p, now) {
     const per_second = positive(p.per_second) || hourly / 3600;
     const cpu = nonNegative(p.cpu), cores = whole(p.cores);
     const byCore = kind === 'cpu' && !cpu && cores != null;
+    const unsized = kind === 'cpu' && !cpu && !byCore;
     return {
         id: p.id,
         provider: text(p.provider) || 'unknown',
@@ -47,7 +51,7 @@ function offer(p, now) {
         cpu,
         cores,
         core_note: byCore ? CORE_NOTE : null,
-        not_cheapest_because: byCore ? NOT_CHEAPEST : null,
+        not_cheapest_because: byCore ? NOT_CHEAPEST : unsized ? NO_VCPU : null,
         ram_mb: positive(p.ram_mb),
         gpu: kind === 'gpu' ? text(p.gpu) || 'GPU' : null,
         gpu_mb,
@@ -81,7 +85,7 @@ function buildCompute(feed, now = Date.now(), retrieved = now) {
     const checked_at = iso(feed.checked_at) || [...offers].map((o) => o.checked_at).sort().at(-1) || null;
     const cheapest = { gpu: null, cpu: null };
     // No fallback to historical readings: if all are overdue or unknown, no current cheapest exists.
-    // A row priced by the core keeps its place in the price order but is never the cheapest beside vCPU rows.
+    // A row priced by the core, or with no stated vCPU count, keeps its place in the price order but is never the cheapest.
     for (const o of offers) if (reviewCurrent(o) && !o.not_cheapest_because && !cheapest[o.kind]) cheapest[o.kind] = o.id;
     for (const o of offers) o.cheapest = reviewCurrent(o) && o.id === cheapest[o.kind];
     const expired = offers.filter((o) => o.expired);
@@ -187,4 +191,4 @@ function createCompute({ fetchImpl = fetch, now = Date.now, ttl = 600000 } = {})
     };
 }
 
-module.exports = { SOURCE, CORE_NOTE, NOT_CHEAPEST, PAGE, MONTH_HOURS, buildCompute, createCompute, parseQuery, select, sortOffers, queryString, href, api, label };
+module.exports = { SOURCE, CORE_NOTE, NOT_CHEAPEST, NO_VCPU, PAGE, MONTH_HOURS, buildCompute, createCompute, parseQuery, select, sortOffers, queryString, href, api, label };

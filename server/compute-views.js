@@ -20,7 +20,8 @@ const gb = (mb) => (Number.isFinite(Number(mb)) && Number(mb) > 0 ? `${Math.roun
 const cores = (n) => `${n} core${n === 1 ? '' : 's'}`;
 // A computer is counted in vCPUs, or in cores when that is all the provider sells (a core is 1 or 2 vCPUs).
 const memory = (o) => (o.kind === 'gpu' ? [o.gpu, gb(o.gpu_mb)].filter(Boolean).join(' · ') : [o.cpu ? `${o.cpu} vCPU` : o.cores ? cores(o.cores) : null, gb(o.ram_mb)].filter(Boolean).join(' · '));
-const coreWhy = (o) => (o.core_note ? `${o.core_note} ${o.not_cheapest_because}` : '');
+// Why a computer is not ranked as the cheapest: a core row says what a core is; a row with no stated size says so.
+const coreWhy = (o) => [o.core_note, o.not_cheapest_because].filter(Boolean).join(' ');
 const checkedLabel = (c) => (c.checked_days_ago == null ? 'at an unknown date' : c.checked_days_ago === 0 ? 'today' : c.checked_days_ago === 1 ? '1 day ago' : `${c.checked_days_ago} days ago`);
 const offerName = (o) => `${o.provider} ${memory(o) || label(o.kind)}${o.kind === 'gpu' ? ` (${o.interruptible ? 'interruptible' : 'on demand'})` : ''}`;
 const badge = (text, tone = '') => kit.badge(text, tone);
@@ -76,7 +77,7 @@ function card(o, q) {
 <div><dt>Billing</dt><dd>${o.billing_seconds ? `per second (${o.billing_seconds} s) ` : 'per second'}</dd></div>
 </dl>
 ${o.promotion ? `<p class="compute-promo">${esc(o.promotion)}${o.promotion_expires ? ` (ends ${esc(day(o.promotion_expires))})` : ''}</p>` : ''}
-${o.core_note ? `<p class="compute-core">${esc(coreWhy(o))}</p>` : ''}
+${o.not_cheapest_because ? `<p class="compute-core">${esc(coreWhy(o))}</p>` : ''}
 ${o.expired ? `<p class="compute-overdue">Review date passed <time datetime="${esc(o.expires_at)}">${esc(month(o.expires_at))}</time>: this is the last reviewed price, not a re-checked one.</p>` : ''}
 <p class="compute-links"><a class="compute-act" href="${esc(o.source)}" rel="noopener nofollow">${g('open')}<span>Provider price</span></a>${p.href ? `<a class="compute-act" href="${esc(p.href)}" rel="nofollow">${g(q.pick.includes(o.id) ? 'close' : 'plus')}<span>${esc(p.label)}</span></a>` : `<span class="compute-act is-off">${esc(p.label)}</span>`}</p>
 </article>`;
@@ -85,14 +86,14 @@ ${o.expired ? `<p class="compute-overdue">Review date passed <time datetime="${e
 function table(offers, q) {
     return `<div class="compute-table"><table><caption>Compute prices, current readings first; historical readings follow</caption><thead><tr><th scope="col">Provider</th><th scope="col">Kind and resources</th><th scope="col">Region</th><th scope="col">Per hour</th><th scope="col">Per GPU GB-hour</th><th scope="col">Per month (${MONTH_HOURS} h)</th><th scope="col">Notes</th><th scope="col">Side-by-side</th></tr></thead><tbody>${offers.map((o) => {
         const p = pickLink(o, q);
-        return `<tr data-offer="${esc(o.id)}"><th scope="row"><a href="${esc(o.source)}">${esc(o.provider)}</a><br><small>${esc(o.id)}</small></th><td>${esc(memory(o) || 'Not stated')}</td><td>${esc(o.region || '—')}</td><td class="compute-num">${money(o.hourly)}</td><td class="compute-num">${o.hourly_per_gpu_gb != null ? money(o.hourly_per_gpu_gb) : '—'}</td><td class="compute-num">${money(o.monthly_24_7)}</td><td>${flags(o) || '—'}${o.promotion ? `<br><small>${esc(o.promotion)}</small>` : ''}${o.core_note ? `<br><small>${esc(coreWhy(o))}</small>` : ''}${o.expired ? `<br><small>Review date passed ${esc(day(o.expires_at))}</small>` : ''}</td><td>${p.href ? `<a href="${esc(p.href)}" rel="nofollow">${esc(q.pick.includes(o.id) ? 'Remove' : 'Add')}</a>` : '—'}</td></tr>`;
+        return `<tr data-offer="${esc(o.id)}"><th scope="row"><a href="${esc(o.source)}">${esc(o.provider)}</a><br><small>${esc(o.id)}</small></th><td>${esc(memory(o) || 'Not stated')}</td><td>${esc(o.region || '—')}</td><td class="compute-num">${money(o.hourly)}</td><td class="compute-num">${o.hourly_per_gpu_gb != null ? money(o.hourly_per_gpu_gb) : '—'}</td><td class="compute-num">${money(o.monthly_24_7)}</td><td>${flags(o) || '—'}${o.promotion ? `<br><small>${esc(o.promotion)}</small>` : ''}${o.not_cheapest_because ? `<br><small>${esc(coreWhy(o))}</small>` : ''}${o.expired ? `<br><small>Review date passed ${esc(day(o.expires_at))}</small>` : ''}</td><td>${p.href ? `<a href="${esc(p.href)}" rel="nofollow">${esc(q.pick.includes(o.id) ? 'Remove' : 'Add')}</a>` : '—'}</td></tr>`;
     }).join('')}</tbody></table></div>`;
 }
 
 function sideBySide(picks, q) {
     const rows = [
         ['Kind', (o) => label(o.kind)],
-        ['Resources', (o) => `${esc(memory(o) || '—')}${o.core_note ? `<br><small>${esc(coreWhy(o))}</small>` : ''}`],
+        ['Resources', (o) => `${esc(memory(o) || '—')}${o.not_cheapest_because ? `<br><small>${esc(coreWhy(o))}</small>` : ''}`],
         ['Region', (o) => esc(o.region || '—')],
         ['Per hour', (o) => money(o.hourly)],
         ['Per second', (o) => precise(o.per_second)],
@@ -155,6 +156,7 @@ function markdown(compute, query) {
         lines.push(`## ${offerName(o)}`, '');
         lines.push(`- Kind: ${label(o.kind)}`);
         if (o.core_note) lines.push(`- Priced by the core: ${coreWhy(o)}`);
+        else if (o.not_cheapest_because) lines.push(`- ${o.not_cheapest_because}`);
         lines.push(`- Region: ${o.region || 'not stated'}`);
         lines.push(`- Per hour: ${money(o.hourly)}${o.cheapest ? ' (cheapest of its kind)' : ''}`);
         if (o.hourly_per_gpu_gb != null) lines.push(`- Per GPU GB-hour: ${money(o.hourly_per_gpu_gb)}`);
@@ -166,7 +168,7 @@ function markdown(compute, query) {
     }
     if (picks.length) {
         lines.push('## Side-by-side', '');
-        for (const o of picks) lines.push(`### ${offerName(o)}`, `- ${money(o.hourly)} per hour; ${o.hourly_per_gpu_gb != null ? `${money(o.hourly_per_gpu_gb)} per GPU GB-hour; ` : ''}${money(o.monthly_24_7)} per month (24/7); ${o.interruptible ? 'interruptible' : 'on demand'}${o.core_note ? `; priced by the core: ${coreWhy(o)}` : ''}`, '');
+        for (const o of picks) lines.push(`### ${offerName(o)}`, `- ${money(o.hourly)} per hour; ${o.hourly_per_gpu_gb != null ? `${money(o.hourly_per_gpu_gb)} per GPU GB-hour; ` : ''}${money(o.monthly_24_7)} per month (24/7); ${o.interruptible ? 'interruptible' : 'on demand'}${o.core_note ? `; priced by the core: ${coreWhy(o)}` : o.not_cheapest_because ? `; ${o.not_cheapest_because}` : ''}`, '');
     }
     lines.push('## Use it on OpenVibe', '', 'Run models on [OpenVibe.Exchange](https://openvibe.exchange/models) or computers and jobs on [OpenVibe.Run](https://openvibe.run/).', '');
     return lines.join('\n');

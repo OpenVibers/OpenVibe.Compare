@@ -3,7 +3,7 @@
 // A core is 1 or 2 vCPUs, so a core row shows '1 core', says so, keeps its place in the price order,
 // and is never the cheapest computer beside vCPU rows.
 const test = require('node:test'), assert = require('node:assert/strict');
-const { buildCompute, select, api, CORE_NOTE, NOT_CHEAPEST } = require('../server/compute');
+const { buildCompute, select, api, CORE_NOTE, NOT_CHEAPEST, NO_VCPU } = require('../server/compute');
 const views = require('../server/compute-views');
 
 const at = '2026-12-29T00:00:00.000Z';
@@ -94,16 +94,48 @@ test('the JSON keeps cores and the notes', () => {
     assert.equal(body.cheapest.cpu, 'fly-iad-2x2');
 });
 
-test('a row with neither cpu nor cores shows only its memory and no core note', () => {
+test('a row with neither cpu nor cores shows only its memory, no core note, and is not ranked', () => {
     const bare = byId('bare-2gb');
     assert.equal(bare.cpu, null);
     assert.equal(bare.cores, null);
     assert.equal(bare.core_note, null);
-    assert.equal(bare.not_cheapest_because, null);
+    assert.equal(bare.not_cheapest_because, NO_VCPU);
     const html = views.body(compute, { pick: 'bare-2gb,fly-iad-2x2' });
     const card = html.split('data-offer="bare-2gb"')[1].split('</article>')[0];
     assert.match(card, /<dd>2 GB<\/dd>/);
-    assert.doesNotMatch(card, /core|vCPU/);
+    assert.doesNotMatch(card, /\d cores?\b|Priced by the core|A core is/);
     assert.match(html.split('<tr data-offer="bare-2gb">')[1].split('</tr>')[0], /<td>2 GB<\/td>/);
-    assert.match(views.markdown(compute, {}), /## bare 2 GB\n\n- Kind: computer\n- Region/);
+    assert.match(views.markdown(compute, {}), /## bare 2 GB\n\n- Kind: computer\n- Not ranked as the cheapest computer: the provider does not state how many vCPUs it has\.\n- Region/);
+});
+
+// The PR's promise: the cheapest computer is picked from vCPU rows only. A size that cannot be read (half a core,
+// a word, no field at all) is not a vCPU row, and must not win by being read as no constraint.
+test('a computer whose size cannot be read is never the cheapest, even when it is the lowest price', () => {
+    const unsized = [
+        row('half-core-cheap', 'odd', 0.001, { cpu: null, cores: 0.5 }),
+        row('word-core-cheap', 'odd', 0.002, { cpu: null, cores: '1 core' }),
+        row('no-size-cheap', 'odd', 0.003, { cpu: null }),
+        row('zero-cpu-cheap', 'odd', 0.004, { cpu: 0 }),
+    ];
+    const mixed = buildCompute({ checked_at: at, prices: [...unsized, row('fly-iad-2x2', 'fly', 13.39 / 720, { cpu: 2 })] }, now);
+    assert.deepEqual(mixed.offers.map((o) => o.id).slice(0, 4), unsized.map((p) => p.id), 'they keep their place by price');
+    assert.equal(mixed.cheapest.cpu, 'fly-iad-2x2');
+    for (const p of unsized) {
+        const o = mixed.offers.find((x) => x.id === p.id);
+        assert.equal(o.cheapest, false, p.id);
+        assert.equal(o.not_cheapest_because, NO_VCPU, p.id);
+        assert.equal(o.core_note, null, p.id);
+    }
+    assert.equal(JSON.parse(JSON.stringify(api(mixed))).offers[0].not_cheapest_because, NO_VCPU);
+    const html = views.body(mixed, { pick: 'half-core-cheap,fly-iad-2x2' });
+    const card = html.split('data-offer="half-core-cheap"')[1].split('</article>')[0];
+    assert.doesNotMatch(card, /Cheapest computer|Priced by the core/);
+    assert.match(card, /class="compute-core">Not ranked as the cheapest computer: the provider does not state how many vCPUs it has\./);
+    assert.match(html.split('<tr data-offer="no-size-cheap">')[1].split('</tr>')[0], /<small>Not ranked as the cheapest computer: the provider does not state/);
+    assert.match(html.split('id="side-by-side"')[1], /<td>2 GB<br><small>Not ranked as the cheapest computer/);
+    assert.match(html, /class="compute-best"[\s\S]*Cheapest computer[\s\S]*fly · 2 vCPU · 2 GB/);
+    assert.match(views.markdown(mixed, { pick: 'half-core-cheap,fly-iad-2x2' }), /### odd 2 GB\n- [^\n]*on demand; Not ranked as the cheapest computer: the provider does not state/);
+    const alone = buildCompute({ checked_at: at, prices: unsized }, now);
+    assert.equal(alone.cheapest.cpu, null, 'unsized rows alone make no cheapest computer');
+    assert.doesNotMatch(views.body(alone, {}), /Cheapest computer/);
 });
