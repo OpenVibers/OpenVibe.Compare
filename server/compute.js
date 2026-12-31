@@ -13,8 +13,9 @@ const text = (v) => (typeof v === 'string' ? v : '');
 const positive = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
 // null and '' are no value, not 0 (Number(null) is 0): Exchange's core rows send `cpu: null`.
 const nonNegative = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
-// A count of cores: a positive whole number, else null (null, '', true and 1.5 are not a count).
-const whole = (v) => { if (typeof v !== 'number' && typeof v !== 'string') return null; const n = Number(v); return v !== '' && Number.isInteger(n) && n > 0 ? n : null; };
+// A count of cores: a positive whole number, else null (null, '', true and 1.5 are not a count). A string counts only as
+// plain digits: Number('0x1') is 1 and Number('2e2') is 200, and neither is a count anyone published.
+const whole = (v) => { if (typeof v !== 'number' && typeof v !== 'string') return null; if (typeof v === 'string' && !/^\d+$/.test(v)) return null; const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 /** A computer sold by the core, not by the vCPU: the provider's core is 1 or 2 vCPUs and it does not say which,
  *  so its price is never ranked beside a vCPU price as the same thing. */
 const CORE_NOTE = 'A core is 1 or 2 vCPUs; the provider does not say which.';
