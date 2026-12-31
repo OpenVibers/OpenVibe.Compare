@@ -12,7 +12,8 @@ const SORTS = ['hourly', 'gpu-hour', 'month'];
 const text = (v) => (typeof v === 'string' ? v : '');
 const positive = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
 // null and '' are no value, not 0 (Number(null) is 0): Exchange's core rows send `cpu: null`.
-const nonNegative = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+// A string count must use plain decimal notation; Number() also accepts exponents, hex and arrays.
+const nonNegative = (v) => { if (typeof v !== 'number' && (typeof v !== 'string' || !/^\d+(\.\d+)?$/.test(v))) return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
 // A count of cores: a positive whole number, else null (null, '', true and 1.5 are not a count).
 const whole = (v) => { if (typeof v !== 'number' && typeof v !== 'string') return null; const n = Number(v); return v !== '' && Number.isInteger(n) && n > 0 ? n : null; };
 /** A computer sold by the core, not by the vCPU: the provider's core is 1 or 2 vCPUs and it does not say which,
