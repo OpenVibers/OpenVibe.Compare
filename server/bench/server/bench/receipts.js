@@ -138,6 +138,12 @@ function receiptColumn(receipt) {
 function routeWithReceipt(route, column) {
     const out = withoutReceipt(route);
     const rc = receiptColumn(parsed(column));
+    // A stored label may predate today's alias matching. Recompute the two pinned, reported-model labels on read,
+    // without changing the saved identities or making an unreported, synthetic or failed receipt verified.
+    if (rc && (rc.receipt === 'matched' || rc.receipt === 'substituted')) {
+        const label = receiptOf(rc.requested, rc.ran).receipt;
+        if (label === 'matched' || label === 'substituted') rc.receipt = label;
+    }
     return rc ? { ...out, ...rc } : out;
 }
 
