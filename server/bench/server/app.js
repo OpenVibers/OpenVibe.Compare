@@ -111,7 +111,7 @@ async function createApp(opts = {}) {
         ? createNetworkSender({ networkInternalUrl: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })
         : async () => { throw new Error('OV_OAUTH_CLIENT_SECRET is not set: Bench cannot answer account events'); });
 
-    const launcher = createLauncher({ config, registry, fetchImpl: fetchImpl || globalThis.fetch, log });
+    const launcher = createLauncher({ config, registry, sharing, fetchImpl: fetchImpl || globalThis.fetch, log });
     // P6: model-variant evidence. Constructed always so the owner switch applies live; its API returns 404 while off.
     const variantEvidence = require('./bench/variant-evidence').createVariantEvidence({ s, log });
     const ctx = {

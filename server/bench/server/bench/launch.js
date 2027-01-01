@@ -54,7 +54,7 @@ function usdText(nano) {
     return usd >= 0.01 ? `$${usd.toFixed(2)}` : `$${Number(usd.toPrecision(2))}`;
 }
 
-function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = console }) {
+function createLauncher({ config, registry, sharing = null, fetchImpl = globalThis.fetch, log = console }) {
     const tokensFor = (scope) => (config.oauth && config.oauth.clientSecret ? createServiceTokenClient({
         tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId,
         clientSecret: config.oauth.clientSecret, audience: 'openvibe.codes', scope, fetch: fetchImpl,
@@ -64,6 +64,14 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
     // the person named in X-OV-Subject.
     const readTokens = tokensFor('codes.task.read');
     const cancelTokens = tokensFor('codes.task.cancel');
+    // Who may start a benchmark is who may read it, as the benchmark page and the API decide (http/pages.js
+    // readableBenchmark, http/registry.js mayRead): the registry's own check, then the share row that names the people
+    // a private benchmark is shared with. A failed share lookup is "not shared", never allowed.
+    const mayStart = async (benchmark, subject) => {
+        if (canViewBenchmark(benchmark, { subject })) return true;
+        if (!sharing) return false;
+        return await sharing.canView({ subject }, benchmark.id).then((yes) => yes === true, () => false);
+    };
     const sessionPath = (id, session) => `/benchmarks/${encodeURIComponent(String(id))}/sessions/${encodeURIComponent(session)}`;
 
     /**
@@ -113,8 +121,9 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         if (cap.invalid) return fail(400, 'bench.run_cap_invalid', `The spending cap must be a number of dollars above 0 and at most ${MAX_CAP_USD}.`);
         const definition = await registry.getDefinition(String(id), { reveal: false });
         if (!definition) return fail(404, 'bench.benchmark_not_found', 'No such benchmark.');
-        // A private benchmark is its owner's: another signed-in person cannot start it, even by knowing its id.
-        if (!canViewBenchmark(definition.benchmark, { subject: principal.subject })) {
+        // A private benchmark is its owner's and the people it is shared with: anyone else cannot start it, even by
+        // knowing its id.
+        if (!await mayStart(definition.benchmark, principal.subject)) {
             return fail(404, 'bench.benchmark_not_found', 'No such benchmark.');
         }
         // A set made from a person's own prompts is compared on 3 to 6 models, as the paste form says.
@@ -152,9 +161,13 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
             }
             try {
                 const url = new URL(`/api/v1/benchmarks/${encodeURIComponent(ref)}/run`, config.codesRunUrl).toString();
+                const auth = await codesTokens.authHeaders();
+                // Asked again right before the send: the owner may have made it private or taken the share back meanwhile.
+                const current = await registry.getBenchmark(definition.benchmark.id);
+                if (!current || !await mayStart(current, principal.subject)) return fail(404, 'bench.benchmark_not_found', 'No such benchmark.');
                 const response = await fetchImpl(url, {
                     method: 'POST',
-                    headers: { ...(await codesTokens.authHeaders()), 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token },
+                    headers: { ...auth, 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token },
                     body: JSON.stringify({ benchmark: ref, models, harnesses, repeat }),
                     signal: AbortSignal.timeout(15000),
                 });
