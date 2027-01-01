@@ -334,6 +334,25 @@ function buildChanges({ runs = [], month, truncated = false } = {}) {
     };
 }
 
+/**
+ * One of Bench's forty showcase tasks (GET /api/v1/showcase/tasks, plan 278), kept only in the shape the tasks page
+ * draws. A row without a kind, a prompt or whole counts is left out (the caller counts it), never read as "no pairs".
+ * The vote link is a pair's own round: an id Bench named, on a task Bench still has, with a pair to vote on.
+ */
+const ROUND_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+function showcaseTask(t) {
+    if (!t || typeof t !== 'object' || Array.isArray(t) || !textOrNull(t.kind_id) || !textOrNull(t.prompt)) return null;
+    const [pairs, votes] = [t.pairs, t.votes].map(countOrNull);
+    if (pairs == null || votes == null || typeof t.in_bench !== 'boolean') return null;
+    const round = t.in_bench && pairs > 0 && typeof t.newest_round_id === 'string' && ROUND_ID_RE.test(t.newest_round_id) ? t.newest_round_id : null;
+    return { kind_id: t.kind_id, kind_name: textOrNull(t.kind_name) || t.kind_id, prompt: t.prompt, in_bench: t.in_bench, pairs, votes, round_id: round };
+}
+/** Bench's answer is a usable list: a tasks array that is empty or has a row the page can draw. Anything else is a failed read. */
+function showcaseList(data) {
+    const raw = data && Array.isArray(data.tasks) ? data.tasks : null;
+    return Boolean(raw && (!raw.length || raw.some((t) => showcaseTask(t))));
+}
+
 function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new Date().toISOString(), ttl = TTL_MS, bench = null, catalogue = null, benchOptOuts = null } = {}) {
     const clock = typeof now === 'function' ? now : () => new Date().toISOString();
     // benchOptOuts: Bench's model opt-outs when Bench rides in this process (server/index.js), so no cached board
@@ -586,6 +605,17 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
         };
     }
 
+    /** The forty showcase tasks page. A read that failed, or whose rows none can be drawn, is unavailable, not empty. */
+    async function showcaseTasks() {
+        // The list is tested before the client caches it: a junk answer keeps the last good copy, marked stale.
+        const read = typeof benchClient.showcaseTasks === 'function' ? await benchClient.showcaseTasks({ accept: showcaseList }) : null;
+        const raw = read && read.data && Array.isArray(read.data.tasks) ? read.data.tasks : null;
+        const kept = raw ? raw.map(showcaseTask).filter(Boolean) : null;
+        const tasks = kept && (kept.length || !raw.length) ? kept : null;
+        const target = read && read.data ? countOrNull(read.data.target) : null;
+        return { tasks, target, unreadable: tasks ? raw.length - tasks.length : 0, unavailable: !tasks, stale: read && read.stale ? read.at : null };
+    }
+
     /**
      * The monthly digest (the what-changed page): public runs read newest-first in pages of 100, up to
      * 500, stopping once the read reaches past the month before's start. `truncated` says the cap was
@@ -665,7 +695,7 @@ function createAi({ fetchImpl = globalThis.fetch, log = console, now = () => new
     }
 
     return {
-        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, harnessCatalog, agentSplit, daily, changes,
+        comparison, kindBoard, benchmarkPage, method, feed, modelPage, windowFigures, compare, leaderboard, factorBoard, harnessCatalog, agentSplit, daily, showcaseTasks, changes,
         bench: benchClient, catalogue: catClient, readRows, ttlMs: ttl,
         isKindId: benchClient.isKindId, isBenchmarkId: benchClient.isBenchmarkId, isModelName: benchClient.isModelName, normaliseTab: benchClient.normaliseTab,
     };

@@ -8,7 +8,8 @@ assert.strictEqual(targetFor('/battle'), null, 'the blind voting page stays on B
 assert.strictEqual(targetFor('/battle/revealed/bbs_123'), null, 'the reveal stays on Bench');
 assert.strictEqual(targetFor('/battle/card/bbs_123.svg'), null, 'the share card stays on Bench');
 assert.strictEqual(targetFor('/battle/'), null);
-assert.strictEqual(targetFor('/showcase'), 'https://openvibe.compare/ai', 'consolidated pages still redirect');
+assert.strictEqual(targetFor('/showcase'), 'https://openvibe.compare/ai/tasks', 'the showcase goes to Compare\'s forty tasks page');
+assert.strictEqual(targetFor('/pick'), 'https://openvibe.compare/ai', 'consolidated pages still redirect');
 assert.strictEqual(targetFor('/'), 'https://openvibe.compare/ai');
 
 // Middleware level: /battle passes through; /showcase 301s.

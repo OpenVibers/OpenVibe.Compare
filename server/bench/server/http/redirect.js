@@ -14,7 +14,11 @@
  *   /models/<model>           → /ai/models/<model>
  *   /compare                  → /ai/compare
  *   /docs                     → /ai/method
- *   /showcase, /gallery, …    → /ai
+ *   /showcase, /gallery       → /ai/tasks (Compare's page of the forty showcase tasks, plan 278)
+ *   /pick, /ratings           → /ai
+ *
+ * One pair's vote page, /showcase/round/<id>, stays here: Compare's /ai/tasks links to it, and it is the only page
+ * that shows a showcase pair side by side and takes a vote on it (its POST is never redirected).
  *
  * The owner's pages stay here: /benchmarks/mine (the default audience and the person's own list), /benchmarks/new,
  * an unlisted share link (/b/<token>), the noindex task and run pages, and a started run (/benchmarks/<id>/sessions/<s>).
@@ -27,8 +31,8 @@ const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; 
 const KEEP = [/^\/render(?:\/|$)/, /^\/vendor(?:\/|$)/, /^\/badge(?:\/|$)/, /^\/embed(?:\/|$)/,
     /^\/api(?:\/|$)/, /^\/mcp(?:\/|$)/, /^\/auth(?:\/|$)/, /^\/shared(?:\/|$)/, /^\/\.well-known(?:\/|$)/,
     /^\/metrics(?:\/|$)/, /^\/release(?:\.json|-metrics)?(?:\/|$)/, /^\/robots\.txt$/, /^\/sitemap\.xml$/,
-    // Voting exists only here (Compare has no ballot): the blind pair, the reveal and the share card stay.
-    /^\/battle(?:\/|$)/,
+    // Voting exists only here (Compare has no ballot): the blind pair, the reveal, the share card and a showcase pair stay.
+    /^\/battle(?:\/|$)/, /^\/showcase\/round\/[^/]+$/,
     /^\/favicon\.ico$/, /^\/assets(?:\/|$)/,
     // The owner's pages and the pages Compare cannot render: the person's list and default, the create form, an
     // unlisted share link, the noindex task/run pages and a person's started run (sessions/<id>, plan 276).
@@ -50,7 +54,8 @@ function targetFor(pathname, compareUrl) {
     if (bench) return `${base}/ai/${encodeURIComponent(decode(bench[1]))}`;
     const model = /^\/models\/(.+)$/.exec(p);
     if (model) return `${base}/ai/models/${encodeURIComponent(decode(model[1]))}`;
-    if (/^\/(?:showcase|gallery|pick|ratings)(?:\/|$)/.test(p)) return `${base}/ai`;
+    if (/^\/(?:showcase|gallery)(?:\/|$)/.test(p)) return `${base}/ai/tasks`;
+    if (/^\/(?:pick|ratings)(?:\/|$)/.test(p)) return `${base}/ai`;
     if (/^\/runs\/[^/]+$/.test(p)) return `${base}/ai`;
     if (p === '/llms.txt' || p === '/llms-full.txt') return `${base}${p}`;
     // A Markdown twin of a public benchmark page follows the page to Report. The detail page itself is decided by
