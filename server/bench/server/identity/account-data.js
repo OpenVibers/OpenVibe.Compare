@@ -45,6 +45,8 @@ const TABLES = [
     { table: 'bench_task_estimates', subject: 'subject', file: 'bench_task_estimates.json', erase: 'delete' },
     // The spending caps they set on the runs they started on openvibe.codes: theirs, exported and erased with them.
     { table: 'bench_run_caps', subject: 'subject', file: 'bench_run_caps.json', erase: 'delete' },
+    // The benchmark starts they sent with an Idempotency-Key (the version and the key Codes was handed): theirs too.
+    { table: 'bench_run_starts', subject: 'subject', file: 'bench_run_starts.json', erase: 'delete' },
 ];
 
 // The tables the map cannot say on its own: a benchmark and its versions are theirs, but other people's runs hang
