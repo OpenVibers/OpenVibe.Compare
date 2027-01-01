@@ -77,11 +77,13 @@ function createPageRoutes(ctx) {
     const readableBenchmark = async (req, ref) => {
         const out = await registry.getDefinition(String(ref || ''), { reveal: false });
         if (!out) return null;
-        if (canViewBenchmark(out.benchmark, { subject: subjectOf(req) })) return out;
-        // A benchmark shared with specific people: its row says private, the uniform share row names them.
-        const shared = ctx.sharing ? await ctx.sharing.canView({ subject: subjectOf(req) }, out.benchmark.id).catch(() => false) : false;
-        return shared ? out : null;
+        return await mayReadBenchmark(req, out.benchmark) ? out : null;
     };
+    /** The registry's own check, then the share row: a benchmark shared with specific people says private in its row. */
+    async function mayReadBenchmark(req, benchmark) {
+        if (canViewBenchmark(benchmark, { subject: subjectOf(req) })) return true;
+        return ctx.sharing ? await ctx.sharing.canView({ subject: subjectOf(req) }, benchmark.id).then((yes) => yes === true, () => false) : false;
+    }
 
     /** The public board of a kind: the first public benchmark with verified runs, else the first public one. */
     const publicBoardForKind = async (kind, { excludeId = null } = {}) => {
@@ -423,7 +425,8 @@ function createPageRoutes(ctx) {
         if (!run) return toCompare();
         const def = await registry.getDefinition(`${run.benchmark_id}@${run.benchmark_version}`, { reveal: false });
         const benchmark = def ? def.benchmark : null;
-        if (benchmark && !canViewBenchmark(benchmark, { subject: subjectOf(req) })) return toCompare();
+        // Who started it on a benchmark shared with them sees it as the API shows it (http/registry.js GET /runs/:id).
+        if (benchmark && !await mayReadBenchmark(req, benchmark)) return toCompare();
         const spending = await registry.runSpending(run, subjectOf(req));
         if (!spending) return toCompare();
         const pct = run.score != null ? await registry.percentile({ benchmark: run.benchmark_id, model: run.model, score: run.score }) : null;

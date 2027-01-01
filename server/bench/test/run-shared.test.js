@@ -6,7 +6,7 @@
  *
  * Under test: the person it is shared with starts it from the form and from the API, as themselves; a stranger still
  * gets 404 and nothing reaches Codes; a failed share lookup is not read as shared; a share taken back while the start
- * was on its way stops it before Codes.
+ * was on its way stops it before Codes; their capped start shows on the run page (/runs/:id) as the API shows it.
  */
 const assert = require('assert');
 const http = require('http');
@@ -106,6 +106,35 @@ function fakeCodes() {
         } finally { t.ctx.sharing.canView = canView; }
         assert.ok(calls >= 2, 'the share was asked again before the send');
         assert.strictEqual(codes.starts.length, before, 'nothing reached Codes');
+    });
+
+    await check('the person it is shared with sees their capped start on the run page, as the API shows it', async () => {
+        const id = await make('Shared cap bench');
+        const go = await t.get(`/api/v1/benchmarks/${id}/run`, { as: bob, json: { ...run, max_usd: 5 } });
+        assert.strictEqual(go.status, 202, go.text);
+        const session = go.json().session;
+        // Codes publishes the run it made under that session.
+        const publisher = t.network.serviceToken({ sub: 'svc:codes', audience: 'openvibe.bench', cap: ['bench.run.publish'] });
+        const doc = {
+            id: 'brn_01J8Z3Q4R5S6T7V8W9X0Y1Z001', benchmark: `${id}@1`, model: 'model-a', provider: 'test', route: { provider: 'test' },
+            harness: { name: 'codex', version: '1.0' }, settings: {}, executor: { kind: 'codes', id: 'tsk_1' },
+            tasks: [{ task_id: 't1', score: 50, cost_usd: 0.2, ms: 1000, tokens: 10, artifacts: [] }],
+            score: 50, cost_usd: 0.2, ms: 1000, tokens: 10, session,
+        };
+        const published = await t.get('/api/v1/runs', { bearer: publisher, json: doc });
+        assert.strictEqual(published.status, 201, published.text);
+        const runId = published.json().run.id;
+        const api = await t.get(`/api/v1/runs/${runId}`, { as: bob });
+        assert.strictEqual(api.status, 200, api.text);
+        assert.strictEqual(api.json().spending.max_usd, 5, 'the API shows bob his cap');
+        const pageRes = await t.get(`/runs/${runId}`, { as: bob });
+        assert.strictEqual(pageRes.status, 200, `the run page shows bob his cap too, not a ${pageRes.status}`);
+        assert.match(pageRes.text, /for this start|spending cap/i);
+        assert.match(pageRes.headers.get('cache-control'), /no-store|private/);
+        // A stranger still moves on, and so does bob once the share is taken back.
+        assert.strictEqual((await t.get(`/runs/${runId}`, { as: sam })).status, 301);
+        assert.strictEqual((await share(id, { audience: 'private' })).status, 200);
+        assert.strictEqual((await t.get(`/runs/${runId}`, { as: bob })).status, 301);
     });
 
     await done();
