@@ -227,7 +227,7 @@ function hub(data = {}) {
         + kit.stats([[ratedRows.length, 'rated'], [rows.length, 'models listed'], [providerNames.size, 'providers'], [measuredOffers.length, 'measured endpoints']], { label: 'The leaderboard in numbers' })
         + `</header>`
         + (pickList || pending.length ? kit.section({ title: 'Top picks', body: `${pickList ? `<ul class="ai-picks">${pickList}</ul>` : ''}${pending.length ? `<p class="ai-fine">Not enough data yet for ${esc(pending.join(', '))}${field ? '' : ` (a pick needs ${MIN_RATED} rated models; ${ratedRows.length} so far: vote or run one on OpenVibe.Bench)`}.</p>` : ''}` }) : '')
-        + kit.section({ title: 'Harness and model, apart', body: `<p class="ai-fine">A coding agent is a harness driving a model, and the harness can move a score as much as the model. Bench fits the two apart, with an interval on each harness effect. Every agent number here names its harness.</p><ul class="ai-chips"><li><a href="/ai/harnesses">Harness effects</a></li><li><a href="/ai/matrix">Harness × model matrix</a></li><li><a href="/ai/method">How the fit works</a></li><li><a href="/ai/ways">Ways to work a task</a></li><li><a href="/ai/daily">One prompt, many answers</a></li><li><a href="/ai/changes">What changed</a></li></ul>` })
+        + kit.section({ title: 'Harness and model, apart', body: `<p class="ai-fine">A coding agent is a harness driving a model, and the harness can move a score as much as the model. Bench fits the two apart, with an interval on each harness effect. Every agent number here names its harness.</p><ul class="ai-chips"><li><a href="/ai/harnesses">Harness effects</a></li><li><a href="/ai/matrix">Harness × model matrix</a></li><li><a href="/ai/method">How the fit works</a></li><li><a href="/ai/ways">Ways to work a task</a></li><li><a href="/ai/daily">One prompt, many answers</a></li><li><a href="/ai/tasks">Forty tasks to vote on</a></li><li><a href="/ai/changes">What changed</a></li></ul>` })
         // A phone shows the parts below the top picks one at a time as tabs; every part stays in the HTML.
         + parts({ name: 'board', label: 'The leaderboard\'s parts', items: [
             { id: 'leaderboard', label: 'Leaderboard', count: chat.length, html: kit.section({ title: 'Leaderboard', count: chat.length, actions: [act('/ai/leaderboard', chat.length > 25 ? `All ${chat.length} models` : 'Filter and sort')], body: board(chat.slice(0, 25)) + (others ? `<p class="ai-fine">Chat models only. ${others} embedding and speech ${others === 1 ? 'model is' : 'models are'} in the <a href="/ai/leaderboard?type=all">full list</a>.</p>` : '') + dataLinks() + measuredNote(data) }) },
@@ -1049,6 +1049,42 @@ function dailyPage(data = {}) {
         [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe daily prompt answers', url: 'https://openvibe.compare/ai/daily' }]);
 }
 
+// ── /ai/tasks: the forty showcase tasks (plan 278) ──
+// Each task links to its newest pair's vote page, which Bench serves on this site (/showcase/round/<id>): the two
+// answers side by side, the names hidden until the vote. A task without a pair, or one Bench no longer has, says so.
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function tasksPage(data = {}) {
+    const tasks = Array.isArray(data.tasks) ? data.tasks : null;
+    const kinds = [];
+    for (const t of tasks || []) {
+        let k = kinds.find((x) => x.id === t.kind_id);
+        if (!k) kinds.push(k = { id: t.kind_id, name: t.kind_name, tasks: [] });
+        k.tasks.push(t);
+    }
+    const item = (t) => {
+        const state = !t.in_bench ? quiet('Not in Bench yet')
+            : t.round_id ? kit.button({ href: `/showcase/round/${encodeURIComponent(t.round_id)}`, label: 'Vote on this pair', kind: 'quiet', icon: 'forward' })
+                : quiet('No pair to vote on yet');
+        const counts = t.in_bench ? `<span class="ai-quiet">${esc(plural(t.pairs, 'pair', 'pairs'))} · ${esc(plural(t.votes, 'vote', 'votes'))}</span>` : '';
+        return `<li class="ai-task" data-kind="${esc(t.kind_id)}"><p class="ai-task-prompt">${esc(t.prompt)}</p><p class="ai-task-meta">${counts}${state}</p></li>`;
+    };
+    const withPairs = (list) => list.filter((t) => t.round_id).length;
+    const total = tasks ? tasks.length : 0;
+    const body = `<header class="ai-head ai-head--page"><p class="ai-kicker"><a href="/ai">AI comparison</a></p><h1>Forty tasks, two answers each</h1>`
+        + `<p class="ai-lede">Bench gives two models the same creative task: a game, a picture, a motion piece, a 3D model and more. Open a pair to see both answers side by side and vote for the better one. The names stay hidden until you vote.</p>`
+        + (data.stale ? `<p class="ai-fine" role="status">Bench is unavailable. Showing the last good copy, read ${esc(String(data.stale).slice(0, 16).replace('T', ' '))} UTC.</p>` : '')
+        + (tasks ? `<p class="ai-fine">${esc(`${withPairs(tasks)} of ${total} tasks have a pair to vote on.`)} Or <a href="/battle">vote on a random pair</a>.</p>` : '')
+        + `</header>`
+        + (tasks === null
+            ? `<p class="ai-note" role="status">The tasks could not be read just now. You can still <a href="/battle">vote on a random pair</a>.</p>`
+            : (total ? kinds.map((k) => kit.section({ title: k.name, count: k.tasks.length, note: `${withPairs(k.tasks)} with a pair to vote on`, body: `<ul class="ai-tasks">${k.tasks.map(item).join('')}</ul>` })).join('')
+                : `<p class="ai-note">Bench has no tasks yet.</p>`)
+                + (data.unreadable ? `<p class="ai-fine" role="status">${esc(plural(data.unreadable, 'task', 'tasks'))} could not be read and ${data.unreadable === 1 ? 'is' : 'are'} left out.</p>` : '')
+                + `<p class="ai-fine">Every answer runs in Bench's sandbox: no network and no cookies. A pair is a finished round with two good answers from two different models. The data: <a href="/api/v1/showcase/tasks">JSON</a>.</p>`);
+    return page('Forty tasks, two answers each — AI', 'Forty creative tasks for AI models: games, pictures, motion and 3D. See two answers side by side and vote for the better one.', body, '/ai/tasks',
+        [{ '@context': 'https://schema.org', '@type': 'Dataset', name: 'OpenVibe Bench showcase tasks', url: 'https://openvibe.compare/ai/tasks' }]);
+}
+
 // ── /ai/changes: what changed this month ──
 function changesPage(data = {}) {
     const d = data.digest || null;
@@ -1155,6 +1191,6 @@ function rss({ runs, overview, base = 'https://openvibe.compare' } = {}) {
 
 module.exports = {
     windowOf,
-    hub, leaderboard, providers, model, compare, boardPage, benchmarkPage, methodPage, rss, harnesses, matrix, ways, dailyPage, changesPage,
+    hub, leaderboard, providers, model, compare, boardPage, benchmarkPage, methodPage, rss, harnesses, matrix, ways, dailyPage, tasksPage, changesPage,
     availabilityBlock, measuredNote, benchState, page, scriptLd, PARTS_CSS,
 };

@@ -100,6 +100,11 @@ const { SHOWCASE_KIND_IDS, kindById } = require('../server/kinds');
         const open = await t.get('/api/v1/showcase/rounds/' + row.newest_round_id, { as: bob });
         assert.strictEqual(open.status, 200, 'the newest pair opens side by side: ' + open.text);
         assert.strictEqual(open.json().round.ready, true);
+        // Compare's /ai/tasks links here: the vote page answers itself, never a 301 away (plan 278).
+        const page = await t.get('/showcase/round/' + pairId);
+        assert.strictEqual(page.status, 200, 'the vote page is not redirected');
+        assert.ok(page.text.includes('data-vote-form="1"') || page.text.includes('data-vote-state='), 'it takes a vote');
+        assert.ok(page.text.includes(model3d.prompt.replace(/&/g, '&amp;').slice(0, 40)), 'on the task it was listed for');
     });
 
     await check('a task taken out of the public list says so instead of passing for one with no pairs', async () => {
@@ -125,6 +130,9 @@ const { SHOWCASE_KIND_IDS, kindById } = require('../server/kinds');
         const page = await t.get('/gallery?kind=live.clip');
         assert.ok(!page.text.includes('A held-out stream.'), 'nor on the gallery page');
         assert.strictEqual((await t.get('/api/v1/showcase/pairs?kind=live.clip')).json().count, 0);
+        const roundPage = await t.get('/showcase/round/' + rd);
+        assert.strictEqual(roundPage.status, 404, 'a private round has no vote page either');
+        assert.ok(!roundPage.text.includes('A held-out stream.'));
     });
 
     await check('another account\'s private task with a showcase prompt does not stop the seed', async () => {

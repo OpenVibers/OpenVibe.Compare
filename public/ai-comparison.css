@@ -229,3 +229,8 @@ main:has(>.ai-page){margin-top:0}
 .ai-daily-frame{display:block;width:100%;aspect-ratio:4/3;border:1px solid var(--ovk-line, rgba(148,163,184,.2));border-radius:10px;background:var(--ovk-panel-2, rgba(148,163,184,.08))}
 .ai-daily-prompt{font-size:1.06rem;line-height:1.5;margin:8px 0}
 @media (max-width:700px){.ai-daily-answers{grid-template-columns:1fr}}
+/* /ai/tasks: the forty showcase tasks, one card each; the prompt wraps, the vote button keeps its 44 px target. */
+.ai-tasks{list-style:none;margin:0 14px 14px;padding:0;display:grid;gap:10px}
+.ai-task{padding:12px 14px;border:1px solid var(--border,color-mix(in srgb,currentColor 22%,transparent));border-radius:12px;min-width:0}
+.ai-task-prompt{margin:0;line-height:1.5;overflow-wrap:anywhere}
+.ai-task-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:10px 0 0}

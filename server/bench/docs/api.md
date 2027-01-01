@@ -183,6 +183,8 @@ answer `404` for it.
 rounds with two good outputs, not daily rounds: the pairs list's own rule), their `votes` and the `newest_round_id`.
 `in_bench: false` means Bench has no public task with that prompt. That is not the same as a task with no pairs.
 The totals per kind come in `kinds`; a failed read answers `500`, never an empty list.
+Compare draws this list at `/ai/tasks`, where `/showcase` and `/gallery` now go; each task with a pair links to
+`/showcase/round/<newest_round_id>`, the vote page, which is not redirected.
 
 ## live.clip: OpenVibe.Live's AI clip picks
 

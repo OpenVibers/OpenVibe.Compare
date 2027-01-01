@@ -9,6 +9,7 @@
  *   GET /api/v1/rankings?benchmark=&metric=  verified per-model medians
  *   GET /api/v1/runs?benchmark=&model=&kind= public runs newest first
  *   GET /api/v1/overview                     public counts and the newest runs
+ *   GET /api/v1/showcase/tasks               the forty showcase tasks, their pairs and votes
  *
  * Reads are public and held for sixty seconds; a read that answered once keeps its last good copy while
  * Bench is down, marked stale with the moment it was read. A read that never answered is null.
@@ -224,6 +225,11 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(results, `daily:${d}`, `/api/v1/daily?date=${d}`, `bench daily (${d})`, 50);
     }
 
+    /** Bench's forty showcase tasks and how near each is to a side-by-side vote (GET /api/v1/showcase/tasks, plan 278). */
+    function showcaseTasks() {
+        return read(results, 'showcase:tasks', '/api/v1/showcase/tasks', 'bench showcase tasks', 50);
+    }
+
     async function factors({ taskKind = 'code', category = null, days = 90 } = {}) {
         const kind = normaliseFactorKind(taskKind);
         const span = normaliseFactorDays(days);
@@ -235,7 +241,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors, daily, policy,
+        kinds, board, modelSummary, benchmarks, benchmark, overview, rankings, runs, modelDetail, factors, daily, showcaseTasks, policy,
         baseUrl, ttlMs: TTL_MS, isKindId, isBenchmarkId, isModelName, normaliseTab, normaliseMetric, normaliseLimit,
         normaliseFactorKind, normaliseFactorDays,
     };

@@ -104,7 +104,7 @@ function runDoc(benchmark, over = {}) {
             const model = await t.get('/models/model-a');
             assert.strictEqual(model.status, 301);
             assert.strictEqual(model.headers.get('location'), 'https://openvibe.compare/ai/models/model-a');
-            for (const [path, location] of [['/docs', 'https://openvibe.compare/ai/method'], ['/compare', 'https://openvibe.compare/ai/compare'], ['/showcase', 'https://openvibe.compare/ai'], ['/gallery', 'https://openvibe.compare/ai']]) {
+            for (const [path, location] of [['/docs', 'https://openvibe.compare/ai/method'], ['/compare', 'https://openvibe.compare/ai/compare'], ['/showcase', 'https://openvibe.compare/ai/tasks'], ['/gallery', 'https://openvibe.compare/ai/tasks']]) {
                 const r = await t.get(path);
                 assert.strictEqual(r.status, 301, path);
                 assert.strictEqual(r.headers.get('location'), location, path);

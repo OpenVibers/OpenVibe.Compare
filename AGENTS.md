@@ -20,7 +20,8 @@ API**. Server-rendered pages; `openvibe-shared` for the shell.
   and `/models/:org/:model` 301 to `/ai/models/:model`.
 - `GET /compute` — compute prices from Exchange: filters, sorts and a two/three-offer side-by-side.
 - `GET /ai`, `/ai/leaderboard`, `/ai/providers`, `/ai/models/:model`, `/ai/compare[/:a-vs-:b]`,
-  `/ai/method`, `/ai/feed.xml`, `/ai/harnesses`, `/ai/matrix`, `/ai/:ref` (a Bench task kind or
+  `/ai/method`, `/ai/feed.xml`, `/ai/harnesses`, `/ai/matrix`, `/ai/tasks` (Bench's forty showcase tasks, each
+  linking to its newest pair's vote page, `/showcase/round/<id>`, which Bench serves here), `/ai/:ref` (a Bench task kind or
   benchmark) and `/ai/arena` — Report's AI comparison pages, with Bench's boards through
   `openvibe-sdk/compare`, the AI catalogue and Exchange market joined, and Report's measured first
   token, tokens per second and success beside the prices. `/ai/harnesses` draws each harness's effect
