@@ -14,15 +14,16 @@ const { SHOWCASE_KIND_IDS, kindById } = require('../server/kinds');
     const t = await boot();
     const alice = t.network.addUser('alice');
     const bob = t.network.addUser('bob');
+    const carol = t.network.addUser('carol');
     const svc = t.network.serviceToken({ sub: 'svc:games', audience: 'openvibe.bench', cap: ['bench.entry.create'] });
     const db = t.ctx.s.db;
     const taskOf = async (kind, prompt) => (await db.maybe('SELECT id FROM bench_tasks WHERE kind_id = $1 AND prompt = $2 AND public = true', [kind, prompt])).id;
-    const pairOn = async (taskId, outputs = 2) => {
-        const rr = await t.get('/api/v1/tasks/' + taskId + '/rounds', { as: alice, json: {} });
+    const pairOn = async (taskId, outputs = 2, models = null, as = alice) => {
+        const rr = await t.get('/api/v1/tasks/' + taskId + '/rounds', { as, json: {} });
         assert.strictEqual(rr.status, 201, rr.text);
         const id = rr.json().round.id;
         for (let i = 0; i < outputs; i++) {
-            const e = await t.get('/api/v1/rounds/' + id + '/entries', { bearer: svc, json: { provider: 'p' + i, model: 'm-' + i, payload: { html: '<p>' + i + '</p>' } } });
+            const e = await t.get('/api/v1/rounds/' + id + '/entries', { bearer: svc, json: { provider: 'p' + i, model: models ? models[i] : 'm-' + i, payload: { html: '<p>' + i + '</p>' } } });
             assert.strictEqual(e.status, 201, e.text);
         }
         return id;
@@ -100,11 +101,34 @@ const { SHOWCASE_KIND_IDS, kindById } = require('../server/kinds');
         const open = await t.get('/api/v1/showcase/rounds/' + row.newest_round_id, { as: bob });
         assert.strictEqual(open.status, 200, 'the newest pair opens side by side: ' + open.text);
         assert.strictEqual(open.json().round.ready, true);
+        assert.strictEqual(open.json().round.slots.length, 2, 'm-0 and m-1: two panes');
         // Compare's /ai/tasks links here: the vote page answers itself, never a 301 away (plan 278).
         const page = await t.get('/showcase/round/' + pairId);
         assert.strictEqual(page.status, 200, 'the vote page is not redirected');
         assert.ok(page.text.includes('data-vote-form="1"') || page.text.includes('data-vote-state='), 'it takes a vote');
         assert.ok(page.text.includes(model3d.prompt.replace(/&/g, '&amp;').slice(0, 40)), 'on the task it was listed for');
+    });
+
+    await check('same-model-newest: a newer round of one model twice is no pair, the older votable pair stays the link', async () => {
+        const m3 = await taskOf(model3d.kind, model3d.prompt);
+        const same = await pairOn(m3, 2, ['m-0', 'vendor/m-0'], carol);
+        await db.exec("UPDATE bench_rounds SET created_at = now() + interval '1 hour' WHERE id = $1", [same]);
+        const opened = await t.get('/api/v1/showcase/rounds/' + same, { as: bob });
+        assert.strictEqual(opened.json().round.ready, false, 'its own page has no panes');
+        const out = await tasks();
+        const row = out.tasks.find((x) => x.prompt === model3d.prompt);
+        assert.strictEqual(row.pairs, 1, 'not counted as a pair');
+        assert.strictEqual(row.votes, 1);
+        assert.strictEqual(row.newest_round_id, pairId, 'the link stays on the older votable pair');
+        const open = await t.get('/api/v1/showcase/rounds/' + row.newest_round_id, { as: bob });
+        assert.strictEqual(open.json().round.ready, true);
+        assert.strictEqual(open.json().round.slots.length, 2);
+        // A task whose only finished round is one model twice has no pair and no link.
+        const sv = SHOWCASE_TASKS.find((x) => x.kind === 'design.svg');
+        await pairOn(await taskOf(sv.kind, sv.prompt), 2, ['m-0', 'vendor/m-0'], carol);
+        const lone = (await tasks()).tasks.find((x) => x.prompt === sv.prompt);
+        assert.strictEqual(lone.pairs, 0);
+        assert.strictEqual(lone.newest_round_id, null);
     });
 
     await check('a task taken out of the public list says so instead of passing for one with no pairs', async () => {

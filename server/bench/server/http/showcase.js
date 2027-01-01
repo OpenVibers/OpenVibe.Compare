@@ -96,19 +96,26 @@ async function loadPairs(ctx, opts) {
 
 /**
  * The forty showcase tasks and how near each is to a side-by-side vote: its pairs (the pairs list's own rule: a
- * finished, non-daily round with two good outputs), their votes and the newest pair. A task with no public row in
- * Bench says so (in_bench: false) instead of passing for a task that has no pairs yet.
+ * finished, non-daily round whose good outputs hold a pair a vote counts, entriesOf's firstRatedPair), their votes and
+ * the newest pair. A round of one model twice is no pair, so it is neither counted nor linked: its page would show no
+ * panes. A task with no public row in Bench says so (in_bench: false) instead of passing for one with no pairs yet.
  */
 async function loadTasks(ctx) {
     const db = ctx.s.db;
     const rows = await db.many(
         'SELECT id, kind_id, prompt FROM bench_tasks WHERE public = true AND kind_id = ANY($1::text[]) AND prompt = ANY($2::text[])',
         [SHOWCASE_KIND_IDS, SHOWCASE_TASKS.map((t) => t.prompt)]);
-    const pairs = rows.length ? await db.many(
+    const rounds = rows.length ? await db.many(
         "SELECT r.id, r.task_id, (SELECT COUNT(*)::int FROM bench_judgements j WHERE j.round_id = r.id AND j.method = 'human_pairwise') AS votes FROM bench_rounds r"
         + ' WHERE r.task_id = ANY($1::text[]) AND ' + PAIR_ROUND_SQL
         + ' AND (SELECT COUNT(*) FROM bench_entries e WHERE e.round_id = r.id AND e.error IS NULL) >= 2 ORDER BY r.created_at DESC, r.id',
         [rows.map((r) => r.id)]) : [];
+    const good = rounds.length ? await db.many(
+        'SELECT id, round_id, model FROM bench_entries WHERE round_id = ANY($1::text[]) AND error IS NULL ORDER BY id',
+        [rounds.map((r) => r.id)]) : [];
+    const byRound = new Map();
+    for (const e of good) { if (!byRound.has(e.round_id)) byRound.set(e.round_id, []); byRound.get(e.round_id).push(e); }
+    const pairs = rounds.filter((r) => firstRatedPair(byRound.get(r.id)));
     const tasks = SHOWCASE_TASKS.map((t) => {
         const ids = new Set(rows.filter((r) => r.kind_id === t.kind && r.prompt === t.prompt).map((r) => r.id));
         const mine = pairs.filter((p) => ids.has(p.task_id));

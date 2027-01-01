@@ -93,7 +93,8 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     // `revalidate`: a copy past its minute is not served as fresh; the caller waits for the refresh (shared with any
     // already running), and a refresh that fails, or failed within the minute, answers stale. For a decision a cached
     // copy must not make alone: a suite's visibility, which Bench's 404 for a private one would otherwise keep (12-24).
-    async function read(store, key, path, label, cap, loader = null, { revalidate = false } = {}) {
+    // `accept`: an answer it turns down is a failed read, so it never replaces the last good copy (plan 278).
+    async function read(store, key, path, label, cap, loader = null, { revalidate = false, accept = null } = {}) {
         const sig = await policy();
         const atMs = clock();
         let hit = store.get(key);
@@ -103,7 +104,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         if (hit && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
         if (hit && hit.retryAtMs > atMs) return { data: hit.data, at: hit.at, stale: true };
         if (hit && revalidate) {
-            if (!refreshing.has(rk)) refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig).catch(() => null).finally(() => refreshing.delete(rk)));
+            if (!refreshing.has(rk)) refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig, accept).catch(() => null).finally(() => refreshing.delete(rk)));
             const fresh = await refreshing.get(rk);
             return fresh && !fresh.stale ? fresh : { data: hit.data, at: hit.at, stale: true };
         }
@@ -114,23 +115,27 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             // minutes it fired on every rebuild of /ai's comparison (cached two minutes itself), so the page said
             // "OpenVibe.Bench is unavailable" while every read succeeded (11-14).
             if (!refreshing.has(rk)) {
-                refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig).catch(() => null).finally(() => refreshing.delete(rk)));
+                refreshing.set(rk, fetchInto(store, key, path, label, cap, loader, hit, sig, accept).catch(() => null).finally(() => refreshing.delete(rk)));
             }
             return { data: hit.data, at: hit.at, stale: atMs - hit.atMs > STALE_AFTER_MS };
         }
         if (refreshing.has(rk)) return refreshing.get(rk);
-        const first = fetchInto(store, key, path, label, cap, loader, null, sig).finally(() => refreshing.delete(rk));
+        const first = fetchInto(store, key, path, label, cap, loader, null, sig, accept).finally(() => refreshing.delete(rk));
         refreshing.set(rk, first);
         return first;
     }
 
-    async function fetchInto(store, key, path, label, cap, loader, hit, sig = '') {
+    async function fetchInto(store, key, path, label, cap, loader, hit, sig = '', accept = null) {
         const atMs = clock();
         let data = null;
         if (loader) {
             try { data = await loader(); }
             catch (err) { log.warn(`[OpenVibe.Compare] ${label} unavailable: ${String(err && err.message || err).slice(0, 160)}`); }
         } else data = await requestJson(`${baseUrl}${path}`, { fetchImpl, log, timeoutMs, label });
+        if (data !== null && typeof accept === 'function' && !accept(data)) {
+            log.warn(`[OpenVibe.Compare] ${label} unavailable: an answer with nothing usable in it`);
+            data = null;
+        }
         if (data === null) {
             if (hit) hit.retryAtMs = atMs + TTL_MS;
             return hit ? { data: hit.data, at: hit.at, stale: true } : null;
@@ -225,9 +230,12 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return read(results, `daily:${d}`, `/api/v1/daily?date=${d}`, `bench daily (${d})`, 50);
     }
 
-    /** Bench's forty showcase tasks and how near each is to a side-by-side vote (GET /api/v1/showcase/tasks, plan 278). */
-    function showcaseTasks() {
-        return read(results, 'showcase:tasks', '/api/v1/showcase/tasks', 'bench showcase tasks', 50);
+    /**
+     * Bench's forty showcase tasks and how near each is to a side-by-side vote (GET /api/v1/showcase/tasks, plan 278).
+     * `accept` is the caller's test of a usable list: an answer it turns down is a failed read, never the cached copy.
+     */
+    function showcaseTasks({ accept = null } = {}) {
+        return read(results, 'showcase:tasks', '/api/v1/showcase/tasks', 'bench showcase tasks', 50, null, { accept });
     }
 
     async function factors({ taskKind = 'code', category = null, days = 90 } = {}) {

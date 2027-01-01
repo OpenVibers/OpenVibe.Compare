@@ -113,6 +113,53 @@ test('two reads at once ask Bench once; a failed refresh keeps the last copy, ma
     assert.match(require('../server/ai-views').tasksPage(later), /Bench is unavailable\. Showing the last good copy/);
 });
 
+test('junk-refresh: an answer with no usable row never replaces the last good copy', async () => {
+    let answer = { status: 200, body: { tasks: [null, { kind_id: 'x' }] } };
+    let ms = Date.parse('2027-01-01T00:00:00.000Z');
+    const calls = [];
+    const fetchImpl = async (url) => { calls.push(String(url)); const a = answer; return { ok: a.status === 200, status: a.status, json: async () => a.body }; };
+    const flush = () => new Promise((r) => setImmediate(r));   // one turn of the loop: the refresh behind a read settles
+    const ai = createAi({ bench: createBenchClient({ config: { benchUrl: 'http://bench.test' }, fetchImpl, log: quietLog, now: () => ms }), log: quietLog });
+    // Cold, a junk answer is unavailable and is not kept: the next read asks Bench again.
+    const cold = await ai.showcaseTasks();
+    assert.strictEqual(cold.unavailable, true);
+    assert.strictEqual(cold.tasks, null);
+    answer = { status: 200, body: TASKS };
+    const warm = await ai.showcaseTasks();
+    assert.strictEqual(calls.length, 2, 'the junk answer was not cached');
+    assert.strictEqual(warm.tasks.length, 4);
+    assert.strictEqual(warm.stale, null);
+    // At the copy's minute, Bench answers 200 with the all-junk list: the four tasks stay, marked stale, as with a 503.
+    answer = { status: 200, body: { tasks: [null, { kind_id: 'x' }] } };
+    ms += 60_000;
+    assert.strictEqual((await ai.showcaseTasks()).tasks.length, 4, 'served while the refresh runs');
+    await flush();
+    assert.strictEqual(calls.length, 3, 'the refresh asked Bench');
+    ms += 1;
+    const junk = await ai.showcaseTasks();
+    assert.strictEqual(junk.unavailable, false);
+    assert.strictEqual(junk.tasks.length, 4, 'the last good copy stays');
+    assert.strictEqual(junk.stale, '2027-01-01T00:00:00.000Z', 'stale, with the moment the good copy was read');
+    // A valid one-row list past the retry replaces it, fresh.
+    answer = { status: 200, body: { target: 40, tasks: [task({ prompt: 'One row.', pairs: 1, votes: 2, newest_round_id: 'brd_ONE' })] } };
+    ms += 60_000;
+    await ai.showcaseTasks();
+    await flush();
+    const one = await ai.showcaseTasks();
+    assert.strictEqual(one.tasks.length, 1);
+    assert.strictEqual(one.tasks[0].round_id, 'brd_ONE');
+    assert.strictEqual(one.stale, null);
+    // And a 503 after that keeps the one row, marked stale.
+    answer = { status: 503, body: {} };
+    ms += 60_000;
+    await ai.showcaseTasks();
+    await flush();
+    ms += 1;
+    const down = await ai.showcaseTasks();
+    assert.strictEqual(down.tasks.length, 1);
+    assert.ok(down.stale, 'a 503 marks the copy stale');
+});
+
 test('/showcase and /gallery go to the tasks page; a pair\'s vote page stays', () => {
     assert.strictEqual(targetFor('/showcase'), 'https://openvibe.compare/ai/tasks');
     assert.strictEqual(targetFor('/gallery'), 'https://openvibe.compare/ai/tasks');

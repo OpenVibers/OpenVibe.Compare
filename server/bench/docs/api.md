@@ -180,7 +180,8 @@ version. A private kind's round (live.clip) is never a showcase pair: `/api/v1/s
 answer `404` for it.
 
 `GET /api/v1/showcase/tasks` (anyone) lists the forty with how near each is to a side-by-side vote: `pairs` (finished
-rounds with two good outputs, not daily rounds: the pairs list's own rule), their `votes` and the `newest_round_id`.
+rounds with two good outputs from two different named models, not daily rounds: the pairs list's own rule; a round of one
+model twice is neither counted nor linked), their `votes` and the `newest_round_id`.
 `in_bench: false` means Bench has no public task with that prompt. That is not the same as a task with no pairs.
 The totals per kind come in `kinds`; a failed read answers `500`, never an empty list.
 Compare draws this list at `/ai/tasks`, where `/showcase` and `/gallery` now go; each task with a pair links to
