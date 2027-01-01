@@ -426,6 +426,7 @@ function createPageRoutes(ctx) {
         if (!run) return toCompare();
         const def = await registry.getDefinition(`${run.benchmark_id}@${run.benchmark_version}`, { reveal: false });
         const benchmark = def ? def.benchmark : null;
+        // Who started it on a benchmark shared with them sees it as the API shows it (http/registry.js GET /runs/:id).
         if (benchmark && !await mayReadBenchmark(req, benchmark)) return toCompare();
         const spending = await registry.runSpending(run, subjectOf(req));
         if (!spending) return toCompare();
