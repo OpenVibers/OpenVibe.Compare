@@ -18,8 +18,8 @@ const { boot, check, done } = require('./helpers/boot');
                 ['/benchmarks', '/ai'],
                 [`/benchmarks/${b.id}`, `/ai/${b.id}`],
                 ['/compare', '/ai/compare'],
-                ['/showcase', '/ai'],
-                ['/gallery', '/ai'],
+                ['/showcase', '/ai/tasks'],
+                ['/gallery', '/ai/tasks'],
             ];
             for (const [p, target] of pages) {
                 const r = await t.get(p);
