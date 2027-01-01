@@ -73,14 +73,17 @@ function createPageRoutes(ctx) {
     const notFound = (req, res, what) => page(req, res, { title: `No such ${what}`, body: raw(views.notFound()) }, 404);
     const METRIC_IDS = results.METRICS.map((m) => m.id);
 
-    /** The benchmark a page may show, or null: a private one belongs to its owner, a shared unlisted one to its link. */
+    /** The same existing benchmark read decision for all its result pages. */
+    const mayReadBenchmark = async (req, benchmark) => {
+        if (!benchmark) return false;
+        if (canViewBenchmark(benchmark, { subject: subjectOf(req) })) return true;
+        // A benchmark shared with specific people: its row says private, the uniform share row names them.
+        return ctx.sharing ? await ctx.sharing.canView({ subject: subjectOf(req) }, benchmark.id).catch(() => false) : false;
+    };
+    /** The benchmark a page may show, or null. */
     const readableBenchmark = async (req, ref) => {
         const out = await registry.getDefinition(String(ref || ''), { reveal: false });
-        if (!out) return null;
-        if (canViewBenchmark(out.benchmark, { subject: subjectOf(req) })) return out;
-        // A benchmark shared with specific people: its row says private, the uniform share row names them.
-        const shared = ctx.sharing ? await ctx.sharing.canView({ subject: subjectOf(req) }, out.benchmark.id).catch(() => false) : false;
-        return shared ? out : null;
+        return out && await mayReadBenchmark(req, out.benchmark) ? out : null;
     };
 
     /** The public board of a kind: the first public benchmark with verified runs, else the first public one. */
@@ -423,7 +426,7 @@ function createPageRoutes(ctx) {
         if (!run) return toCompare();
         const def = await registry.getDefinition(`${run.benchmark_id}@${run.benchmark_version}`, { reveal: false });
         const benchmark = def ? def.benchmark : null;
-        if (benchmark && !canViewBenchmark(benchmark, { subject: subjectOf(req) })) return toCompare();
+        if (benchmark && !await mayReadBenchmark(req, benchmark)) return toCompare();
         const spending = await registry.runSpending(run, subjectOf(req));
         if (!spending) return toCompare();
         const pct = run.score != null ? await registry.percentile({ benchmark: run.benchmark_id, model: run.model, score: run.score }) : null;
@@ -441,11 +444,10 @@ function createPageRoutes(ctx) {
         const titles = {};
         let allPublic = true;
         if (cmp) {
-            const subject = subjectOf(req);
             const keep = [];
             for (const run of cmp.runs) {
                 const b = await registry.getBenchmark(run.benchmark_id);
-                if (!b || !canViewBenchmark(b, { subject })) continue;
+                if (!await mayReadBenchmark(req, b)) continue;
                 if (b.visibility !== 'public') allPublic = false;
                 titles[b.id] = b.title;
                 keep.push(run);
