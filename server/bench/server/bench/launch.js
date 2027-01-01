@@ -6,8 +6,10 @@
  * (POST /api/v1/benchmarks/:id/run) and the run form (/benchmarks/:id/run) both call it, so the page never promises
  * something the API refuses.
  */
+const crypto = require('crypto');
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { canViewBenchmark } = require('./registry');
+const { parseRequestKey } = require('../store');
 
 const CONFIRM_ABOVE_USD = 1;
 const MAX_CAP_USD = 1000;
@@ -100,7 +102,13 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
     const starting = new Map();
     const started = new Map();
 
-    async function launch({ principal, id, models, harnesses, repeat, confirm, maxUsd }) {
+    /**
+     * `requestKey` is the caller's Idempotency-Key. Codes is handed a key made from it, the person and their choices,
+     * so a start sent again after its answer was lost (Bench gave up on Codes, or the caller on Bench) gets the matrix
+     * Codes already started back, at any time and from any Bench process, instead of a second one. The same key with
+     * other choices is another start. Without a key nothing changes: Codes matches the same request for ten minutes.
+     */
+    async function launch({ principal, id, models, harnesses, repeat, confirm, maxUsd, requestKey = null }) {
         const fail = (status, code, detail) => ({ status, body: { code, detail } });
         if (!principal || principal.kind !== 'user') return fail(403, 'bench.person_required', 'Sign in as the person who will run this benchmark.');
         if (!config.codesRunUrl) return fail(503, 'bench.runner_unavailable', 'Codes benchmark runs are not configured.');
@@ -111,6 +119,8 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         }
         const cap = readCap(maxUsd);
         if (cap.invalid) return fail(400, 'bench.run_cap_invalid', `The spending cap must be a number of dollars above 0 and at most ${MAX_CAP_USD}.`);
+        const callerKey = requestKey == null || requestKey === '' ? null : parseRequestKey(requestKey);
+        if (callerKey == null && requestKey != null && requestKey !== '') return fail(400, 'bench.idempotency_key_invalid', 'Idempotency-Key must be 1 to 200 visible ASCII characters.');
         const definition = await registry.getDefinition(String(id), { reveal: false });
         if (!definition) return fail(404, 'bench.benchmark_not_found', 'No such benchmark.');
         // A private benchmark is its owner's: another signed-in person cannot start it, even by knowing its id.
@@ -140,7 +150,9 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
         // Codes reads the definition itself after this: it is handed the version checked above (`<id>@<version>`), not
         // the newest one, which may have been frozen since with a higher limit or more tasks.
         const ref = `${definition.benchmark.id}@${definition.version.version}`;
-        const key = JSON.stringify([principal.subject, ref, models, harnesses, repeat, cap.cap == null ? null : String(cap.cap)]);
+        const key = JSON.stringify([principal.subject, ref, models, harnesses, repeat, cap.cap == null ? null : String(cap.cap), callerKey]);
+        // The benchmark id, not the version: a retry after a new version was frozen is still the start Codes has.
+        const codesKey = callerKey ? `bench.${crypto.createHash('sha256').update(JSON.stringify([principal.subject, definition.benchmark.id, models, harnesses, repeat, cap.cap == null ? null : String(cap.cap), callerKey])).digest('base64url')}` : null;
         const now = Date.now();
         for (const [k, v] of started) if (now - v.at > REPEAT_WINDOW_MS) started.delete(k);
         if (started.has(key)) return started.get(key).out;
@@ -154,7 +166,7 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
                 const url = new URL(`/api/v1/benchmarks/${encodeURIComponent(ref)}/run`, config.codesRunUrl).toString();
                 const response = await fetchImpl(url, {
                     method: 'POST',
-                    headers: { ...(await codesTokens.authHeaders()), 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token },
+                    headers: { ...(await codesTokens.authHeaders()), 'content-type': 'application/json', 'x-ov-subject': principal.subject, 'x-ov-user-token': principal.token, ...(codesKey ? { 'idempotency-key': codesKey } : {}) },
                     body: JSON.stringify({ benchmark: ref, models, harnesses, repeat }),
                     signal: AbortSignal.timeout(15000),
                 });
@@ -165,9 +177,12 @@ function createLauncher({ config, registry, fetchImpl = globalThis.fetch, log = 
                 // Codes has started it: the cap is kept with Codes' session, so each run Codes publishes back under that
                 // session shows its owner the spend against it. A failed write loses only that view, never the start:
                 // answering 502 here would invite a second run of one already going.
+                // A start answered again by its key is kept under the version Codes named it after, which is older than the
+                // one checked here when a new one was frozen between the lost answer and the retry.
                 if (cap.cap != null && typeof body.session === 'string' && body.session) {
+                    const named = body.session.startsWith(`${definition.benchmark.id}@`) ? /^([1-9]\d{0,8}):/.exec(body.session.slice(definition.benchmark.id.length + 1)) : null;
                     try {
-                        await registry.recordRunCap({ session: body.session, subject: principal.subject, benchmarkId: definition.benchmark.id, version: definition.version.version, maxUsd: cap.usd, runs: models.length * harnesses.length * repeat });
+                        await registry.recordRunCap({ session: body.session, subject: principal.subject, benchmarkId: definition.benchmark.id, version: named ? Number(named[1]) : definition.version.version, maxUsd: cap.usd, runs: models.length * harnesses.length * repeat });
                     } catch (err) {
                         log.warn('[OpenVibe.Bench] keeping a run\'s spending cap failed:', (err && err.message) || err);
                     }

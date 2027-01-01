@@ -1541,5 +1541,5 @@ function createStore(s, { log = console, random = Math.random, config = null, ai
 
 module.exports = {
     createStore, BenchError, KINDS, JUDGES, WINNERS, BASE_ELO, CATEGORY_DEFAULT, shuffle,
-    CATEGORY_PEOPLE, CATEGORY_ANON, kindOfVoter, categoriesOf,
+    CATEGORY_PEOPLE, CATEGORY_ANON, kindOfVoter, categoriesOf, parseRequestKey,
 };
