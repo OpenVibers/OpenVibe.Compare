@@ -195,6 +195,33 @@ const HOSTILE = [
         assert.ok(after.json().round.slots[0].model, 'the model is open after the vote');
     });
 
+    await check('a crafted ?voted=limit link shows the limit note only to an anon at the limit', async () => {
+        const limitText = 'Sign in to keep voting today.';
+        const crafted = await t.get('/showcase/round/' + roundId + '?voted=limit');
+        assert.strictEqual(crafted.status, 200, crafted.text);
+        assert.ok(!crafted.text.includes(limitText), 'a visitor who has not hit the limit sees no limit note');
+        const failed = await t.get('/showcase/round/' + roundId + '?voted=failed');
+        assert.strictEqual(failed.status, 200, failed.text);
+        assert.ok(!failed.text.includes(limitText), 'a crafted ?voted=failed link shows no limit note');
+        const signedIn = await t.get('/showcase/round/' + roundId + '?voted=limit', { as: alice });
+        assert.strictEqual(signedIn.status, 200, signedIn.text);
+        assert.ok(!signedIn.text.includes(limitText), 'a signed-in person is never at the anon limit');
+        // The legitimate redirect: an anon who really has spent the day's votes still sees the note.
+        const cookie = String(crafted.headers.get('set-cookie') || '').split(';')[0];
+        assert.ok(cookie.startsWith('bench_anon='), 'the anon cookie: ' + cookie);
+        const anon = t.ctx.anon.resolve(
+            { cookies: { bench_anon: cookie.slice('bench_anon='.length) }, headers: {} },
+            { kind: 'anonymous' }, { mint: false });
+        assert.ok(anon, 'the anon voter resolves');
+        await t.ctx.s.db.exec(
+            "INSERT INTO bench_anon_counters (scope, key, day, count) VALUES ('voter', $1, $2, $3)"
+            + ' ON CONFLICT (scope, key, day) DO UPDATE SET count = bench_anon_counters.count + 1',
+            [anon.subject, t.ctx.anon.dayOf(), t.config.bench.anon.voterPerDay]);
+        const atLimit = await t.get('/showcase/round/' + roundId + '?voted=limit', { cookie });
+        assert.strictEqual(atLimit.status, 200, atLimit.text);
+        assert.ok(atLimit.text.includes(limitText), 'an anon at the limit still sees the note after the redirect');
+    });
+
     await check('one vote per person, and a creator never votes on their own round', async () => {
         const again = await t.get('/api/v1/showcase/rounds/' + roundId + '/vote', { as: bob, json: { outcome: 'B' } });
         assert.strictEqual(again.status, 409, again.text);
