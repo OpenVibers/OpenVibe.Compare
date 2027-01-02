@@ -296,7 +296,7 @@ function roundView(round, { signedIn = false, canVote = true, note = '' } = {}) 
         + '<h1 class="sc-round-prompt" data-prompt="1">' + esc(round.prompt) + '</h1>'
         + '<p class="sc-round-meta"><span class="sc-kind">' + esc(round.kind_name) + '</span>'
         + '<span class="sc-votes" data-votes="' + esc(round.votes) + '">' + esc(round.votes) + ' votes</span></p>'
-        + (note ? '<p class="sc-vote-note" data-vote-note="1">' + esc(note) + '</p>' : '')
+        + (note ? '<p class="sc-vote-note" data-vote-note="1" role="status">' + esc(note) + '</p>' : '')
         + '<div class="sc-round-panes" data-panes="2">' + panes + '</div>'
         + voteForm(round, { signedIn, canVote })
         + '</section>';
@@ -469,7 +469,13 @@ function createShowcasePages(ctx) {
         if (!round) {
             return send(res, 404, { config, viewer: viewerOf(req), path: req.originalUrl, title: 'No such round', body: raw('<section><h1>No such round</h1></section>') });
         }
-        const note = String(req.query.voted || '') === 'limit' ? 'Sign in to keep voting today.' : '';
+        // The vote's own outcome, carried back by the redirect: a limit, an earlier vote that already counts,
+        // or a vote that was not saved — never a plain page a person can read as a counted vote.
+        const votedFlag = String(req.query.voted || '');
+        const note = votedFlag === 'limit' ? 'Sign in to keep voting today.'
+            : votedFlag === 'already' ? 'You have already voted on this pair. Your earlier vote counts.'
+            : votedFlag === 'failed' ? 'Your vote was not saved. Please try again in a moment.'
+            : '';
         return send(res, 200, {
             config,
             viewer: viewerOf(req),
@@ -520,6 +526,12 @@ function createShowcasePages(ctx) {
             if (err && err.status === 429 && err.code === 'bench.limit_anon') {
                 return res.redirect('/showcase/round/' + round.id + '?voted=limit');
             }
+            if (err && err.code === 'bench.already_judged') {
+                return res.redirect('/showcase/round/' + round.id + '?voted=already');
+            }
+            // Any other failure to save the vote says so on the round page: landing there plain would
+            // read as a vote counted.
+            return res.redirect('/showcase/round/' + round.id + '?voted=failed');
         }
         return res.redirect('/showcase/round/' + round.id);
     });
