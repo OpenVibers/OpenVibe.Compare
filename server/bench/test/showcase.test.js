@@ -315,6 +315,40 @@ const HOSTILE = [
         assert.strictEqual(summary.total_cost_partial, true, 'the model total is marked partial');
     });
 
+    await check('a same-site signed-in page vote that omits a and b cannot cast the victim vote', async () => {
+        // The forge: signed in by cookie, from another origin on the same site, naming no pair, so shownPair's
+        // legacy fallback (the first two entries) is the only thing standing between it and a cast vote.
+        const victim = t.network.addUser('carol');
+        const creator = t.network.addUser('erin');
+        const task = await t.get('/api/v1/kinds/design.ui/tasks', { as: creator, json: { prompt: 'A forged vote.', public: true } });
+        assert.strictEqual(task.status, 201, task.text);
+        const rr = await t.get('/api/v1/tasks/' + task.json().task.id + '/rounds', { as: creator, json: {} });
+        assert.strictEqual(rr.status, 201, rr.text);
+        const forgedRound = rr.json().round.id;
+        const e1 = await t.get('/api/v1/rounds/' + forgedRound + '/entries', { bearer: svc, json: { provider: 'acme', model: 'alpha-1', payload: { html: '<p>a</p>' } } });
+        const e2 = await t.get('/api/v1/rounds/' + forgedRound + '/entries', { bearer: svc, json: { provider: 'beta', model: 'beta-2', payload: { html: '<p>b</p>' } } });
+        assert.strictEqual(e1.status, 201, e1.text);
+        assert.strictEqual(e2.status, 201, e2.text);
+        const votesOf = async () => Number(await t.ctx.s.db.value(
+            "SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1 AND subject = $2", [forgedRound, victim.subject]));
+        const forged = await t.get('/showcase/round/' + forgedRound, {
+            as: victim, method: 'POST', body: 'outcome=A',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            secFetchSite: 'same-site', origin: 'https://other.openvibe.services',
+        });
+        assert.strictEqual(forged.status, 302, forged.text);
+        assert.strictEqual(await votesOf(), 0, 'no vote was cast for the signed-in victim');
+        // The victim's own same-origin vote, naming the pair, still counts.
+        const own = await t.get('/showcase/round/' + forgedRound, {
+            as: victim, method: 'POST',
+            body: 'outcome=B&a=' + encodeURIComponent(e1.json().entry.id) + '&b=' + encodeURIComponent(e2.json().entry.id),
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            secFetchSite: 'same-origin',
+        });
+        assert.strictEqual(own.status, 302, own.text);
+        assert.strictEqual(await votesOf(), 1, 'the same-origin vote counts');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
