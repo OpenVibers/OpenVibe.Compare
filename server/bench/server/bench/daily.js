@@ -15,6 +15,7 @@
 const crypto = require('crypto');
 const { DAILY_KIND_IDS, DAILY_PROMPTS } = require('./daily-prompts');
 const renderLib = require('./render');
+const { panelOf, routeWithReceipt } = require('./receipts');
 
 /** The owner of the daily rounds. It is a service, not a person: no person can judge or create them. */
 const SUBJECT = 'service:bench-daily';
@@ -250,14 +251,18 @@ function createDailyRounds({ s, bench, ai, config, anon = null, log = console })
                 reason: row && PUBLIC_REASON.has(String(row.skip_reason)) ? String(row.skip_reason) : null,
                 round_id: row && row.round_id ? String(row.round_id) : null,
                 spent_usd: row && row.spent_usd != null ? num(row.spent_usd) : null,
+                panel: null,
                 entries: [],
                 errored: 0,
             };
             if (row && row.round_id) {
                 const entries = await db.many(
-                    'SELECT id, provider, model, ms, cost_usd, tokens, error FROM bench_entries WHERE round_id = $1 ORDER BY created_at, id',
+                    'SELECT id, provider, model, ms, cost_usd, tokens, error, route, receipt FROM bench_entries WHERE round_id = $1 ORDER BY created_at, id',
                     [String(row.round_id)],
                 );
+                // Receipts come only from Bench's own column (routeWithReceipt drops any a caller wrote into
+                // route), so Compare can confirm the models instead of falling back to "not proven".
+                out.panel = panelOf(entries.map((e) => ({ error: e.error, route: routeWithReceipt(e.route, e.receipt) })));
                 for (const e of entries) {
                     if (e.error) { out.errored += 1; continue; }
                     out.entries.push({
