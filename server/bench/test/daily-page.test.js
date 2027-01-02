@@ -62,6 +62,22 @@ const clock = () => CLOCK;
         }
     });
 
+    await check('receipt panel proves two different models on daily answers, so Compare does not say not proven', async () => {
+        const r = await t.get('/api/v1/daily?date=2026-11-01&x=panel');
+        assert.strictEqual(r.status, 200, r.text);
+        for (const kind of r.json().kinds) {
+            assert.ok(kind.panel, kind.kind_id + ': a panel is emitted for a created round');
+            assert.strictEqual(kind.panel.answers, kind.entries.length, kind.kind_id + ': panel covers the answers shown');
+            assert.ok(kind.panel.models_verified >= 2, kind.kind_id + ': at least two models are receipt-verified: ' + JSON.stringify(kind.panel));
+            assert.strictEqual(kind.panel.unverified, 0, kind.kind_id + ': every answer is receipt-verified');
+            assert.strictEqual(kind.panel.substituted, 0, kind.kind_id);
+            assert.strictEqual(kind.panel.verified_plural, true, kind.kind_id);
+        }
+        const empty = await t.get('/api/v1/daily?date=2026-11-02&x=panel');
+        assert.strictEqual(empty.status, 200, empty.text);
+        for (const kind of empty.json().kinds) assert.strictEqual(kind.panel, null, kind.kind_id + ': no round, no panel');
+    });
+
     await check('an errored entry is counted, not shown as an answer', async () => {
         const row = await t.ctx.s.db.maybe("SELECT round_id FROM bench_daily_rounds WHERE day = '2026-11-01' AND kind_id = 'design.ui'");
         const entry = await t.ctx.s.db.maybe('SELECT id FROM bench_entries WHERE round_id = $1 AND error IS NULL ORDER BY id LIMIT 1', [row.round_id]);
