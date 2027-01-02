@@ -349,6 +349,73 @@ const HOSTILE = [
         assert.strictEqual(await votesOf(), 1, 'the same-origin vote counts');
     });
 
+    await check('a page vote that fails for a reason other than the daily limit comes back with a plain message that the vote was not counted', async () => {
+        const creator = t.network.addUser('frank');
+        const task = await t.get('/api/v1/kinds/design.ui/tasks', { as: creator, json: { prompt: 'A vote that cannot count.', public: true } });
+        assert.strictEqual(task.status, 201, task.text);
+        const rr = await t.get('/api/v1/tasks/' + task.json().task.id + '/rounds', { as: creator, json: {} });
+        assert.strictEqual(rr.status, 201, rr.text);
+        const failedRound = rr.json().round.id;
+        const e1 = await t.get('/api/v1/rounds/' + failedRound + '/entries', { bearer: svc, json: { provider: 'acme', model: 'alpha-1', payload: { html: '<p>a</p>' } } });
+        const e2 = await t.get('/api/v1/rounds/' + failedRound + '/entries', { bearer: svc, json: { provider: 'beta', model: 'beta-2', payload: { html: '<p>b</p>' } } });
+        assert.strictEqual(e1.status, 201, e1.text);
+        assert.strictEqual(e2.status, 201, e2.text);
+        const form = 'outcome=A&a=' + encodeURIComponent(e1.json().entry.id) + '&b=' + encodeURIComponent(e2.json().entry.id);
+        const postVote = (as) => t.get('/showcase/round/' + failedRound, {
+            as, method: 'POST', body: form,
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            secFetchSite: 'same-origin',
+        });
+        const votesOf = async (subject) => Number(await t.ctx.s.db.value(
+            'SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1 AND subject = $2', [failedRound, subject]));
+
+        // The round's creator may not vote on it. The refusal must come back named, not as a silent bounce.
+        const refused = await postVote(creator);
+        assert.strictEqual(refused.status, 302, refused.text);
+        const location = refused.headers.get('location') || '';
+        assert.ok(location.includes('voted=creator'), 'the refusal is named in the redirect: ' + location);
+        assert.strictEqual(await votesOf(creator.subject), 0, 'the refused vote was not counted');
+        const back = await t.get(location, { as: creator });
+        assert.strictEqual(back.status, 200, back.text);
+        assert.ok(back.text.includes('data-vote-note="1"'), 'the failure is shown as the page note');
+        assert.ok(back.text.includes('You cannot vote on your own round, so this vote was not counted.'), 'the page says the vote was not counted');
+
+        // Any other failure (here the vote store itself throws) gets the same plain answer.
+        const voter = t.network.addUser('gina');
+        const cast = t.ctx.bench.castJudgement;
+        t.ctx.bench.castJudgement = async () => { throw new Error('the vote store is down'); };
+        try {
+            const down = await postVote(voter);
+            assert.strictEqual(down.status, 302, down.text);
+            const downLocation = down.headers.get('location') || '';
+            assert.ok(downLocation.includes('voted=failed'), 'the failure is named in the redirect: ' + downLocation);
+            const downBack = await t.get(downLocation, { as: voter });
+            assert.strictEqual(downBack.status, 200, downBack.text);
+            assert.ok(downBack.text.includes('Your vote was not counted. Please try again in a moment.'), 'the page says the vote was not counted');
+        } finally {
+            t.ctx.bench.castJudgement = cast;
+        }
+        assert.strictEqual(await votesOf(voter.subject), 0, 'the failed vote was not counted');
+
+        // A second vote on the same pair is refused too, and says why. Her first vote still counts, exactly once.
+        const counted = await postVote(voter);
+        assert.strictEqual(counted.status, 302, counted.text);
+        assert.strictEqual(await votesOf(voter.subject), 1, 'the first vote counts');
+        const again = await postVote(voter);
+        assert.strictEqual(again.status, 302, again.text);
+        const againLocation = again.headers.get('location') || '';
+        assert.ok(againLocation.includes('voted=already'), 'the refusal is named in the redirect: ' + againLocation);
+        assert.strictEqual(await votesOf(voter.subject), 1, 'the second vote was not counted');
+        const againBack = await t.get(againLocation, { as: voter });
+        assert.strictEqual(againBack.status, 200, againBack.text);
+        assert.ok(againBack.text.includes('You have already voted on this pair, so this vote was not counted.'), 'the page says the vote was not counted');
+
+        // Without the redirect's token a plain load shows no failure message.
+        const plain = await t.get('/showcase/round/' + failedRound, { as: voter });
+        assert.strictEqual(plain.status, 200, plain.text);
+        assert.ok(!plain.text.includes('vote was not counted'), 'no failure message on a plain load');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -469,7 +469,12 @@ function createShowcasePages(ctx) {
         if (!round) {
             return send(res, 404, { config, viewer: viewerOf(req), path: req.originalUrl, title: 'No such round', body: raw('<section><h1>No such round</h1></section>') });
         }
-        const note = String(req.query.voted || '') === 'limit' ? 'Sign in to keep voting today.' : '';
+        const voted = String(req.query.voted || '');
+        const note = voted === 'limit' ? 'Sign in to keep voting today.'
+            : voted === 'already' ? 'You have already voted on this pair, so this vote was not counted.'
+            : voted === 'creator' ? 'You cannot vote on your own round, so this vote was not counted.'
+            : voted === 'failed' ? 'Your vote was not counted. Please try again in a moment.'
+            : '';
         return send(res, 200, {
             config,
             viewer: viewerOf(req),
@@ -520,6 +525,10 @@ function createShowcasePages(ctx) {
             if (err && err.status === 429 && err.code === 'bench.limit_anon') {
                 return res.redirect('/showcase/round/' + round.id + '?voted=limit');
             }
+            // Any other refusal comes back named, never a silent bounce that reads like a counted vote.
+            const token = err && err.code === 'bench.already_judged' ? 'already'
+                : err && err.code === 'bench.creator_cannot_vote' ? 'creator' : 'failed';
+            return res.redirect('/showcase/round/' + round.id + '?voted=' + token);
         }
         return res.redirect('/showcase/round/' + round.id);
     });
