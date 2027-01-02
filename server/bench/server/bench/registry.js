@@ -859,6 +859,29 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
         };
     }
 
+    /**
+     * A keyed start (Idempotency-Key, server/bench/launch.js) by its slot: { version, request, created_at } or null.
+     * Keyed starts are the person's own: the slot is a hash of the person, the benchmark and their key.
+     */
+    async function findRunStart(slot) {
+        const row = await db.maybe('SELECT benchmark_version, request, created_at FROM bench_run_starts WHERE slot = $1', [String(slot)]);
+        return row ? { version: num(row.benchmark_version), request: String(row.request), created_at: iso(row.created_at) } : null;
+    }
+
+    /**
+     * Keep a keyed start before it is handed to Codes. The first one kept for its slot stays: the answer is that row,
+     * which may be another process's start of the same key. Null for a person whose deletion Bench already applied.
+     */
+    async function claimRunStart({ slot, subject, benchmarkId, version, request }) {
+        await db.exec(
+            `INSERT INTO bench_run_starts (slot, subject, benchmark_id, benchmark_version, request, created_at)
+             SELECT $1::text, $2::text, $3::text, $4::integer, $5::text, $6::timestamptz
+             WHERE NOT EXISTS (SELECT 1 FROM account_data_events WHERE kind = 'deletion' AND subject = $2)
+             ON CONFLICT (slot) DO NOTHING`,
+            [String(slot), String(subject), String(benchmarkId), num(version), String(request), s.iso()]);
+        return findRunStart(slot);
+    }
+
     /** Side by side: the same tasks, the same columns, so two runs can be read against each other. */
     async function compareRuns(refs) {
         const runs = [];
@@ -1562,7 +1585,7 @@ function createRegistry(s, { log = console, sharing = null } = {}) {
     }
 
     return {
-        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched, recordRunCap, runSpending,
+        createBenchmark, getBenchmark, getVersion, latestVersion, getDefinition, saveDraft, freezeVersion, markLaunched, recordRunCap, findRunStart, claimRunStart, runSpending,
         forkBenchmark, setVisibility, findShared, publicDatasetLines,
         listBenchmarks, publishRun, getRun, compareRuns, rankings, percentile, listRuns, modelSummary, runCounts,
         runActivity, overview, modelDetail,

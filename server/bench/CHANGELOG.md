@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A benchmark start takes an Idempotency-Key (plan 276).** `POST /api/v1/benchmarks/:id/run` reads the header and
+  hands Codes a key made from it, the person and their choices. Bench gives up on Codes after 15 seconds and answers
+  `502` while Codes may already have started the matrix; the same start sent again with its key now gets that matrix
+  back instead of a second set of tasks on the person's keys. Bench keeps the keyed start (`bench_run_starts`,
+  migration 0028, exported and erased with the person) before it asks Codes, so a retry after a newer version was
+  frozen is checked, costed and capped against the version the first start was, is handed to Codes as that version and
+  keeps its cap under it; it no longer answers `422` for a version with more tasks or a higher limit, nor marks the
+  newer version launched. The same key with other choices (a raised or cleared cap too) is `409
+  bench.idempotency_conflict`, and the same key 23 hours or more later, when Codes no longer keeps it, is `409
+  bench.idempotency_key_expired`: neither starts a second matrix. A bad key is `400 bench.idempotency_key_invalid`
+  before anything reaches Codes. Without a key nothing changes, and the run form sends none: Codes' ten-minute match of the same request
+  covers it and does not answer a run the person cancelled.
+
 - **A ticket suite refuses deepseek-flash without the Exchange (CMP-02).** `DEEPSEEK_API_KEY` alone sent the Codes
   harness straight to api.deepseek.com, which sends no OpenVibe receipt, so every deepseek-flash trial scored 0. The
   executor now asks the harness where its deepseek agent goes and refuses anything but the Exchange before it clones;
