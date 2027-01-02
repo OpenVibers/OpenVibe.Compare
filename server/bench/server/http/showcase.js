@@ -492,6 +492,9 @@ function createShowcasePages(ctx) {
         // The voter: the person who is signed in, or the anonymous voter the cookie names.
         let voter = null;
         if (subject) {
+            // As the API vote checks: a cookie-signed-in form post must come from this site itself. Without it a
+            // same-site post omitting a/b passes shownPair's legacy pair and casts the signed-in person's vote.
+            if (req.principal.viaSession && !sameOrigin(req, config)) return res.redirect('/showcase/round/' + round.id);
             voter = { subject, voterKind: 'person' };
         } else {
             const login = '/auth/login?next=' + encodeURIComponent('/showcase/round/' + round.id);
