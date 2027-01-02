@@ -349,6 +349,36 @@ const HOSTILE = [
         assert.strictEqual(await votesOf(), 1, 'the same-origin vote counts');
     });
 
+    await check('a vote from an old page whose pair has changed is sent back with a note that it was not counted', async () => {
+        // The old page showed alpha-1 against the unnamed answer (the first two entries). The pair now showing
+        // is alpha-1 against beta-2, so the vote names a pair nobody is shown any more.
+        const bench = t.ctx.bench;
+        const creator = t.network.addUser('frank');
+        const voter = t.network.addUser('grace');
+        const task = await bench.createTask({ kindId: 'design.ui', prompt: 'A changed pair.', public: true, subject: creator.subject });
+        assert.ok(task.ok, JSON.stringify(task));
+        const made = await bench.createRound({ taskId: task.task.id, offers: ['alpha-1', 'unknown', 'beta-2'].map((m) => ({ provider: 'acme', model: m })), subject: creator.subject, bypassQuota: true });
+        assert.ok(made.ok, JSON.stringify(made));
+        const id = {};
+        for (const m of ['alpha-1', 'unknown', 'beta-2']) id[m] = (await bench.addEntry({ roundId: made.round.id, provider: 'acme', model: m, payload: { html: '<p>' + m + '</p>' } })).id;
+        const stale = await t.get('/showcase/round/' + made.round.id, {
+            as: voter, method: 'POST',
+            body: 'outcome=A&a=' + encodeURIComponent(id['alpha-1']) + '&b=' + encodeURIComponent(id['unknown']),
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            secFetchSite: 'same-origin',
+        });
+        assert.strictEqual(stale.status, 302, stale.text);
+        const back = stale.headers.get('location') || '';
+        assert.ok(back.includes('voted=changed'), 'sent back with a note, not onto the plain round page: ' + back);
+        const votes = Number(await t.ctx.s.db.value(
+            "SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1 AND subject = $2", [made.round.id, voter.subject]));
+        assert.strictEqual(votes, 0, 'no vote was counted on the pair nobody saw');
+        const page = await t.get(back, { as: voter });
+        assert.strictEqual(page.status, 200, page.text);
+        assert.ok(page.text.includes('was not counted'), 'the page says plainly that the vote was not counted');
+        assert.ok(page.text.includes('data-vote-note="1"'), 'the note is on the round page');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

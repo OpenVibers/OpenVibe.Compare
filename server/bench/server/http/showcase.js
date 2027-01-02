@@ -469,7 +469,11 @@ function createShowcasePages(ctx) {
         if (!round) {
             return send(res, 404, { config, viewer: viewerOf(req), path: req.originalUrl, title: 'No such round', body: raw('<section><h1>No such round</h1></section>') });
         }
-        const note = String(req.query.voted || '') === 'limit' ? 'Sign in to keep voting today.' : '';
+        const note = String(req.query.voted || '') === 'limit'
+            ? 'Sign in to keep voting today.'
+            : String(req.query.voted || '') === 'changed'
+                ? 'That vote was not counted: the two answers on this page have changed since you loaded it. Look at the answers now showing, then vote again.'
+                : '';
         return send(res, 200, {
             config,
             viewer: viewerOf(req),
@@ -488,7 +492,7 @@ function createShowcasePages(ctx) {
         const outcome = map[String((req.body && req.body.outcome) || '')];
         if (!outcome || !round.ready) return res.redirect('/showcase/round/' + round.id);
         // A vote is taken on the pair the page showed, never on one it did not (shownPair).
-        if (!await shownPair(ctx.s.db, round, req.body)) return res.redirect('/showcase/round/' + round.id);
+        if (!await shownPair(ctx.s.db, round, req.body)) return res.redirect('/showcase/round/' + round.id + '?voted=changed');
         // The voter: the person who is signed in, or the anonymous voter the cookie names.
         let voter = null;
         if (subject) {
