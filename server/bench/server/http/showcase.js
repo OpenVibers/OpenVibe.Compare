@@ -469,7 +469,12 @@ function createShowcasePages(ctx) {
         if (!round) {
             return send(res, 404, { config, viewer: viewerOf(req), path: req.originalUrl, title: 'No such round', body: raw('<section><h1>No such round</h1></section>') });
         }
-        const note = String(req.query.voted || '') === 'limit' ? 'Sign in to keep voting today.' : '';
+        // The ?voted=limit suffix alone proves nothing (anyone can add it to a link): the note shows only
+        // when this anon voter's counters for today really are spent.
+        let note = '';
+        if (!subject && anon && String(req.query.voted || '') === 'limit' && typeof ctx.anon.remaining === 'function') {
+            try { note = (await ctx.anon.remaining(anon)).left === 0 ? 'Sign in to keep voting today.' : ''; } catch { note = ''; }
+        }
         return send(res, 200, {
             config,
             viewer: viewerOf(req),

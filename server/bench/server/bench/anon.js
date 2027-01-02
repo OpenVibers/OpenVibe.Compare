@@ -200,15 +200,30 @@ function createAnon({ s, config, log = console }) {
         return { day, scopes: scopes.map((one) => one.scope) };
     }
 
-    /** What the voter may still spend today, for the pages that want to say so. */
+    /**
+     * What the voter may still spend today, for the pages that want to say so: `left` is 0 when any counter
+     * takeQuota would spend against is spent (the voter, the address for a cookie voter, the relay, the site).
+     */
     async function remaining(identity) {
         const c = cfg();
         const day = dayOf();
-        const used = num(await db.value(
-            'SELECT COUNT(*)::int AS n FROM bench_anon_counters WHERE scope = $1 AND key = $2 AND day = $3',
-            ['voter', identity.subject, day],
-        ));
-        return { used, limit: num(c.voterPerDay, 30), left: Math.max(0, num(c.voterPerDay, 30) - used) };
+        const scopes = [{ scope: 'voter', key: identity.subject, cap: num(c.voterPerDay, 30) }];
+        if (identity.source === 'cookie' && identity.ip) {
+            scopes.push({ scope: 'ip', key: ipHash(identity.ip, day), cap: num(c.ipPerDay, 60) });
+        }
+        if (identity.relay) scopes.push({ scope: 'relay', key: identity.relay, cap: num(c.relayPerDay, 3000) });
+        scopes.push({ scope: 'global', key: 'all', cap: num(c.globalPerDay, 20000) });
+        let used = 0;
+        let left = scopes[0].cap;
+        for (const one of scopes) {
+            const n = num(await db.value(
+                'SELECT COALESCE(SUM(count), 0)::int AS n FROM bench_anon_counters WHERE scope = $1 AND key = $2 AND day = $3',
+                [one.scope, one.key, day],
+            ));
+            if (one.scope === 'voter') used = n;
+            left = Math.min(left, Math.max(0, one.cap - n));
+        }
+        return { used, limit: scopes[0].cap, left };
     }
 
     /** Old counters are dropped: the address hash of yesterday is worth nothing today. */
