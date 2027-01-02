@@ -256,6 +256,8 @@ html[data-ov-motion=off] .br-card-link:hover{transform: none}
 .sc-vote input[type="radio"], .sc-vote input[type="checkbox"] { accent-color: var(--room-accent); }
 .sc-vote button { justify-self: start; min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: var(--room-fill); color: var(--room-on); font: inherit; font-weight: 750; cursor: pointer; }
 .sc-vote a { color: var(--room-strong); font-weight: 700; }
+.sc-vote-note { margin: 0; padding: 12px 16px; border-radius: 12px; background: color-mix(in srgb, var(--room-accent) 14%, transparent); color: var(--text-primary, #e6edf7); font-weight: 650; overflow-wrap: anywhere; }
+.sc-round > .sc-vote-note { margin: 10px 0 16px; }
 .sc-empty { color: var(--text-muted, #7386a3); }
 
 /* The run form (B3): models, harnesses, how many times; large touch targets, nothing sideways on a phone */

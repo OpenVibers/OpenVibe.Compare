@@ -349,6 +349,44 @@ const HOSTILE = [
         assert.strictEqual(await votesOf(), 1, 'the same-origin vote counts');
     });
 
+    await check('a vote that was not saved says so on the round page instead of landing there silently', async () => {
+        const frank = t.network.addUser('frank');
+        const form = (outcome) => 'outcome=' + outcome + '&a=' + encodeURIComponent(entryA) + '&b=' + encodeURIComponent(entryB);
+        const post = (as, outcome) => t.get('/showcase/round/' + roundId, {
+            as, method: 'POST', body: form(outcome),
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        });
+        const votesOf = async (subject) => Number(await t.ctx.s.db.value(
+            "SELECT COUNT(*)::int AS n FROM bench_judgements WHERE round_id = $1 AND subject = $2", [roundId, subject]));
+
+        // Saving fails (a server error, not the anonymous daily limit): the redirect names the failure and
+        // the round page says the vote was not saved, so nobody reads the plain page as a counted vote.
+        const cast = t.ctx.bench.castJudgement;
+        t.ctx.bench.castJudgement = async () => { throw new Error('the store is down'); };
+        let failed;
+        try {
+            failed = await post(frank, 'A');
+        } finally {
+            t.ctx.bench.castJudgement = cast;
+        }
+        assert.strictEqual(failed.status, 302, failed.text);
+        assert.ok((failed.headers.get('location') || '').includes('?voted=failed'), 'redirect: ' + failed.headers.get('location'));
+        assert.strictEqual(await votesOf(frank.subject), 0, 'no vote was saved for frank');
+        const told = await t.get('/showcase/round/' + roundId + '?voted=failed', { as: frank });
+        assert.strictEqual(told.status, 200, told.text);
+        assert.ok(told.text.includes('Your vote was not saved. Please try again in a moment.'), 'the page says the vote was not saved');
+        const plain = await t.get('/showcase/round/' + roundId, { as: frank });
+        assert.ok(!plain.text.includes('Your vote was not saved.'), 'the plain page carries no such note');
+
+        // Already voted (bob voted above): a second page vote is refused, and the page says that instead.
+        const again = await post(bob, 'B');
+        assert.strictEqual(again.status, 302, again.text);
+        assert.ok((again.headers.get('location') || '').includes('?voted=already'), 'redirect: ' + again.headers.get('location'));
+        const toldAgain = await t.get('/showcase/round/' + roundId + '?voted=already', { as: bob });
+        assert.strictEqual(toldAgain.status, 200, toldAgain.text);
+        assert.ok(toldAgain.text.includes('You have already voted on this pair. Your earlier vote counts.'), 'the page says the earlier vote counts');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
